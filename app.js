@@ -2712,6 +2712,19 @@
       };
     }catch(error){alert("Saved-copy review could not open. "+(error.message||error));}
   }
+  function shouldApplyOrganiserScore(row) {
+    const day = +row.day, playerId = String(row.scorer_player_id);
+    const key = `${day}:${playerId}`;
+    if (cloudRoundTimers.has(key) || cloudRoundChains.has(key)) return false;
+
+    const saveState = AwayCloud.roundSaveState?.(store.cloud.eventId, day, playerId);
+    if (saveState?.pending) return false;
+
+    // A refresh started before the save can finish after its acknowledgement.
+    // Keep the accepted local card if this response still carries an older revision.
+    return !(saveState?.savedAt && row.revision < saveState.revision &&
+      store.event?.scoring?.["day" + day]?.[playerId]);
+  }
   function applyRemoteCloud(bundle) {
     const localLayoutAck=store.event?.playerLayoutAck||{};
     bundle=safeCloudBundle(bundle);
@@ -2885,7 +2898,8 @@
       // revision and must not replace the live object between consecutive
       // hole entries. The current round is loaded from the cloud normally
       // before scoring begins and again after the player leaves scoring mode.
-      if (!ownActiveRound)
+      if (!ownActiveRound &&
+          (store.cloud?.role !== "organiser" || shouldApplyOrganiserScore(row)))
         scoringDayStore(+row.day)[String(row.scorer_player_id)] =
           row.score_data || {};
     });
@@ -2913,7 +2927,9 @@
     if(AwayCloud.pendingSafeSaves?.(store.cloud?.eventId)||bundle.pendingConflictCount)cloudMessage="Saved copies need organiser review";
     writeLocalStore();
     for(const pending of AwayCloud.pendingRounds?.(store.cloud?.eventId)||[]) {
-      if(!cloudRoundTimers.has(`${pending.day}:${pending.playerId}`)&&!cloudRoundChains.has(`${pending.day}:${pending.playerId}`))queueCloudRound(pending.day,pending.playerId);
+      if (!cloudRoundTimers.has(`${pending.day}:${pending.playerId}`) &&
+          !cloudRoundChains.has(`${pending.day}:${pending.playerId}`))
+        queueCloudRound(pending.day, pending.playerId, { retryPending: true });
     }
     renderHome();
     renderPlayerExperienceAfterCloudRefresh();
@@ -4527,7 +4543,7 @@
     $("#revokeGuestOrganiser").onclick = revokeGuestOrganiserAccess;
     $("#closeGuestOrganiser").onclick = () => $("#modalShade").classList.remove("open");
   }
-  function queueCloudRound(day, playerId) {
+  function queueCloudRound(day, playerId, { retryPending = false } = {}) {
     if (!store.cloud?.eventId) return;
     if (isSpectatorDevice()) return;
     if (
@@ -4536,7 +4552,9 @@
     )
       return;
     const connection = store.cloud, eventId = connection.eventId, key = `${day}:${playerId}`;
-    try { AwayCloud.stageRound?.(eventId,+day,String(playerId),scorerStore(day,playerId)); } catch (_) { /* The visible storage warning remains; keep scores in memory and retry online. */ }
+    if (!retryPending) {
+      try { AwayCloud.stageRound?.(eventId,+day,String(playerId),scorerStore(day,playerId)); } catch (_) { /* The visible storage warning remains; keep scores in memory and retry online. */ }
+    }
     clearTimeout(cloudRoundTimers.get(key));
     setCloudMessage(
       navigator.onLine
@@ -4546,11 +4564,11 @@
     cloudRoundTimers.set(
       key,
       setTimeout(() => {
-        if (store.cloud === connection) void flushCloudRound(day, playerId);
+        if (store.cloud === connection) void flushCloudRound(day, playerId, { retryPending });
       }, 500),
     );
   }
-  async function flushCloudRound(day, playerId) {
+  async function flushCloudRound(day, playerId, { retryPending = false } = {}) {
     if (!store.cloud?.eventId) return false;
     const layout=store.event?.courseLayouts?.['day'+day];
     if(layout){
@@ -4560,7 +4578,7 @@
     }
     const connection = store.cloud, key = `${day}:${playerId}`,
       eventId = connection.eventId;
-    let snapshot = JSON.parse(JSON.stringify(scorerStore(day, playerId)));
+    let snapshot, viewAtUpload;
     clearTimeout(cloudRoundTimers.get(key));
     cloudRoundTimers.delete(key);
     const previous = cloudRoundChains.get(key) || Promise.resolve(),
@@ -4568,14 +4586,19 @@
         .catch(() => {})
         .then(() => {
           if(store.cloud!==connection)return false;
-          snapshot=JSON.parse(JSON.stringify(scorerStore(day,playerId)));
+          viewAtUpload = JSON.parse(JSON.stringify(scorerStore(day, playerId)));
+          snapshot = retryPending
+            ? AwayCloud.pendingRoundData(eventId, +day, String(playerId))
+            : viewAtUpload;
+          if (!snapshot) return false;
           return AwayCloud.saveRound(eventId,+day,String(playerId),snapshot,{correction:connection.role==="organiser",expectedPlayerId:connection.role==="player"?connection.playerId:null,reason:"Organiser score entry or Emergency Recovery"});
         });
     cloudRoundChains.set(key, saving);
     try {
       const result = await saving;
-      if (store.cloud !== connection || result === false) return false;
+      if (store.cloud !== connection) return false;
       if (cloudRoundChains.get(key) === saving) cloudRoundChains.delete(key);
+      if (result === false) return false;
       if(result?.saved_data) {
         const ownActiveRound =
           store.cloud?.role === "player" &&
@@ -4587,13 +4610,21 @@
         // hole object and a later NTP or navigation render appears to erase
         // those newer entries. Safe Cloud has already acknowledged this save;
         // keep the live phone card untouched until scoring mode ends.
-        if (!ownActiveRound) {
+        const organiserEditingRound =
+          connection.role === "organiser" &&
+          store.event?.playerRoundMode === "scoring" &&
+          +(store.event.playerPreviewDay || 1) === +day &&
+          String(store.event.playerPreviewId) === String(playerId);
+        if (!ownActiveRound && !organiserEditingRound) {
           const latest=scorerStore(day,playerId);
-          scoringDayStore(day)[String(playerId)]=GolfSafeCloud.merge(snapshot,latest,result.saved_data).data;
+          scoringDayStore(day)[String(playerId)]=GolfSafeCloud.merge(viewAtUpload,latest,result.saved_data).data;
         }
         writeLocalStore();
       }
-      setCloudMessage("Hole saved online ✓");
+      if (AwayCloud.roundSaveState?.(eventId, day, String(playerId))?.pending)
+        setCloudMessage("Saved on phone · syncing online…");
+      else
+        setCloudMessage("Hole saved online ✓");
       return true;
     } catch (error) {
       if (store.cloud !== connection) return false;
@@ -4609,7 +4640,7 @@
       cloudRoundTimers.set(
         key,
         setTimeout(() => {
-          if (store.cloud === connection) void flushCloudRound(day, playerId);
+          if (store.cloud === connection) void flushCloudRound(day, playerId, { retryPending });
         }, 5000),
       );
       return false;
@@ -9840,7 +9871,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
     });
   }
   function recoveredRoundAccepted(day, playerId) {
-    return explicitlyRecoveredPlayer(day, playerId) &&
+    const meta = store.event.scoring?.["day" + day]?.[String(playerId)]?._meta;
+    return (meta?.emergencyFinalised === true || explicitlyRecoveredPlayer(day, playerId)) &&
       roundFinalisedFor(day, playerId) && officialCardProgress(day, playerId).complete;
   }
   function syncRecoveredPlayerRound(day, playerId) {
@@ -9921,15 +9953,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
       markedVerificationIssues = official.complete
         ? markedScorecardVerification(day, playerId).mismatches.length
         : 0,
-      emergencyFinalised = explicitlyRecoveredPlayer(day, playerId),
+      emergencyFinalised = recoveredRoundAccepted(day, playerId),
       finalised =
         eventComplete ||
+        emergencyFinalised ||
         (roundFinalisedFor(day, playerId) &&
-          ((emergencyFinalised && official.complete) ||
-            (verificationIssues === 0 && markedVerificationIssues === 0))),
-      issues = official.complete && !finalised
-        ? verificationIssues + markedVerificationIssues
+          verificationIssues === 0 && markedVerificationIssues === 0),
+      missingOfficialPutts = entered === 18 && !official.complete
+        ? 18 - official.puttsEntered
         : 0,
+      issues = finalised
+        ? 0
+        : verificationIssues + markedVerificationIssues + missingOfficialPutts,
       next = seq[Math.min(entered, 17)],
       joined = Boolean(
         (store.cloudPlayers || []).find(
@@ -10000,14 +10035,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (entered === 18 && issues) {
       state = "attention";
       label = "Attention";
-      detail = `${issues} hole${issues === 1 ? "" : "s"} need checking`;
+      detail = missingOfficialPutts
+        ? `Official putts missing on ${missingOfficialPutts} hole${missingOfficialPutts === 1 ? "" : "s"}`
+        : `${issues} score check${issues === 1 ? "" : "s"} outstanding across both cards`;
     }
-    if (entered === 18 && !issues) {
+    if (official.complete && !issues) {
       state = "ready";
       label = "Ready to finalise";
-      detail = competitionIsOn("teamPutts", day)
-        ? "Both cards agree on all scores and putts"
-        : "Both cards agree on all scores";
+      detail = recoveredRoundAccepted(day, markerTargetFor(playerId, day))
+        ? "Own scores agree · marked card accepted by organiser"
+        : competitionIsOn("teamPutts", day)
+          ? "Both cards agree on all scores and putts"
+          : "Both cards agree on all scores";
     }
     if (finalised) {
       state = "finalised";
@@ -10085,7 +10124,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function openAgreedCardFinalisation(day) {
     const ids = dayFieldIds(day).filter(id => canFinaliseAgreedCard(day, id));
-    $("#modalContent").innerHTML = `<div class="emergencyHead"><h2>Finalise Player’s Card</h2><p>Day ${day}. Both cards must agree on all 18 scores and on putts when putting is a competition.</p></div>${ids.length?`<label class="emergencySelect">Player<select id="agreedCardPlayer"><option value="">Choose a player</option>${ids.map(id=>`<option value="${esc(id)}">${esc(eventPlayer(id,day)?.name||"Player")}</option>`).join("")}</select></label><button class="primary" id="finalisePlayerCard" disabled>Finalise Player’s Card</button>`:"<p>No cards are ready for organiser finalisation on this day.</p>"}<p role="status" id="agreedCardStatus"></p><button class="soft" id="backAgreedCard">Back</button>`;
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><h2>Finalise Player’s Card</h2><p>Day ${day}. The player’s own 18 scores must agree, including putts when required. The card they marked must also agree or have been accepted through Emergency Score Recovery.</p></div>${ids.length?`<label class="emergencySelect">Player<select id="agreedCardPlayer"><option value="">Choose a player</option>${ids.map(id=>`<option value="${esc(id)}">${esc(eventPlayer(id,day)?.name||"Player")}</option>`).join("")}</select></label><button class="primary" id="finalisePlayerCard" disabled>Finalise Player’s Card</button>`:"<p>No cards are ready for organiser finalisation on this day.</p>"}<p role="status" id="agreedCardStatus"></p><button class="soft" id="backAgreedCard">Back</button>`;
     $("#backAgreedCard").onclick = openEmergencyRecovery;
     const select = $("#agreedCardPlayer"), button = $("#finalisePlayerCard");
     if (!select) return;
@@ -10101,7 +10140,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
         const health = GolfSafeCloud.saveHealth(connection.eventId);
         if (health.pending || health.conflicts || health.blocked) throw Error("Sync or review saved copies before finalising.");
         const round = scorerStore(day,id), previous = round._meta;
-        round._meta = {...previous,finalisedAt:new Date().toISOString()};
+        const markedCard = markedScorecardVerification(day, id);
+        round._meta = {
+          ...previous,
+          finalisedAt: new Date().toISOString(),
+          ...(markedCard.recoveryAccepted ? {emergencyFinalised: true} : {}),
+        };
         if (writeLocalStore() === false) {
           if (previous) round._meta = previous;
           else delete round._meta;
@@ -12524,8 +12568,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
     });
   }
   function markedScorecardVerification(day, scorerId) {
-    const targetId = markerTargetFor(scorerId, day),
-      markerRound = scorerStore(day, scorerId),
+    const targetId = markerTargetFor(scorerId, day);
+    if (targetId && recoveredRoundAccepted(day, targetId)) {
+      return {targetId, recoveryAccepted: true, rows: [], mismatches: []};
+    }
+    const markerRound = scorerStore(day, scorerId),
       playerRound = targetId ? scorerStore(day, targetId) : {},
       puttsRequired = competitionIsOn("teamPutts", day);
     const rows = Array.from({ length: 18 }, (_, i) => i + 1).map((h) => {
@@ -12605,6 +12652,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
       save();
       return renderCompletedScorecard(selected, day);
     }
+    if (allCardsAgree && marked.recoveryAccepted) {
+      host.innerHTML = `<div class="verifyCard"><h2>Your 18 scores agree</h2><p>The organiser accepted ${esc(targetName)}’s recovered card. Ask the organiser to finalise your card from Emergency Score Recovery.</p><button class="soft" id="refreshRecoveredMarkedCard">Refresh</button></div>`;
+      $("#refreshRecoveredMarkedCard").onclick = async () => {
+        await syncCloudNow();
+        renderRoundVerification(selected, day);
+      };
+      return;
+    }
     if (allCardsAgree) {
       const waiting = Boolean(scorerStore(day, selected)?._meta?.finalisedAt);
       host.innerHTML = `<div class="roundTop"><button class="soft" id="backToAgreedRound">← Back to Round</button><div><h2>Cards Agree</h2><p>${esc(eventPlayer(selected, day)?.name || "")}${store.event.days === 1 ? "" : ` · Day ${day}`} · ${esc(c?.name || "Course")}</p></div></div><div class="verifyCard"><h3>✓ Both 18-hole cards agree</h3><p>${waiting ? "Your complete agreed card is still protected on this phone and is waiting to be accepted online." : "The card will close only after this complete agreed copy has been accepted online."}</p>${saveState.conflict || saveState.blocked ? '<p class="verificationAdvice"><b>Organiser review required.</b> Ask the organiser to open Review Saved Copies. This scorecard remains accessible.</p>' : ""}<button class="startRoundBtn" id="finaliseAgreedRound">${waiting ? "RETRY FINAL UPLOAD" : "SAVE AND FINALISE AGREED CARDS"}</button></div>`;
@@ -12641,10 +12696,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
       };
       return;
     }
-    const ownCard = `<div class="verifyCard"><h3>${ownMismatches.length ? `${ownMismatches.length} hole${ownMismatches.length === 1 ? "" : "s"} need attention` : puttsRequired ? "✓ Your card: all 18 scores and putts agree" : "✓ Your card: all 18 scores agree"}</h3><p>Your ${puttsRequired ? "scores and putts are" : "scores are"} compared with the official entries made by your marker.</p><div class="verifyRows">${ownRows.map((r) => `<div class="verifyRow ${r.match ? "match" : "mismatch"}"><b>Hole ${r.h}</b><span>Marker: ${r.off === "" ? "—" : r.off}${r.offPts != null ? ` (${r.offPts} pt${r.offPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.offPutts === "" ? "—" : r.offPutts}</small>` : ""}</span><span>You: ${r.self === "" ? "—" : r.self}${r.selfPts != null ? ` (${r.selfPts} pt${r.selfPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.selfPutts === "" ? "—" : r.selfPutts}</small>` : ""}</span><strong>${r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">Score mismatch — Marker ${r.off === "" ? "—" : r.off}, You ${r.self === "" ? "—" : r.self}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">Putts mismatch — Marker ${r.offPutts === "" ? "—" : r.offPutts}, You ${r.selfPutts === "" ? "—" : r.selfPutts}</em>` : ""}</div>`).join("")}</div></div>`;
+    const ownCard = `<div class="verifyCard"><h3>${ownMismatches.length ? `${ownMismatches.length} hole${ownMismatches.length === 1 ? "" : "s"} need attention` : puttsRequired ? "✓ Your card: all 18 scores and putts agree" : "✓ Your card: all 18 scores agree"}</h3><p>Your ${puttsRequired ? "scores and putts are" : "scores are"} compared with the official entries made by your marker.</p><div class="verifyRows">${ownRows.map((r) => `<div class="verifyRow ${r.match ? "match" : "mismatch"}"><b>Hole ${r.h}</b><span>Marker: ${r.off === "" ? "—" : r.off}${r.offPts != null ? ` (${r.offPts} pt${r.offPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.offPutts === "" ? "—" : r.offPutts}</small>` : ""}</span><span>You: ${r.self === "" ? "—" : r.self}${r.selfPts != null ? ` (${r.selfPts} pt${r.selfPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.selfPutts === "" ? "—" : r.selfPutts}</small>` : ""}</span><strong>${r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">${r.off === "" ? "Marker score unavailable" : r.self === "" ? "Your score unavailable" : `Score mismatch — Marker ${r.off}, You ${r.self}`}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">${r.offPutts === "" ? "Marker putts unavailable" : r.selfPutts === "" ? "Your putts unavailable" : `Putts mismatch — Marker ${r.offPutts}, You ${r.selfPutts}`}</em>` : ""}</div>`).join("")}</div></div>`;
     const markedCard = `<div class="verifyCard markedVerifyCard"><h3>${marked.mismatches.length ? `Card marked for ${esc(targetName)} — ${marked.mismatches.length} hole${marked.mismatches.length === 1 ? "" : "s"} need attention` : `✓ Card marked for ${esc(targetName)}: all 18 agree`}</h3><p>Your marker entries are compared with ${esc(playerFirstName(marked.targetId))}’s checking entries.</p><div class="verifyRows">${marked.rows.map((r) => `<div class="verifyRow ${r.match ? "match" : "mismatch"}" ${r.match ? "" : `data-fixmarked="${r.h}" role="button" tabindex="0"`}><b>Hole ${r.h}</b><span>You: ${r.marked === "" ? "—" : r.marked}${puttsRequired ? `<small>Putts: ${r.markedPutts === "" ? "—" : r.markedPutts}</small>` : ""}</span><span>${esc(playerFirstName(marked.targetId))}: ${r.checked === "" ? "—" : r.checked}${puttsRequired ? `<small>Putts: ${r.checkedPutts === "" ? "—" : r.checkedPutts}</small>` : ""}</span><strong>${r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">Score mismatch — You ${r.marked === "" ? "—" : r.marked}, ${esc(playerFirstName(marked.targetId))} ${r.checked === "" ? "—" : r.checked}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">Putts mismatch — You ${r.markedPutts === "" ? "—" : r.markedPutts}, ${esc(playerFirstName(marked.targetId))} ${r.checkedPutts === "" ? "—" : r.checkedPutts}</em>` : ""}</div>`).join("")}</div></div>`;
     host.innerHTML = `<div class="roundTop"><button class="soft" id="backToRound">← Back to Round</button><div><h2>Round Verification</h2><p>${esc(eventPlayer(selected, day)?.name || "")}${store.event.days === 1 ? "" : ` · Day ${day}`} · ${esc(c?.name || "Course")}</p></div></div>${stage === "mine" ? ownCard : markedCard}
- ${stage === "mine" && ownMismatches.length ? `<div class="verificationAdvice">Return to the relevant hole or ask your marker to correct the official entry. All 18 holes must agree before continuing.</div>` : stage === "mine" ? `<button class="startRoundBtn" id="continueToMarkedCard">CONTINUE — CHECK CARD I MARKED</button>` : `<div class="verificationAdvice"><b>Tap a red hole</b> to check the score you entered. If your entry is correct, wait for ${esc(playerFirstName(marked.targetId))} to correct their checking score, then press Refresh.</div><button class="soft verifyRefresh" id="refreshMarkedCard">Refresh</button>`}`;
+ ${stage === "mine" && ownMismatches.length ? `<div class="verificationAdvice">If entries are unavailable, refresh to fetch the latest online scores. For different scores, check the hole with your marker.</div><button class="soft verifyRefresh" id="refreshOwnVerification">Refresh</button>` : stage === "mine" ? `<button class="startRoundBtn" id="continueToMarkedCard">CONTINUE — CHECK CARD I MARKED</button>` : `<div class="verificationAdvice"><b>Tap a red hole</b> to check the score you entered. If your entry is correct, wait for ${esc(playerFirstName(marked.targetId))} to correct their checking score, then press Refresh.</div><button class="soft verifyRefresh" id="refreshMarkedCard">Refresh</button>`}`;
     $("#backToRound").onclick = () => {
       store.event.playerVerificationStage = "mine";
       store.event.playerRoundMode = "scoring";
@@ -12673,8 +12728,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
         }
       };
     });
-    if ($("#refreshMarkedCard"))
-      $("#refreshMarkedCard").onclick = async () => {
+    const refreshVerification = $("#refreshOwnVerification") || $("#refreshMarkedCard");
+    if (refreshVerification)
+      refreshVerification.onclick = async () => {
         await syncCloudNow();
         renderRoundVerification(selected, day);
       };
@@ -13129,10 +13185,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
           : seq.indexOf(h) < furthestPos
             ? "missing"
             : "upcoming";
-    const holeTracker = `<div class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${seq
+    const holeTracker = `<div class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Entered</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${seq
       .map((h, i) => {
         const state = holeStatus(h);
-        return `<button type="button" class="holeTrack ${state}" data-gotohole="${i}" aria-label="Hole ${h}, ${state}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : ["missing", "mismatch"].includes(state) ? "<small>!</small>" : ""}</button>`;
+        return `<button type="button" class="holeTrack ${state}" data-gotohole="${i}" aria-label="Hole ${h}, ${state === "complete" ? "entered" : state}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : ["missing", "mismatch"].includes(state) ? "<small>!</small>" : ""}</button>`;
       })
       .join("")}</div></div>`;
     const missingAlert = missingHoles.length

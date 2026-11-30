@@ -24,3 +24,47 @@ assert.ok(
 assert.match(css, /\.courseTransferActions > \.backupImportLabel\s*\{[\s\S]*?font-size:\s*13\.3333px/);
 
 console.log("15.96.46 organiser score authority regression passed");
+
+// An organiser's hole entry must survive the previous online row arriving
+// between tapping the score and tapping the putts.
+const vm = await import("node:vm");
+const timers = new Map();
+const chains = new Map();
+let state = {};
+const markerCard = {18: {self: {gross: "P"}}};
+const store = {
+  cloud: {eventId: "killara", role: "organiser"},
+  event: {scoring: {day1: {mees: markerCard}}},
+};
+const startGuard = app.indexOf("  function shouldApplyOrganiserScore(");
+const endGuard = app.indexOf("  function applyRemoteCloud(", startGuard);
+const shouldApply = vm.runInNewContext(
+  app.slice(startGuard, endGuard) + "\nshouldApplyOrganiserScore",
+  {
+    store,
+    cloudRoundTimers: timers,
+    cloudRoundChains: chains,
+    AwayCloud: {roundSaveState: (_event, _day, player) => player === "mees" ? state : {}},
+  },
+);
+const old = {day: 1, scorer_player_id: "mees", revision: 85, score_data: {18: {self: {}}}};
+const refresh = row => {
+  if (shouldApply(row)) store.event.scoring.day1[row.scorer_player_id] = row.score_data;
+};
+assert.match(app, /store\.cloud\?\.role !== "organiser" \|\| shouldApplyOrganiserScore\(row\)/);
+timers.set("1:mees", 1);
+refresh(old);
+assert.equal(store.event.scoring.day1.mees[18].self.gross, "P");
+timers.clear();
+chains.set("1:mees", Promise.resolve());
+refresh(old);
+assert.equal(store.event.scoring.day1.mees[18].self.gross, "P");
+chains.clear();
+state = {pending: true};
+refresh(old);
+assert.equal(store.event.scoring.day1.mees[18].self.gross, "P");
+assert(shouldApply({...old, scorer_player_id: "bowyer"}));
+state = {savedAt: 1, revision: 86};
+refresh(old);
+assert.equal(store.event.scoring.day1.mees[18].self.gross, "P");
+assert(shouldApply({...old, revision: 87}));

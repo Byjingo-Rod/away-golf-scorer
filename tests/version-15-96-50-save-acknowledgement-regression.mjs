@@ -12,10 +12,11 @@ const flush = app.slice(start, end);
 
 assert.match(flush, /const ownActiveRound\s*=/);
 assert.match(flush, /store\.event\?\.playerRoundMode === "scoring"/);
-assert.match(flush, /if \(!ownActiveRound\) \{/);
-assert.ok(
-  flush.indexOf("if (!ownActiveRound) {") <
-    flush.indexOf("GolfSafeCloud.merge(snapshot,latest,result.saved_data)"),
+assert.match(flush, /if \(!ownActiveRound && !organiserEditingRound\) \{/);
+assert.match(
+  flush,
+  /if \(!ownActiveRound && !organiserEditingRound\) \{[^}]*GolfSafeCloud\.merge\(viewAtUpload,latest,result\.saved_data\)/,
+  "an acknowledgement only merges into the visible card when it is not actively being edited",
 );
 
 console.log("15.96.50 save acknowledgement regression passed");

@@ -72,3 +72,68 @@ assert.equal(ctx.store.event.playerHolePos, 0);
 assert.equal(JSON.stringify(ctx.store.event.scoring), before);
 assert(saves > 0);
 console.log('Passed: accepted recovery releases scoring and verification; next-day navigation preserves scores; unfinished reconnect, incomplete/unaccepted recovery and preview retain normal behaviour.');
+
+// A marker can finish after the organiser accepted the other player's
+// official card, even if that player's checking copy never synced.
+Object.assign(ctx, {
+  markerTargetFor: id => id === 'David' ? 'Stephen' : 'David',
+  competitionIsOn: () => false,
+  scorerStore: (day, id) => ctx.store.event.scoring['day' + day][id],
+  grossScoresAgree: (_day, _id, _hole, official, checked) => official === checked,
+  roundFinalisedFor: (day, id) => Boolean(ctx.scorerStore(day, id)?._meta?.finalisedAt),
+  officialCardProgress: (day, id) => ({complete: Boolean(ctx.scorerStore(day, id)?.complete)}),
+  explicitlyRecoveredPlayer: () => false,
+});
+vm.runInContext(extract('markedScorecardVerification'), ctx);
+const david = {complete: true};
+const stephen = {complete: true, _meta: {finalisedAt: '2026-11-30T09:00:00Z', emergencyFinalised: true}};
+for (let hole = 1; hole <= 18; hole++) {
+  david[hole] = {official: {playerId: 'Stephen', gross: 5}};
+}
+ctx.store.event.scoring = {day1: {David: david, Stephen: stephen}};
+const beforeRecoveryCheck = JSON.stringify(ctx.store.event.scoring);
+assert(ctx.recoveredRoundAccepted(1, 'Stephen'));
+assert(ctx.markedScorecardVerification(1, 'David').recoveryAccepted);
+assert.equal(ctx.markedScorecardVerification(1, 'David').mismatches.length, 0);
+assert.equal(JSON.stringify(ctx.store.event.scoring), beforeRecoveryCheck);
+for (const field of ['emergencyFinalised', 'finalisedAt']) {
+  const value = stephen._meta[field];
+  delete stephen._meta[field];
+  assert.equal(ctx.markedScorecardVerification(1, 'David').mismatches.length, 18);
+  stephen._meta[field] = value;
+}
+stephen.complete = false;
+assert.equal(ctx.markedScorecardVerification(1, 'David').mismatches.length, 18);
+console.log('Passed: a complete organiser-accepted card does not require a missing checking copy; incomplete or unaccepted cards still require verification.');
+
+Object.assign(ctx, {
+  dayFieldIds: () => ['David', 'Stephen'],
+  scoringDayStore: day => ctx.store.event.scoring['day' + day],
+  verificationIssueCount: () => 0,
+  ambroseIsOn: () => false,
+  submittedManualCard: () => null,
+});
+ctx.store.cloud = {role: 'organiser', eventId: 'test'};
+ctx.store.event.locked = true;
+ctx.officialCardProgress = (day, id) => {
+  const complete = Boolean(ctx.scorerStore(day, id)?.complete);
+  return {complete, entered: complete ? 18 : 0};
+};
+for (const name of ['livePlayerStatus', 'canFinaliseAgreedCard']) vm.runInContext(extract(name), ctx);
+stephen.complete = true;
+assert.equal(ctx.livePlayerStatus(1, 'Stephen').state, 'finalised');
+assert.equal(ctx.livePlayerStatus(1, 'David').state, 'ready');
+assert(ctx.canFinaliseAgreedCard(1, 'David'));
+ctx.verificationIssueCount = () => 1;
+assert.equal(ctx.livePlayerStatus(1, 'David').state, 'attention');
+assert(!ctx.canFinaliseAgreedCard(1, 'David'));
+console.log('Passed: Day 1 Progress recognises the recovered player and offers organiser finalisation only when the marker’s own scores agree.');
+
+// Killara had an 18-hole official gross card with a missing official putt.
+ctx.officialCardProgress = () => ({entered: 18, puttsEntered: 17, complete: false});
+ctx.competitionIsOn = () => true;
+const missingPutt = ctx.livePlayerStatus(1, 'David');
+assert.equal(missingPutt.state, 'attention');
+assert.equal(missingPutt.detail, 'Official putts missing on 1 hole');
+assert(!ctx.canFinaliseAgreedCard(1, 'David'));
+console.log('Passed: a complete set of gross scores with a missing required putt still needs attention.');

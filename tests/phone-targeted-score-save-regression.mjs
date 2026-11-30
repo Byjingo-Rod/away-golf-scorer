@@ -117,3 +117,75 @@ assert.equal(uploadedCards.at(-1)[1].official.gross, 5, "the retry retains the n
 assert.equal(uploadedCards.at(-1)[3].official.gross, 4, "the retry also retains the phone's new hole");
 
 console.log("phone targeted score-save regression checks passed");
+
+// A reconnect must retry the protected draft, even if the current view
+// still contains an older server card.
+const pendingCard = {1: {self: {gross: 5, putts: 2}}, 18: {self: {gross: 4, putts: 1}}};
+adapter.stageRound("retry-event", 1, "p1", pendingCard);
+const pending = adapter.pendingRoundData("retry-event", 1, "p1");
+assert.equal(JSON.stringify(pending), JSON.stringify(pendingCard));
+pending[18].self.gross = 9;
+assert.equal(adapter.pendingRoundData("retry-event", 1, "p1")[18].self.gross, 4);
+assert.equal(adapter.pendingRoundData("retry-event", 1, "p2"), null);
+assert.match(appSource, /queueCloudRound\(pending.day, pending.playerId, \{ retryPending: true \}\)/);
+assert.match(appSource, /snapshot = retryPending\s*\? AwayCloud.pendingRoundData/);
+
+const retryStart = appSource.indexOf("  function queueCloudRound(");
+const retryEnd = appSource.indexOf("\n  function ", appSource.indexOf("  async function flushCloudRound("));
+const retryRound = {1: {self: {gross: 5, putts: 2}}};
+const retryDay = {p1: retryRound};
+const uploads = [];
+const timers = new Map();
+const chains = new Map();
+let runRetry;
+const retryContext = {
+  AwayCloud: {
+    pendingRoundData: adapter.pendingRoundData,
+    stageRound() { assert.fail("A retry must not replace the protected copy"); },
+    async saveRound(_id, _day, _player, card) {
+      uploads.push(card);
+      return {saved_data: card};
+    },
+  },
+  GolfSafeCloud: window.GolfSafeCloud,
+  store: {cloud: {eventId: "retry-event", role: "player", playerId: "p1"}, event: {}},
+  navigator: {onLine: true},
+  isSpectatorDevice: () => false,
+  scorerStore: (_day, player) => retryDay[player],
+  scoringDayStore: () => retryDay,
+  cloudRoundTimers: timers,
+  cloudRoundChains: chains,
+  setCloudMessage() {},
+  writeLocalStore() {},
+  setTimeout(callback) { runRetry = callback; return 1; },
+  clearTimeout() {},
+};
+vm.createContext(retryContext);
+vm.runInContext(appSource.slice(retryStart, retryEnd), retryContext);
+retryContext.queueCloudRound(1, "p1", {retryPending: true});
+runRetry();
+await chains.get("1:p1");
+assert.equal(uploads[0][18].self.gross, 4);
+assert.equal(retryDay.p1[18].self.gross, 4, "the restored view includes the retried hole");
+retryContext.AwayCloud.pendingRoundData = () => null;
+await retryContext.flushCloudRound(1, "p1", {retryPending: true});
+assert.equal(uploads.length, 1);
+assert.equal(chains.size, 0, "an empty retry must not leave the card stuck in the upload queue");
+
+// In the organiser's scoring screen, an acknowledgement must leave the hole
+// object connected to the controls so the next tap updates the same card.
+retryContext.store.cloud.role = "organiser";
+Object.assign(retryContext.store.event, {
+  playerRoundMode: "scoring",
+  playerPreviewDay: 1,
+  playerPreviewId: "p1",
+});
+const activeHole = retryDay.p1[18];
+const activeCard = retryDay.p1;
+await retryContext.flushCloudRound(1, "p1");
+assert.equal(retryDay.p1, activeCard);
+assert.equal(retryDay.p1[18], activeHole);
+activeHole.self.putts = 2;
+await retryContext.flushCloudRound(1, "p1");
+assert.equal(uploads.at(-1)[18].self.gross, 4);
+assert.equal(uploads.at(-1)[18].self.putts, 2);

@@ -322,11 +322,17 @@
       state[k]={base:copy(response.data),revision:response.revision,acknowledged:true,savedAt:Date.now()};persist();return response;
     };
     adapter.pendingRounds=id=>Object.entries(state).filter(([k,s])=>k.startsWith(id+":score:")&&s.pending&&!s.conflict&&!s.blocked).map(([k])=>{const parts=k.split(":");return {day:+parts[2],playerId:parts[3]};});
+    adapter.pendingRoundData = (id, day, player) => {
+      const s = state[entry(id, "score", day, player)];
+      return s?.pending && !s.conflict && !s.conflictId && !s.blocked
+        ? copy(s.pending) : null;
+    };
     adapter.stageRound=(id,day,player,data)=>{if(finishedIds.has(id))return;activeEvent=id;const s=state[entry(id,"score",day,player)]||={};s.pending=copy(data);persist();};
     adapter.roundSaveState=(id,day,player)=>{
       const s=state[entry(id,"score",day,player)]||{};
       return {
         acknowledged:!!s.acknowledged,
+        revision:s.revision,
         pending:!!s.pending,
         conflict:!!(s.conflict||s.conflictId),
         blocked:!!s.blocked,
