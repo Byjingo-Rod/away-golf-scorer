@@ -10331,23 +10331,23 @@ function estimateEventGa(handicap, rating, category, calculate) {
         alert(`${marked?.name || "Player"}'s missing official scores have been recovered.`);
       };
   }
-  function virtualCardWarnings(values) {
+  function virtualCardWarnings(values, puttsRequired) {
     const warnings = [];
     values.forEach((row) => {
       [
         ["Player", row.selfGross, row.selfPutts],
         ["Partner", row.officialGross, row.officialPutts],
       ].forEach(([label, gross, putts]) => {
-        if (!scoreEntered(gross) || !scoreEntered(putts))
+        if (!scoreEntered(gross) || (puttsRequired && !scoreEntered(putts)))
           warnings.push(`Hole ${row.h}: ${label} entry is incomplete.`);
         else if (
           String(gross).toUpperCase() !== "P" &&
-          (+gross < 1 || +gross > 20)
+          (!Number.isInteger(+gross) || +gross < 1 || +gross > 20)
         )
           warnings.push(`Hole ${row.h}: ${label} score must be 1–20 or P.`);
-        else if (+putts < 0 || +putts > 9)
+        else if (puttsRequired && (!Number.isInteger(+putts) || +putts < 0 || +putts > 9))
           warnings.push(`Hole ${row.h}: ${label} putts must be 0–9.`);
-        else if (String(gross).toUpperCase() !== "P" && +putts > +gross)
+        else if (puttsRequired && String(gross).toUpperCase() !== "P" && +putts > +gross)
           warnings.push(`Hole ${row.h}: ${label} putts exceed total strokes.`);
       });
     });
@@ -10359,6 +10359,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         .map(String),
       scorer = String(scorerId || ids[0] || ""),
       targetId = markerTargetFor(scorer, day),
+      puttsRequired = competitionIsOn("teamPutts", day),
       c = course(store.event["course" + day]),
       v = eventCourseScorecard(day,store.event,scorer),
       existing = Object.keys(scoringDayStore(day)?.[scorer] || {}).filter(
@@ -10366,16 +10367,16 @@ function estimateEventGa(handicap, rating, category, calculate) {
       ).length;
     const rows = Array.from({ length: 18 }, (_, i) => {
       const h = i + 1;
-      return `<tr><td><b>${h}</b><small>Par ${v.par?.[i] || "—"}</small></td><td><input aria-label="${esc(player(scorer)?.name || "Player")} Hole ${h} strokes" data-vcard="${h}|selfGross" inputmode="text" maxlength="2"></td><td><input aria-label="${esc(player(scorer)?.name || "Player")} Hole ${h} putts" data-vcard="${h}|selfPutts" inputmode="numeric" maxlength="1"></td><td><input aria-label="${esc(player(targetId)?.name || "Partner")} Hole ${h} strokes" data-vcard="${h}|officialGross" inputmode="text" maxlength="2"></td><td><input aria-label="${esc(player(targetId)?.name || "Partner")} Hole ${h} putts" data-vcard="${h}|officialPutts" inputmode="numeric" maxlength="1"></td></tr>`;
+      return `<tr><td><b>${h}</b><small>Par ${v.par?.[i] || "—"}</small></td><td><input aria-label="${esc(player(scorer)?.name || "Player")} Hole ${h} strokes" data-vcard="${h}|selfGross" inputmode="text" maxlength="2"></td>${puttsRequired ? `<td><input aria-label="${esc(player(scorer)?.name || "Player")} Hole ${h} putts" data-vcard="${h}|selfPutts" inputmode="numeric" maxlength="1"></td>` : ""}<td><input aria-label="${esc(player(targetId)?.name || "Partner")} Hole ${h} strokes" data-vcard="${h}|officialGross" inputmode="text" maxlength="2"></td>${puttsRequired ? `<td><input aria-label="${esc(player(targetId)?.name || "Partner")} Hole ${h} putts" data-vcard="${h}|officialPutts" inputmode="numeric" maxlength="1"></td>` : ""}</tr>`;
     }).join("");
-    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>COMPLETE CARD · DAY ${day}</small><h2>Enter Player–Marker Card</h2><div class="virtualCourseName"><small>COURSE SCORECARD</small><b>${esc(c?.name || "Course not selected")}</b></div><p>Enter <b>gross strokes taken</b> from MiScore or the manual card. Away Golf calculates Stableford points automatically.</p></div><label class="emergencySelect">Virtual player / scorer<select id="virtualScorer">${emergencyPlayerOptions(day, scorer)}</select></label><div class="virtualCardNames"><span><small>SELF-CHECK CARD</small><b>${esc(player(scorer)?.name || "Player")}</b></span><span><small>OFFICIAL CARD BEING MARKED</small><b>${esc(player(targetId)?.name || "Marker partner")}</b></span></div>${existing ? `<div class="emergencyWarning"><b>Card already contains ${existing} hole${existing === 1 ? "" : "s"}.</b><span>Complete-card entry is disabled so existing phone scores cannot be overwritten.</span></div>` : ""}<p class="fastEntryHelp">Enter gross strokes and press Return to move to the next box. Zero putts is valid. Enter <b>P</b> or <b>–</b> for a pickup.</p><div class="emergencyTableWrap virtualCardWrap"><table class="emergencyTable virtualCard"><thead><tr><th>Hole</th><th>${esc(playerSurname(scorer))}<br>Gross Strokes</th><th>${esc(playerSurname(scorer))}<br>Putts</th><th>${esc(playerSurname(targetId))}<br>Official Strokes</th><th>${esc(playerSurname(targetId))}<br>Putts</th></tr></thead><tbody>${rows}</tbody></table></div><div id="virtualCardCheck" class="virtualCardCheck">0 of 72 entries completed</div><div class="emergencyActions"><button class="soft" id="backEmergency">← Back</button><button class="primary" id="reviewVirtualCard" ${existing ? "disabled" : ""}>Review Card</button></div>`;
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>COMPLETE CARD · DAY ${day}</small><h2>Enter Player–Marker Card</h2><div class="virtualCourseName"><small>COURSE SCORECARD</small><b>${esc(c?.name || "Course not selected")}</b></div><p>Enter <b>gross strokes taken</b> from MiScore or the manual card. Away Golf calculates Stableford points automatically.</p></div><label class="emergencySelect">Virtual player / scorer<select id="virtualScorer">${emergencyPlayerOptions(day, scorer)}</select></label><div class="virtualCardNames"><span><small>SELF-CHECK CARD</small><b>${esc(player(scorer)?.name || "Player")}</b></span><span><small>OFFICIAL CARD BEING MARKED</small><b>${esc(player(targetId)?.name || "Marker partner")}</b></span></div>${existing ? `<div class="emergencyWarning"><b>Card already contains ${existing} hole${existing === 1 ? "" : "s"}.</b><span>Complete-card entry is disabled so existing phone scores cannot be overwritten.</span></div>` : ""}<p class="fastEntryHelp">Enter gross strokes and press Return to move to the next box. ${puttsRequired ? "Zero putts is valid. " : ""}Enter <b>P</b> or <b>–</b> for a pickup.</p><div class="emergencyTableWrap virtualCardWrap"><table class="emergencyTable virtualCard"><thead><tr><th>Hole</th><th>${esc(playerSurname(scorer))}<br>Gross Strokes</th>${puttsRequired ? `<th>${esc(playerSurname(scorer))}<br>Putts</th>` : ""}<th>${esc(playerSurname(targetId))}<br>Official Strokes</th>${puttsRequired ? `<th>${esc(playerSurname(targetId))}<br>Putts</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div><div id="virtualCardCheck" class="virtualCardCheck">0 of ${puttsRequired ? 72 : 36} entries completed</div><div class="emergencyActions"><button class="soft" id="backEmergency">← Back</button><button class="primary" id="reviewVirtualCard" ${existing ? "disabled" : ""}>Review Card</button></div>`;
     $("#virtualScorer").onchange = (e) =>
       renderVirtualCard(day, e.target.value);
     $("#backEmergency").onclick = openEmergencyRecovery;
     const inputs = $$('[data-vcard]');
     const updateCount = () => {
       const n = inputs.filter((x) => x.value.trim() !== "").length;
-      $("#virtualCardCheck").textContent = `${n} of 72 entries completed`;
+      $("#virtualCardCheck").textContent = `${n} of ${inputs.length} entries completed`;
     };
     inputs.forEach((input, i) => {
       input.oninput = () => {
@@ -10398,7 +10399,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       const values = Array.from({ length: 18 }, (_, i) => {
         const h = i + 1,
           get = (key) =>
-            $(`[data-vcard="${h}|${key}"]`).value.trim().toUpperCase();
+            $(`[data-vcard="${h}|${key}"]`)?.value?.trim().toUpperCase() ?? "";
         return {
           h,
           selfGross: get("selfGross"),
@@ -10407,7 +10408,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           officialPutts: get("officialPutts"),
         };
       });
-      const warnings = virtualCardWarnings(values);
+      const warnings = virtualCardWarnings(values, puttsRequired);
       if (warnings.length) {
         $("#virtualCardCheck").innerHTML = `<b>Check ${warnings.length} entr${warnings.length === 1 ? "y" : "ies"}</b><span>${warnings.slice(0, 6).map(esc).join("<br>")}${warnings.length > 6 ? `<br>…and ${warnings.length - 6} more` : ""}</span>`;
         $("#virtualCardCheck").classList.add("hasWarnings");
@@ -10424,18 +10425,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
         rec.self = {
           playerId: scorer,
           gross: r.selfGross,
-          putts: +r.selfPutts,
+          putts: puttsRequired ? +r.selfPutts : "",
           emergencyEntered: true,
         };
         rec.official = {
           playerId: String(targetId),
           gross: r.officialGross,
-          putts: +r.officialPutts,
+          putts: puttsRequired ? +r.officialPutts : "",
           emergencyEntered: true,
         };
         recordOrganiserCorrection(day, targetId, r.h, {
           gross: r.officialGross,
-          putts: +r.officialPutts,
+          putts: puttsRequired ? +r.officialPutts : "",
           scorerId: String(scorer),
           emergencyEntered: true,
         });
