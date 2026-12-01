@@ -312,6 +312,8 @@
     };
     adapter.createEvent=async(...args)=>{const row=await raw.createEvent(...args);const id=row.event_id||row.id;const bundle=await raw.loadEvent(id);ingest(id,bundle);return row;};
     adapter.updateEvent=(id,data,status)=>status==="archived"?raw.updateEvent(id,data,status):save(id,"event",data,null,null,{status});
+    adapter.updateEventAtRevision = (id, data, status, revision) =>
+      raw.updateEvent(id, data, status, revision);
     adapter.saveRound=(id,day,player,data,options)=>save(id,"score",data,day,player,options);
     adapter.reconcile=reconcile;
     adapter.safeConflicts=async id=>{
@@ -330,8 +332,13 @@
         ? copy(s.pending) : null;
     };
     adapter.stageRound=(id,day,player,data)=>{if(finishedIds.has(id))return;activeEvent=id;const s=state[entry(id,"score",day,player)]||={};s.pending=copy(data);persist();};
-    adapter.roundHoleAcknowledged = (id, day, player, hole, local, puttsRequired) => {
-      const saved = state[entry(id, "score", day, player)]?.base?.[String(hole)];
+    adapter.roundHoleAcknowledged = (id, day, player, hole, local, puttsRequired, onlineRow) => {
+      const cached = state[entry(id, "score", day, player)];
+      // The organiser may be viewing a newer online card than the base kept
+      // for merging edits. Use that observation for display only.
+      const observedIsCurrent = onlineRow?.revision != null &&
+        (cached?.revision == null || Number(onlineRow.revision) >= Number(cached.revision));
+      const saved = (observedIsCurrent ? onlineRow.score_data : cached?.base)?.[String(hole)];
       return ["self", "official"].every(section => {
         const actual = saved?.[section], expected = local?.[section];
         return actual?.gross != null && expected?.gross != null &&

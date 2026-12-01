@@ -823,6 +823,7 @@
       for (const category of dayCategories) for (const tee of enabledEventTeesForCategory(event, day, category)) {
         const map=teeHandicapsFor(day,tee,event), sources=event.teeHandicapSources[key][tee];
         for(const id of ids.filter(id=>eventGaCategory(id,event)===category)){
+          if (sources[String(id)] === "club-confirmed") continue;
           const rating=teeRatingForDailyHandicap(day,tee,event,category),ga=eventGaHandicap(id,event),name=player(id)?.name||"Player";
           if(!rating.valid){issues.push(`${rating.courseName} — ${rating.teeColour}: enter Slope, Scratch Rating and Par in Course Details.`);continue;}
           if(ga===""||ga==null||!Number.isFinite(+ga)){issues.push(`${name}: enter a GA Handicap.`);continue;}
@@ -9663,8 +9664,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return s[k];
   }
   const scoreEntered = (value) => value !== "" && value != null;
-  function firstDayScoreEntry(day) {
-    const rounds = store.event?.scoring?.["day" + day] || {};
+  function firstDayScoreEntry(day, rounds = store.event?.scoring?.["day" + day] || {}) {
     for (const [scorerId, round] of Object.entries(rounds)) {
       if (round?._finalScore?.confirmedAt) return {scorerId:String(scorerId),hole:null,finalTotal:true};
       for (const [hole, rec] of Object.entries(round || {})) {
@@ -11152,6 +11152,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#missingPlayerReplacement").onclick = () => openMissingPlayerReplacement(day);
     $("#replaceRealPlayer").onclick = () => openPlayerSubstitution(day);
     $("#liveCourseLayout").onclick = () => openCourseLayout(day);
+    const handicapLocked = dailyHandicapLocked(day, store.event);
+    host.querySelector(".liveControlActions")?.insertAdjacentHTML("beforeend",
+      '<button class="soft" id="liveDailyHandicaps"' + (handicapLocked ? ' disabled' : '') + '>Daily Handicaps</button>');
+    if ($("#liveDailyHandicaps"))
+      $("#liveDailyHandicaps").onclick = () => openDailyHandicapOverride(day);
     $("#liveOrganiserInstructions").onclick = openOrganiserInstructions;
     if ($("#openScoringNow"))
       $("#openScoringNow").onclick = async () => {
@@ -11222,6 +11227,124 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (eventDayComplete(day) || manualDayStore(day,false)?.status) return true;
     if (Object.values(store.event.scoring?.["day"+day]||{}).some(round=>Object.keys(round||{}).some(key=>/^([1-9]|1[0-8])$/.test(key)))) return true;
     return Object.keys(store.event.finalScores?.["day"+day]||{}).length>0;
+  }
+  function dailyHandicapLocked(day, event, rounds) {
+    const key = "day" + day;
+    const manual = event.manualScorecards?.[key];
+    return Boolean(event.pastEventReadOnly || event.finalResults?.confirmedAt ||
+      event.awardedResults?.finishedAt || event.cancelledAt ||
+      ["complete", "completed", "archived", "cancelled"].includes(event.status) ||
+      firstDayScoreEntry(day, rounds) || manual?.completedAt ||
+      Object.keys(manual?.groups || {}).length || Object.keys(event.finalScores?.[key] || {}).length);
+  }
+  function clubHandicapPlan(event, day, courseId, changes) {
+    const plan = structuredClone(event), key = "day" + day;
+    const field = (event.dayFields?.[key] || event.confirmed || []).map(String);
+    if (String(event["course" + day]) !== courseId)
+      throw Error("The course changed. Reopen Daily Handicaps and check the figures with the club.");
+    for (const {id, category, tee, previous, value} of changes) {
+      const currentTee = event.teeSelectionByCategory?.[key]?.[category] ||
+        event.teeSelection?.[key] || "middle";
+      const current = event.teeHandicaps?.[key]?.[tee]?.[id] ?? event.dailyHandicaps?.[key]?.[id] ?? "";
+      if (!field.includes(id) || event.dayAvailability?.[id]?.[day] === false ||
+          String(event.emergencyReplacements?.[key]?.missingPlayerId || "") === id ||
+          eventCourseCategory(day, event, id) !== category || currentTee !== tee ||
+          String(current) !== String(previous))
+        throw Error("The player, tee or daily handicap changed. Reopen Daily Handicaps and check the update.");
+      ((plan.teeHandicaps ||= {})[key] ||= {})[tee] ||= {};
+      ((plan.teeHandicapSources ||= {})[key] ||= {})[tee] ||= {};
+      ((plan.dailyHandicaps ||= {})[key] ||= {})[id] = value;
+      plan.teeHandicaps[key][tee][id] = value;
+      plan.teeHandicapSources[key][tee][id] = "club-confirmed";
+    }
+    return plan;
+  }
+  function openDailyHandicapOverride(day) {
+    const event = store.event, connection = store.cloud, key = "day" + day;
+    if (!event?.locked || (connection?.eventId && connection.role !== "organiser")) return;
+    if (dailyHandicapLocked(day, event)) return alert("Day " + day + " handicaps are locked once scoring starts.");
+    const courseId = String(event["course" + day]);
+    const layoutRevision = event.courseLayouts?.[key]?.revision;
+    const rows = dayFieldIds(day).filter(id => id !== NO_PARTNER_ID).map(id => {
+      const category = eventCourseCategory(day, event, id),
+        tee = selectedEventTee(day, event, category),
+        ga = eventGaHandicap(sharedActualId(id, day), event),
+        previous = playerDailyHandicap(id, day) ?? "";
+      return {id, category, tee, previous, ga};
+    });
+    if (!rows.length) return;
+    $("#modalContent").innerHTML = `<h2>Day ${day} Daily Handicaps</h2>
+      <p>${esc(course(courseId)?.name || "Course")}</p>
+      <p>Enter a daily handicap confirmed by the pro shop for the listed tee. Leave the field blank to keep the current figure. Enter +2 for a plus-two handicap.</p>
+      <div class="layoutTable"><table><thead><tr><th scope="col">Player</th><th scope="col">GA</th><th scope="col">Playing tee</th><th scope="col">Current</th><th scope="col">Club handicap</th></tr></thead>
+      <tbody>${rows.map(({id, category, tee, previous, ga}) => `<tr><th scope="row">${esc(eventPlayerName(id, day))}</th>
+        <td>${ga === "" || ga == null ? "—" : esc(formatGaHandicap(ga))}</td>
+        <td>${esc(teeMarkerColour(tee, course(courseId), category))}</td>
+        <td>${esc(formatPlayingHandicap(previous) || "—")}${event.teeHandicapSources?.[key]?.[tee]?.[id] === "club-confirmed" ? " · Club confirmed" : ""}</td>
+        <td><input data-club-handicap maxlength="3" aria-label="${esc(eventPlayerName(id, day))} club handicap"></td></tr>`).join("")}</tbody></table></div>
+      <p id="clubHandicapStatus" role="alert"></p>
+      <div class="rowBtns"><button class="soft" id="cancelClubHandicap">Cancel</button><button class="primary" id="saveClubHandicap">Save Daily Handicaps</button></div>`;
+    $("#modalShade").classList.add("open");
+    const button = $("#saveClubHandicap"), cancel = $("#cancelClubHandicap"), status = $("#clubHandicapStatus");
+    const fields = $$("[data-club-handicap]");
+    cancel.onclick = () => $("#modalShade").classList.remove("open");
+    button.onclick = async () => {
+      button.disabled = cancel.disabled = true;
+      status.textContent = "";
+      try {
+        const changes = rows.flatMap((row, index) => {
+          const input = fields[index].value.trim();
+          if (!input) return [];
+          const value = input.startsWith("+") ? -Number(input.slice(1)) : Number(input);
+          if (!/^[+-]?\d{1,2}$/.test(input) || value < -20 || value > 54)
+            throw Error("Enter a whole daily handicap from +20 to 54.");
+          return [{...row, value}];
+        });
+        if (!changes.length) throw Error("Enter at least one club handicap.");
+        if (store.cloud !== connection || String(store.event?.["course" + day]) !== courseId ||
+            dailyHandicapLocked(day, store.event)) throw Error("The round changed or scoring has started. Refresh and check Day " + day + ".");
+        if (connection?.eventId) {
+          const health = GolfSafeCloud.saveHealth(connection.eventId);
+          if (health.pendingPlans || health.conflicts)
+            throw Error("Sync or review the saved event plan before changing daily handicaps.");
+          const bundle = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+          const row = bundle?.event, payload = row?.event_data;
+          const rounds = Object.fromEntries((bundle?.scores || []).filter(score => +score.day === day)
+            .map(score => [score.scorer_player_id, score.score_data]));
+          if (row?.status !== "locked" || !payload?.event || store.cloud !== connection ||
+              payload.event.courseLayouts?.[key]?.revision !== layoutRevision ||
+              dailyHandicapLocked(day, payload.event, rounds) || dailyHandicapLocked(day, store.event))
+            throw Error("The round changed or scoring has started. Refresh and check Day " + day + ".");
+          const next = clubHandicapPlan(payload.event, day, courseId, changes);
+          const saved = await cloudTimeout(AwayCloud.updateEventAtRevision(
+            connection.eventId, {...payload, event: next}, "locked", row.revision,
+          ));
+          if (store.cloud !== connection) throw Error("The event changed on this device. Reopen the event to see the saved update.");
+          const accepted = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+          if (store.cloud !== connection || !accepted?.event?.event_data?.event || !changes.every(({id, value, tee}) =>
+            accepted.event.event_data.event.teeHandicaps?.[key]?.[tee]?.[id] === value &&
+            accepted.event.event_data.event.dailyHandicaps?.[key]?.[id] === value))
+            throw Error("The save could not be confirmed. Refresh Scores before retrying.");
+          AwayCloud.safeReconcileAcknowledged(connection.eventId, "event", accepted.event.event_data, accepted.event.revision ?? saved.revision);
+          connection.restorePublished = true;
+          applyRemoteCloud(accepted);
+          setCloudMessage("Daily handicaps published");
+        } else {
+          const previous = store.event;
+          store.event = clubHandicapPlan(previous, day, courseId, changes);
+          if (writeLocalStore() === false) {
+            store.event = previous;
+            throw Error("This device could not save the daily handicaps.");
+          }
+          renderHome();
+        }
+        $("#modalShade").classList.remove("open");
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = cancel.disabled = false;
+      }
+    };
   }
   function openFutureRoundEditor() {
     const editable=eventDays().filter(day=>!eventDayStarted(day));
@@ -12917,8 +13040,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (own === "mismatch" || marked === "mismatch") return "mismatch";
     if (!hasRequiredEntries(local.self) || !hasRequiredEntries(local.official))
       return passed ? "missing" : "upcoming";
+    const onlineRow = store.cloud?.role === "organiser"
+      ? cloudScoreRevisions.get(store.cloud)?.get(`${day}:${selected}`)
+      : undefined;
     if (store.cloud?.eventId && !AwayCloud.roundHoleAcknowledged(
-      store.cloud.eventId, day, selected, hole, local, puttsRequired,
+      store.cloud.eventId, day, selected, hole, local, puttsRequired, onlineRow,
     )) return "uploading";
     if (own === "waiting" || marked === "waiting") return "waiting";
     return own === "equivalent" || marked === "equivalent" ? "equivalent" : "complete";

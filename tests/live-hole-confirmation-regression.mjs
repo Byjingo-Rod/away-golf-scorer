@@ -71,3 +71,21 @@ context.document = {
 context.renderPlayerExperienceAfterCloudRefresh();
 assert.equal(patched, 1);
 console.log("Live hole confirmation, out-of-order refresh and in-place scoring updates passed.");
+
+// The organiser read revision 12 while play was in progress and the phones
+// finished online afterwards. The latest read proves which values arrived.
+phone.self = score("David", 6, 2);
+remote.Peter[1].official = score("David", 6, 2);
+const observed = {revision: 14, score_data: {1: structuredClone(phone)}};
+context.store.cloud.role = "organiser";
+context.cloudScoreRevisions = new WeakMap([
+  [context.store.cloud, new Map([["1:David", observed]])],
+]);
+assert.equal(status(), "complete", "a newer cloud read clears false pending on organiser preview");
+assert.equal(AwayCloud.roundSaveState("test", 1, "David").revision, 13, "display must preserve the merge base");
+phone.self.gross = 7;
+remote.Peter[1].official.gross = 7;
+assert.equal(status(), "uploading", "an unsaved edit cannot be called agreed");
+observed.revision = 12;
+observed.score_data[1].self.gross = 7;
+assert.equal(status(), "uploading", "an older snapshot cannot supersede a newer receipt");
