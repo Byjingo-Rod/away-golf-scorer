@@ -8,7 +8,7 @@
   "sourceParentCommit": "751e990f56ffb997374c9ec4362e5ad0f6973c2f",
   "sourceTreeHash": "fb08459d481c1730b015cd5d5c13a1782cc8d70fe010b8d2a242c01910141d20",
   "sharedSourceVersion": "15.95.48",
-  "productVersion": "15.97.42",
+  "productVersion": "15.97.43",
   "inputHashes": {
     "app.js": "cb33aec24e5de0740f325fac20c05768cf59039b3c293e9476083b0e09c64ee3",
     "assets/away-golf-mascot-finish.png": "a687ee88f01347c264f57ba6179b6d3dfe203fa8b3868e3035ba880bb6f74903",
@@ -90,14 +90,15 @@
   },
   "releaseNotes": "Add the matching mascot to the top-right header of every printable draw page, including PDF output.",
   "releasePatch": {
-    "version": "15.97.42",
-    "parentCommit": "d04ec5b402499031975b2c36a31c0e44cc4895c6",
-    "reason": "Protect organiser edits and pending score uploads, recognise emergency recovery and clarify verification",
+    "version": "15.97.43",
+    "parentCommit": "6fc67f1a9044cfe12a7b66423dd17d3ce2e69363",
+    "reason": "Confirm matched scores online, preserve scoring controls and newer revisions, and use official results on completed cards",
     "changedFileSHA256": {
-      "app.js": "871d66c09e15addab47d7c5baf9043ce447aceb06104dc2afd4867eaeb177fd5",
-      "safe-cloud.js": "2b7e16f5e7b227cb7311701f7fca1724521c04b4735755f4bace9e8fc3eb9c43",
-      "index.html": "3f1da57d8d69f2cce4de55cd453f2362ab2d1f6d52c477cbe0c1600283614a51",
-      "sw.js": "24d58355d5e61fa8244bd0c85c2fadbff254b115d62f9765960bafc378900b05"
+      "app.js": "c1b199472a5870b4c6a1f644748f4b9fc10397d1c132eef2c3f72db74a51f045",
+      "safe-cloud.js": "e2dc432311759b8172e0ff1797c037c9d5ae4a9809730bd1f553aea74d849631",
+      "styles.css": "fe6b253998f8266f01dbe18e6464668319251853e0c202a17a05fd5dbfe8931a",
+      "index.html": "aff04c68fe4268672354909757a14712055d9b40006a5b45d0c1527f08e5c609",
+      "sw.js": "54b3659708c5e3135bf1d7a985d3e9479b50b3476d96ed7600a9e910fa96c0cb"
     }
   }
 }

@@ -11,7 +11,7 @@ const ctx={australianDateTime:value=>String(value),structuredClone,GolfCourseCat
 // Simulate an immediately confirmed master save. Production now retains the
 // draft until this confirmation rather than deleting it before cloud sync.
 ctx.queueMasterCourse=course=>localStorage.removeItem('awayGolfCourseDraft:'+course.id);ctx.queueMasterCountry=()=>{};vm.createContext(ctx);vm.runInContext(fs.readFileSync('course-locations.js','utf8'),ctx);ctx.GolfCourseLocations=ctx.window.GolfCourseLocations;vm.runInContext('const COURSE_AU_STATES = ["ACT","NSW","NT","QLD","SA","TAS","VIC","WA"];',ctx);
-for(const name of ['cleanCourseLocation','courseCountryList','canonicalCourseCountry','addCourseCountry','courseLocationMatches','courseLocationIssues','courseRegionList','courseRegionField','bindCourseRegion','bindCourseProvince','courseLocationFields','courseStateField','eventDays','competitionDays','competitionIsOn','courseDistanceUnit','courseDistanceAbbrev','courseHoleDistance','courseInputDistance','recordCourseDistances','courseDistanceTotal','cloneCourseCard','ensureTeeScorecards','courseScorecard','validateCourseScorecard','courseDetail','scoreEntryControls','scoreEntriesMismatch'])vm.runInContext(extract(name),ctx);
+for(const name of ['cleanCourseLocation','courseCountryList','canonicalCourseCountry','addCourseCountry','courseLocationMatches','courseLocationIssues','courseRegionList','courseRegionField','bindCourseRegion','bindCourseProvince','courseLocationFields','courseStateField','eventDays','competitionDays','competitionIsOn','courseDistanceUnit','courseDistanceAbbrev','courseHoleDistance','courseInputDistance','recordCourseDistances','courseDistanceTotal','cloneCourseCard','ensureTeeScorecards','courseScorecard','validateCourseScorecard','courseDetail','scoreEntryControls','compareHoleEntries'])vm.runInContext(extract(name),ctx);
 ctx.scoreEntered=value=>value!==''&&value!=null;
 let card={};ctx.recordCourseDistances(card,[300,400,150,'',0], 'yards','yards');assert.deepEqual(card.metres,[274,366,137,'','']);assert.deepEqual(card.yards,[300,400,150,'','']);assert.equal(ctx.courseHoleDistance(card,0),300);assert.equal(ctx.courseDistanceAbbrev(card),'yd');
 ctx.recordCourseDistances(card,card.yards,'yards','metres');assert.equal(ctx.courseHoleDistance(card,0),274);assert.equal(ctx.courseInputDistance(card,0),300);assert.equal(card.distanceUnit,'metres');
@@ -87,7 +87,12 @@ for(const day of [1,2,3])for(const section of ['official','self']){
 }
 ctx.store.event.competitions=[];assert.equal(ctx.competitionIsOn('teamPutts',2),false);
 ctx.grossScoresAgree=(day,playerId,hole,left,right)=>String(left).toUpperCase()===String(right).toUpperCase();
-assert(ctx.scoreEntriesMismatch(1,'p1',1,{gross:4},{gross:5},false));assert(!ctx.scoreEntriesMismatch(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},false));assert(ctx.scoreEntriesMismatch(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},true));assert(!ctx.scoreEntriesMismatch(1,'p1',1,{gross:4},{gross:5},true));assert(!ctx.scoreEntriesMismatch(1,'p1',1,{gross:'P'},{gross:'p'},false));
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:5},false),'mismatch');
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},false),'complete');
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},true),'mismatch');
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:5},true),'mismatch');
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:4},true),'waiting');
+assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:'P'},{gross:'p'},false),'complete');
 assert.match(source,/courseDistanceUnit\(v\)\.toUpperCase\(\)/);assert(!source.includes('<small>METRES</small>'));
 console.log('Passed: day-specific putting/pickup layout, stroke-only mismatches, legacy metre cards, retained yards, rounded conversion, editor totals/save/reopen, repeated-save stability, new tee/copy metadata and phone/NTP unit labels.');
 

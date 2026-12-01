@@ -19,7 +19,7 @@ assert.match(
 );
 assert.match(
   source,
-  /if\(ownActiveRound\)continue;[\s\S]*AwayCloud\.reconcile/,
+  /if \(ownActiveRound \|\|[\s\S]*?\) continue;[\s\S]*AwayCloud\.reconcile/,
   "the own active row must bypass safety reconciliation before it can create a false conflict",
 );
 

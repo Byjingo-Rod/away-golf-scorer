@@ -2315,6 +2315,7 @@
     cloudPollInFlight = false,
     lastCloudBundleSignature = "";
   const cloudRoundTimers = new Map();
+  const cloudScoreRevisions = new WeakMap();
   const cloudRoundChains = new Map();
   const isPlayerDevice = () =>
     store.cloud?.role === "player" && Boolean(store.cloud?.eventId);
@@ -2566,18 +2567,19 @@
   }
   function renderPlayerExperienceAfterCloudRefresh() {
     if (!document.querySelector("#scorePage.active")) return;
-    // A live update from another phone must never replace the score-entry DOM
-    // while this player is entering a hole. On touch devices, replacing a
-    // button between pointerdown and click silently loses the tap. Remote
-    // scores are already merged into store above and will appear on the next
-    // local scoring render. Verification screens still refresh so completed
-    // player/marker cards can agree without a manual reload.
-    if (
-      store.event?.playerRoundMode === "completed" ||
-      (store.cloud?.role === "player" &&
-        store.event?.playerRoundMode === "scoring")
-    )
+    // Update the status in place so cloud notices cannot interrupt a tap or
+    // replace a text field. Verification and completed cards can still redraw.
+    if (store.event?.playerRoundMode === "completed") {
+      document.querySelector(".completedCardPage")?.refresh?.();
       return;
+    }
+    const holeStatus = document.querySelector("#holeScoreStatus");
+    if (holeStatus ||
+        (store.cloud?.role === "player" && store.event?.playerRoundMode === "scoring") ||
+        document.querySelector("#confirmFullPlayerCard, #saveFinalScore")) {
+      holeStatus?.refresh?.();
+      return;
+    }
     const scrollingElement = document.scrollingElement || document.documentElement;
     const pageScrollTop = scrollingElement?.scrollTop || window.scrollY || 0;
     const rulesScrollTop = document.querySelector("#playerExperience .playerRulesPanel")?.scrollTop || 0;
@@ -2622,7 +2624,7 @@
       }
       const scoring=store.event.scoring,courseSnapshot=store.event.courseSnapshot,
         finalUpdateCloudSentAt=store.event.finalUpdateCloudSentAt;
-      const ui=Object.fromEntries(Object.entries(store.event).filter(([k])=>k!=="playerSubstitutions" && /^(player|leaderboard|liveControlDay|activeGroupDay|workspaceId)/.test(k)));
+      const ui=Object.fromEntries(Object.entries(store.event).filter(([k])=>k!=="playerSubstitutions" && /^(player|leaderboard|liveControlDay|activeGroupDay|workspaceId|fullCardDrafts)/.test(k)));
       store.event={...merged.event,...ui,scoring,courseSnapshot};
       const verifiedFinalReceipt = finalUpdateCloudSentAt ||
         (merged.event?.locked &&
@@ -2650,7 +2652,8 @@
       // two sequential saves from this one phone for independent edits,
       // create a protected conflict and then block every later hole upload.
       // The card is reconciled normally after scoring/verification ends.
-      if(ownActiveRound)continue;
+      if (ownActiveRound || store.cloud?.role !== "player" ||
+          String(row.scorer_player_id) !== String(store.cloud.playerId)) continue;
       const local=store.event.scoring?.["day"+row.day]?.[String(row.scorer_player_id)];
       if(local && Object.keys(local).length)row.score_data=AwayCloud.reconcile(id,"score",local,row.score_data,row.revision,+row.day,String(row.scorer_player_id));
     }
@@ -2727,6 +2730,18 @@
   }
   function applyRemoteCloud(bundle) {
     const localLayoutAck=store.event?.playerLayoutAck||{};
+    const connection = store.cloud;
+    if (connection && bundle?.scores) {
+      const revisions = cloudScoreRevisions.get(connection) || new Map();
+      cloudScoreRevisions.set(connection, revisions);
+      bundle = {...bundle, scores: bundle.scores.map(row => {
+        const key = `${row.day}:${row.scorer_player_id}`;
+        const newest = revisions.get(key);
+        if (newest?.revision != null && row.revision < newest.revision) return newest;
+        revisions.set(key, row);
+        return row;
+      })};
+    }
     bundle=safeCloudBundle(bundle);
     const signature = JSON.stringify([store.cloud?.eventId, store.cloud?.role, bundle]);
     if (!store.cloud?.restorePublished && signature === lastCloudBundleSignature) return false;
@@ -2893,12 +2908,17 @@
         store.cloud?.role === "player" &&
         String(row.scorer_player_id) === String(store.cloud.playerId) &&
         ["scoring", "verify", "fullCardEntry", "finalEntry", "ambrosePending"].includes(store.event?.playerRoundMode);
+      const organiserEditingRound = store.cloud?.role === "organiser" &&
+        store.event?.playerRoundMode === "scoring" &&
+        +(store.event.playerPreviewDay || 1) === +row.day &&
+        String(store.event.playerPreviewId) === String(row.scorer_player_id) &&
+        Boolean(document.querySelector("#scorePage.active #holeScoreStatus"));
       // While this phone is actively scoring, its locally persisted round is
       // authoritative. A Realtime echo can contain the previous cloud
       // revision and must not replace the live object between consecutive
       // hole entries. The current round is loaded from the cloud normally
       // before scoring begins and again after the player leaves scoring mode.
-      if (!ownActiveRound &&
+      if (!ownActiveRound && !organiserEditingRound &&
           (store.cloud?.role !== "organiser" || shouldApplyOrganiserScore(row)))
         scoringDayStore(+row.day)[String(row.scorer_player_id)] =
           row.score_data || {};
@@ -2923,7 +2943,10 @@
     store.cloudSpectatorCount = +(
       bundle?.spectatorCount ?? bundle?.spectator_count ?? 0
     ) || 0;
-    lastCloudBundleSignature = signature;
+    // A preview can temporarily own a round object while the organiser edits.
+    // Reapply the latest snapshot on the first poll after that editor closes.
+    lastCloudBundleSignature = document.querySelector("#scorePage.active #holeScoreStatus") &&
+      store.cloud?.role === "organiser" ? "" : signature;
     if(AwayCloud.pendingSafeSaves?.(store.cloud?.eventId)||bundle.pendingConflictCount)cloudMessage="Saved copies need organiser review";
     writeLocalStore();
     for(const pending of AwayCloud.pendingRounds?.(store.cloud?.eventId)||[]) {
@@ -4591,6 +4614,14 @@
             ? AwayCloud.pendingRoundData(eventId, +day, String(playerId))
             : viewAtUpload;
           if (!snapshot) return false;
+          const invalidHole = Object.keys(snapshot).find(hole =>
+            /^(?:[1-9]|1[0-8])$/.test(hole) &&
+            [snapshot[hole]?.self, snapshot[hole]?.official].some(puttsExceedStrokes),
+          );
+          if (invalidHole) {
+            setCloudMessage(`Hole ${invalidHole}: correct putts exceeding strokes to upload this card`);
+            return false;
+          }
           return AwayCloud.saveRound(eventId,+day,String(playerId),snapshot,{correction:connection.role==="organiser",expectedPlayerId:connection.role==="player"?connection.playerId:null,reason:"Organiser score entry or Emergency Recovery"});
         });
     cloudRoundChains.set(key, saving);
@@ -4625,6 +4656,7 @@
         setCloudMessage("Saved on phone · syncing online…");
       else
         setCloudMessage("Hole saved online ✓");
+      document.querySelector("#scorePage.active #holeScoreStatus")?.refresh?.();
       return true;
     } catch (error) {
       if (store.cloud !== connection) return false;
@@ -7287,96 +7319,6 @@ Count-back if tied
     }
     draw();
   }
-  function openLegacyWizardHandicapEntry(day) {
-    const ids = wizardPlanningPlayers(day).filter((id) => id !== NO_PARTNER_ID),
-      c = course(W.event["course" + day]),
-      key = "day" + day;
-    W.event.dailyHandicaps = W.event.dailyHandicaps || { day1: {}, day2: {} };
-    W.event.dailyHandicaps[key] = W.event.dailyHandicaps[key] || {};
-    const initialDay1 = { ...(W.event.dailyHandicaps.day1 || {}) };
-    if (day === 2)
-      ids.forEach((id) => {
-        if (
-          (W.event.dailyHandicaps.day2[id] === "" ||
-            W.event.dailyHandicaps.day2[id] == null) &&
-          W.event.dailyHandicaps.day1[id] !== "" &&
-          W.event.dailyHandicaps.day1[id] != null
-        )
-          W.event.dailyHandicaps.day2[id] = W.event.dailyHandicaps.day1[id];
-      });
-    const title = day === 2 ? "Review Day 2 Handicaps" : "Set Handicaps";
-    const help =
-      day === 2
-        ? "Day 1 handicaps have been copied automatically. Change only any handicaps that differ on Day 2."
-        : "Type each handicap and press Enter to move down the list. For a plus handicap, enter the number normally and tick Plus.";
-    $("#modalContent").innerHTML =
-      `<div class="handicapEntryHead"><div><h2>${title} — ${esc(c?.name || "Day " + day + " Course")}</h2><p>${help}</p></div></div><div class="quickHandicapColumns"><span>Player</span><span>Handicap</span><span>Plus</span></div><div class="quickHandicapList">${
-        ids
-          .map((id, i) => {
-            const value = W.event.dailyHandicaps[key][id],
-              plus = Number(value) < 0;
-            return `<div class="quickHcpRow ${W.invites.get(String(id)) === "awaiting" ? "awaitingPlayer" : ""}"><span><b>${esc(player(id)?.name || "")}</b>${W.invites.get(String(id)) === "awaiting" ? "<small>Awaiting reply</small>" : ""}</span><div class="signedHcpInput ${plus ? "plus" : ""}" data-signedwrapper="${id}"><input type="number" inputmode="numeric" min="0" max="54" step="1" data-quickhcp="${id}" data-quickindex="${i}" value="${esc(handicapMagnitude(value))}" placeholder="Hcp"></div><label class="quickPlusCheck"><input type="checkbox" data-quickplus="${id}" ${plus ? "checked" : ""}><span>Plus</span></label></div>`;
-          })
-          .join("") || "<p>No selected players yet.</p>"
-      }</div><div class="rowBtns handicapEntryActions"><button class="primary" id="saveQuickHandicaps">${day === 2 ? "Save Day 2 Handicaps" : "Save Handicaps"}</button><button class="soft" id="closeQuickHandicaps">Cancel</button></div>`;
-    $("#modalShade").classList.add("open");
-    const inputs = $$("[data-quickhcp]");
-    if (inputs[0]) inputs[0].focus();
-    const storeValue = (inp) => {
-      if (inp.value === "") return;
-      const raw = Math.max(0, Math.min(54, +inp.value || 0)),
-        id = String(inp.dataset.quickhcp),
-        plus = $(`[data-quickplus="${id}"]`)?.checked;
-      W.event.dailyHandicaps[key][id] = plus ? -raw : raw;
-      $(`[data-signedwrapper="${id}"]`)?.classList.toggle(
-        "plus",
-        Boolean(plus),
-      );
-    };
-    inputs.forEach((inp, i) => {
-      inp.oninput = () => storeValue(inp);
-      inp.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          storeValue(inp);
-          if (inputs[i + 1]) {
-            inputs[i + 1].focus();
-            inputs[i + 1].select();
-          } else $("#saveQuickHandicaps").focus();
-        }
-      };
-    });
-    $$("[data-quickplus]").forEach(
-      (cb) =>
-        (cb.onchange = () => {
-          const inp = $(`[data-quickhcp="${cb.dataset.quickplus}"]`);
-          if (inp) storeValue(inp);
-        }),
-    );
-    $("#closeQuickHandicaps").onclick = () =>
-      $("#modalShade").classList.remove("open");
-    $("#saveQuickHandicaps").onclick = () => {
-      inputs.forEach(storeValue);
-      if (day === 1 && W.event.days > 1) {
-        const d1 = W.event.dailyHandicaps.day1,
-          d2 = (W.event.dailyHandicaps.day2 =
-            W.event.dailyHandicaps.day2 || {});
-        wizardPlanningPlayers(2)
-          .filter((id) => id !== NO_PARTNER_ID)
-          .forEach((id) => {
-            if (
-              d1[id] !== "" &&
-              d1[id] != null &&
-              (d2[id] === "" || d2[id] == null || d2[id] === initialDay1[id])
-            )
-              d2[id] = d1[id];
-          });
-      }
-      writeLocalStore();
-      $("#modalShade").classList.remove("open");
-      renderStep2();
-    };
-  }
 // Invert the app's own handicap calculation, then confirm rounding reproduces
 // the organiser's requested daily handicap. This is an event estimate, not GA registration.
 function estimateEventGa(handicap, rating, category, calculate) {
@@ -10037,7 +9979,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
       label = "Attention";
       detail = missingOfficialPutts
         ? `Official putts missing on ${missingOfficialPutts} hole${missingOfficialPutts === 1 ? "" : "s"}`
-        : `${issues} score check${issues === 1 ? "" : "s"} outstanding across both cards`;
+        : [
+            verificationIssues ? `${verificationIssues} on own card` : "",
+            markedVerificationIssues ? `${markedVerificationIssues} on marked card` : "",
+          ].filter(Boolean).join(" · ");
     }
     if (official.complete && !issues) {
       state = "ready";
@@ -10045,13 +9990,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
       detail = recoveredRoundAccepted(day, markerTargetFor(playerId, day))
         ? "Own scores agree · marked card accepted by organiser"
         : competitionIsOn("teamPutts", day)
-          ? "Both cards agree on all scores and putts"
-          : "Both cards agree on all scores";
+          ? "Both cards pass score and putt checks"
+          : "Both cards pass score checks";
     }
     if (finalised) {
       state = "finalised";
       label = "Complete";
-      detail = "Official card complete";
+      detail = emergencyFinalised ? "Accepted by organiser" : "Official card complete";
     }
     return {
       playerId: String(playerId),
@@ -12482,7 +12427,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       seq = scoreSequence(start);
     const rows = seq.map((h) => {
       const i = h - 1,
-        e = playerHoleEntry(day, selected, h) || {},
+        e = findOfficialForPlayer(day, selected, h) || {},
         gross = e.gross ?? "",
         putts = e.putts ?? "",
         par = +(v.par?.[i] || 0),
@@ -12514,6 +12459,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
  <div class="completedScoreTable"><div class="completedScoreHead"><span>Hole</span><span>Par</span><span>Index</span><span>Score</span><span>Hcp +/-</span><span>Points</span><span>Putts</span></div>${rows.map((r) => `<div class="completedScoreRow ${r.adjustment < 0 ? "givesStroke" : ""}"><b>${r.h}</b><span>${r.par || "—"}</span><span>${esc(r.indexVal || "—")}</span><span>${r.gross === "" ? "—" : esc(r.gross)}</span><strong>${signed(r.adjustment)}</strong><span>${r.points == null ? "—" : r.points}</span><span>${r.putts === "" ? "—" : r.putts}</span></div>`).join("")}</div>
  <div class="completedTotals"><div><small>FRONT 9</small><b>${front.gross} strokes · ${front.points} pts · ${front.putts} putts</b></div><div><small>BACK 9</small><b>${back.gross} strokes · ${back.points} pts · ${back.putts} putts</b></div><div class="grand"><small>18-HOLE TOTAL</small><b>${all.gross} strokes · ${all.points} pts · ${all.putts} putts</b></div></div>
  ${nextDay ? `<button class="startRoundBtn" id="nextFromCompletedCard">VIEW DAY ${nextDay}</button>` : ""}<button class="startRoundBtn" id="backFromCompletedCardBottom">BACK TO PLAYER VIEW</button></div>`;
+    const completedCard = host.querySelector?.(".completedCardPage");
+    if (completedCard) {
+      const acceptedScores = JSON.stringify(seq.map(h => findOfficialForPlayer(day, selected, h)));
+      completedCard.refresh = () => {
+        const latestScores = JSON.stringify(seq.map(h => findOfficialForPlayer(day, selected, h)));
+        if (acceptedScores !== latestScores) renderCompletedScorecard(selected, day);
+      };
+    }
     const goBack = () => {
       store.event.playerRoundMode = "preview";
       save();
@@ -12563,6 +12516,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           : null,
         scoreMatch,
         puttsMatch,
+        equivalent: scoreMatch && puttsMatch && String(selfGross).toUpperCase() !== String(offGross).toUpperCase(),
         match: scoreMatch && puttsMatch,
       };
     });
@@ -12598,6 +12552,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         checkedPutts,
         scoreMatch,
         puttsMatch,
+        equivalent: scoreMatch && puttsMatch && String(markedGross).toUpperCase() !== String(checkedGross).toUpperCase(),
         match: scoreMatch && puttsMatch,
       };
     });
@@ -12661,8 +12616,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return;
     }
     if (allCardsAgree) {
+      const equivalent = ownRows.some(row => row.equivalent) || marked.rows.some(row => row.equivalent);
       const waiting = Boolean(scorerStore(day, selected)?._meta?.finalisedAt);
-      host.innerHTML = `<div class="roundTop"><button class="soft" id="backToAgreedRound">← Back to Round</button><div><h2>Cards Agree</h2><p>${esc(eventPlayer(selected, day)?.name || "")}${store.event.days === 1 ? "" : ` · Day ${day}`} · ${esc(c?.name || "Course")}</p></div></div><div class="verifyCard"><h3>✓ Both 18-hole cards agree</h3><p>${waiting ? "Your complete agreed card is still protected on this phone and is waiting to be accepted online." : "The card will close only after this complete agreed copy has been accepted online."}</p>${saveState.conflict || saveState.blocked ? '<p class="verificationAdvice"><b>Organiser review required.</b> Ask the organiser to open Review Saved Copies. This scorecard remains accessible.</p>' : ""}<button class="startRoundBtn" id="finaliseAgreedRound">${waiting ? "RETRY FINAL UPLOAD" : "SAVE AND FINALISE AGREED CARDS"}</button></div>`;
+      host.innerHTML = `<div class="roundTop"><button class="soft" id="backToAgreedRound">← Back to Round</button><div><h2>${equivalent ? "Cards ready to finalise" : "Cards Agree"}</h2><p>${esc(eventPlayer(selected, day)?.name || "")}${store.event.days === 1 ? "" : ` · Day ${day}`} · ${esc(c?.name || "Course")}</p></div></div><div class="verifyCard"><h3>${equivalent ? "Different scores with the same zero-point Stableford result" : "✓ Both 18-hole cards agree"}</h3><p>${waiting ? "Your complete agreed card is still protected on this phone and is waiting to be accepted online." : "The card will close only after this complete agreed copy has been accepted online."}</p>${saveState.conflict || saveState.blocked ? '<p class="verificationAdvice"><b>Organiser review required.</b> Ask the organiser to open Review Saved Copies. This scorecard remains accessible.</p>' : ""}<button class="startRoundBtn" id="finaliseAgreedRound">${waiting ? "RETRY FINAL UPLOAD" : "SAVE AND FINALISE AGREED CARDS"}</button></div>`;
       $("#backToAgreedRound").onclick = () => {
         store.event.playerRoundMode = "scoring";
         save();
@@ -12696,8 +12652,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
       };
       return;
     }
-    const ownCard = `<div class="verifyCard"><h3>${ownMismatches.length ? `${ownMismatches.length} hole${ownMismatches.length === 1 ? "" : "s"} need attention` : puttsRequired ? "✓ Your card: all 18 scores and putts agree" : "✓ Your card: all 18 scores agree"}</h3><p>Your ${puttsRequired ? "scores and putts are" : "scores are"} compared with the official entries made by your marker.</p><div class="verifyRows">${ownRows.map((r) => `<div class="verifyRow ${r.match ? "match" : "mismatch"}"><b>Hole ${r.h}</b><span>Marker: ${r.off === "" ? "—" : r.off}${r.offPts != null ? ` (${r.offPts} pt${r.offPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.offPutts === "" ? "—" : r.offPutts}</small>` : ""}</span><span>You: ${r.self === "" ? "—" : r.self}${r.selfPts != null ? ` (${r.selfPts} pt${r.selfPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.selfPutts === "" ? "—" : r.selfPutts}</small>` : ""}</span><strong>${r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">${r.off === "" ? "Marker score unavailable" : r.self === "" ? "Your score unavailable" : `Score mismatch — Marker ${r.off}, You ${r.self}`}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">${r.offPutts === "" ? "Marker putts unavailable" : r.selfPutts === "" ? "Your putts unavailable" : `Putts mismatch — Marker ${r.offPutts}, You ${r.selfPutts}`}</em>` : ""}</div>`).join("")}</div></div>`;
-    const markedCard = `<div class="verifyCard markedVerifyCard"><h3>${marked.mismatches.length ? `Card marked for ${esc(targetName)} — ${marked.mismatches.length} hole${marked.mismatches.length === 1 ? "" : "s"} need attention` : `✓ Card marked for ${esc(targetName)}: all 18 agree`}</h3><p>Your marker entries are compared with ${esc(playerFirstName(marked.targetId))}’s checking entries.</p><div class="verifyRows">${marked.rows.map((r) => `<div class="verifyRow ${r.match ? "match" : "mismatch"}" ${r.match ? "" : `data-fixmarked="${r.h}" role="button" tabindex="0"`}><b>Hole ${r.h}</b><span>You: ${r.marked === "" ? "—" : r.marked}${puttsRequired ? `<small>Putts: ${r.markedPutts === "" ? "—" : r.markedPutts}</small>` : ""}</span><span>${esc(playerFirstName(marked.targetId))}: ${r.checked === "" ? "—" : r.checked}${puttsRequired ? `<small>Putts: ${r.checkedPutts === "" ? "—" : r.checkedPutts}</small>` : ""}</span><strong>${r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">Score mismatch — You ${r.marked === "" ? "—" : r.marked}, ${esc(playerFirstName(marked.targetId))} ${r.checked === "" ? "—" : r.checked}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">Putts mismatch — You ${r.markedPutts === "" ? "—" : r.markedPutts}, ${esc(playerFirstName(marked.targetId))} ${r.checkedPutts === "" ? "—" : r.checkedPutts}</em>` : ""}</div>`).join("")}</div></div>`;
+    const ownEquivalent = ownRows.some(row => row.equivalent);
+    const markedEquivalent = marked.rows.some(row => row.equivalent);
+    const ownCard = `<div class="verifyCard"><h3>${ownMismatches.length ? `${ownMismatches.length} hole${ownMismatches.length === 1 ? "" : "s"} need attention` : ownEquivalent ? "Your card: Stableford results agree" : puttsRequired ? "✓ Your card: all 18 scores and putts agree" : "✓ Your card: all 18 scores agree"}</h3><p>Your ${puttsRequired ? "scores and putts are" : "scores are"} compared with the official entries made by your marker.</p><div class="verifyRows">${ownRows.map((r) => `<div class="verifyRow ${r.equivalent ? "equivalent" : r.match ? "match" : "mismatch"}"><b>Hole ${r.h}</b><span>Marker: ${r.off === "" ? "—" : r.off}${r.offPts != null ? ` (${r.offPts} pt${r.offPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.offPutts === "" ? "—" : r.offPutts}</small>` : ""}</span><span>You: ${r.self === "" ? "—" : r.self}${r.selfPts != null ? ` (${r.selfPts} pt${r.selfPts === 1 ? "" : "s"})` : ""}${puttsRequired ? `<small>Putts: ${r.selfPutts === "" ? "—" : r.selfPutts}</small>` : ""}</span><strong>${r.equivalent ? "≈" : r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">${r.off === "" ? "Marker score unavailable" : r.self === "" ? "Your score unavailable" : `Score mismatch — Marker ${r.off}, You ${r.self}`}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">${r.offPutts === "" ? "Marker putts unavailable" : r.selfPutts === "" ? "Your putts unavailable" : `Putts mismatch — Marker ${r.offPutts}, You ${r.selfPutts}`}</em>` : ""}</div>`).join("")}</div></div>`;
+    const markedCard = `<div class="verifyCard markedVerifyCard"><h3>${marked.mismatches.length ? `Card marked for ${esc(targetName)} — ${marked.mismatches.length} hole${marked.mismatches.length === 1 ? "" : "s"} need attention` : markedEquivalent ? "Marked card: Stableford results agree" : `✓ Card marked for ${esc(targetName)}: all 18 agree`}</h3><p>Your marker entries are compared with ${esc(playerFirstName(marked.targetId))}’s checking entries.</p><div class="verifyRows">${marked.rows.map((r) => `<div class="verifyRow ${r.equivalent ? "equivalent" : r.match ? "match" : "mismatch"}" ${r.match ? "" : `data-fixmarked="${r.h}" role="button" tabindex="0"`}><b>Hole ${r.h}</b><span>You: ${r.marked === "" ? "—" : r.marked}${puttsRequired ? `<small>Putts: ${r.markedPutts === "" ? "—" : r.markedPutts}</small>` : ""}</span><span>${esc(playerFirstName(marked.targetId))}: ${r.checked === "" ? "—" : r.checked}${puttsRequired ? `<small>Putts: ${r.checkedPutts === "" ? "—" : r.checkedPutts}</small>` : ""}</span><strong>${r.equivalent ? "≈" : r.match ? "✓" : "!"}</strong>${!r.scoreMatch ? `<em class="verifyIssue">Score mismatch — You ${r.marked === "" ? "—" : r.marked}, ${esc(playerFirstName(marked.targetId))} ${r.checked === "" ? "—" : r.checked}</em>` : ""}${puttsRequired && !r.puttsMatch ? `<em class="verifyIssue">Putts mismatch — You ${r.markedPutts === "" ? "—" : r.markedPutts}, ${esc(playerFirstName(marked.targetId))} ${r.checkedPutts === "" ? "—" : r.checkedPutts}</em>` : ""}</div>`).join("")}</div></div>`;
     host.innerHTML = `<div class="roundTop"><button class="soft" id="backToRound">← Back to Round</button><div><h2>Round Verification</h2><p>${esc(eventPlayer(selected, day)?.name || "")}${store.event.days === 1 ? "" : ` · Day ${day}`} · ${esc(c?.name || "Course")}</p></div></div>${stage === "mine" ? ownCard : markedCard}
  ${stage === "mine" && ownMismatches.length ? `<div class="verificationAdvice">If entries are unavailable, refresh to fetch the latest online scores. For different scores, check the hole with your marker.</div><button class="soft verifyRefresh" id="refreshOwnVerification">Refresh</button>` : stage === "mine" ? `<button class="startRoundBtn" id="continueToMarkedCard">CONTINUE — CHECK CARD I MARKED</button>` : `<div class="verificationAdvice"><b>Tap a red hole</b> to check the score you entered. If your entry is correct, wait for ${esc(playerFirstName(marked.targetId))} to correct their checking score, then press Refresh.</div><button class="soft verifyRefresh" id="refreshMarkedCard">Refresh</button>`}`;
     $("#backToRound").onclick = () => {
@@ -12930,11 +12888,39 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return `<div class="scoreSteppers">${gross}${stepper(section + "Putts", "Putts", entry.putts, 2, 0, 9)}</div>${pickup(section + "Gross", entry.gross)}`;
     return `<div class="scoreSteppers noPutting">${gross}<div class="scoreStepperWrap pickupControl"><small>Pick-up</small>${pickup(section + "Gross", entry.gross, true)}</div></div>`;
   }
-  function scoreEntriesMismatch(day, playerId, hole, left, right, puttsRequired) {
-    if (!scoreEntered(left?.gross) || !scoreEntered(right?.gross)) return false;
-    if (puttsRequired && (!scoreEntered(left?.putts) || !scoreEntered(right?.putts))) return false;
-    return !grossScoresAgree(day, playerId, hole, left.gross, right.gross) ||
-      (puttsRequired && Number(left.putts) !== Number(right.putts));
+  function puttsExceedStrokes(entry) {
+    const gross = entry?.gross, putts = entry?.putts;
+    return scoreEntered(gross) && scoreEntered(putts) &&
+      String(gross).toUpperCase() !== "P" && Number(putts) > Number(gross);
+  }
+  function compareHoleEntries(day, playerId, hole, left, right, puttsRequired) {
+    const scoresReady = scoreEntered(left?.gross) && scoreEntered(right?.gross);
+    const puttsReady = !puttsRequired ||
+      (scoreEntered(left?.putts) && scoreEntered(right?.putts));
+    if ((scoresReady && !grossScoresAgree(day, playerId, hole, left.gross, right.gross)) ||
+        (puttsRequired && puttsReady && Number(left.putts) !== Number(right.putts)))
+      return "mismatch";
+    if (!scoresReady || !puttsReady) return "waiting";
+    return String(left.gross).toUpperCase() === String(right.gross).toUpperCase()
+      ? "complete" : "equivalent";
+  }
+  function scoringHoleStatus(day, selected, targetId, hole, local = {}, puttsRequired, passed) {
+    const hasRequiredEntries = entry => scoreEntered(entry?.gross) &&
+      (!puttsRequired || scoreEntered(entry?.putts));
+    const markedId = String(local.official?.playerId || targetId || "");
+    const ownOfficial = findOfficialForPlayer(day, selected, hole);
+    const markedCheck = scoringDayStore(day)?.[markedId]?.[String(hole)]?.self;
+    const own = compareHoleEntries(day, selected, hole, local.self, ownOfficial, puttsRequired);
+    const marked = compareHoleEntries(day, markedId, hole, local.official, markedCheck, puttsRequired);
+    if ([local.self, local.official].some(puttsExceedStrokes)) return "invalid";
+    if (own === "mismatch" || marked === "mismatch") return "mismatch";
+    if (!hasRequiredEntries(local.self) || !hasRequiredEntries(local.official))
+      return passed ? "missing" : "upcoming";
+    if (store.cloud?.eventId && !AwayCloud.roundHoleAcknowledged(
+      store.cloud.eventId, day, selected, hole, local, puttsRequired,
+    )) return "uploading";
+    if (own === "waiting" || marked === "waiting") return "waiting";
+    return own === "equivalent" || marked === "equivalent" ? "equivalent" : "complete";
   }
   function renderHoleScoring(selected, day) {
     requestRoundWakeLock();
@@ -13147,56 +13133,23 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const ntpAcknowledgement = ntp
       ? `<div class="ntpPlayCard ntpPlayCardTop"><div><b>NTP — Did ${esc(target?.name || "your marker partner")} record ${targetPossessive} name on the NTP marker?</b>${isExtra ? "<span>You have the NTP extra shot today.</span>" : ""}</div>${rec.ntp?.locked ? `<button disabled>Entry locked</button>` : rec.ntp?.confirmedAt ? `<div class="ntpConfirmed"><span class="ntpTime">🔒 ${esc(timeText)}</span><button class="soft" id="undoNtp">Undo</button></div>` : `<button class="primary ${rec.ntp?.pending ? "confirming" : ""}" id="yesNtp">${rec.ntp?.pending ? "CONFIRM YES" : "YES"}</button>`}</div>`
       : "";
-    const holeComplete = (h) => {
-      const r = round[String(h)] || {},
-        grossDone =
-          scoreEntered(r.official?.gross) && scoreEntered(r.self?.gross);
-      const puttsRequired = competitionIsOn("teamPutts", day);
-      return (
-        grossDone &&
-        (!puttsRequired ||
-          (scoreEntered(r.official?.putts) && scoreEntered(r.self?.putts)))
-      );
-    };
-    const liveMismatch = (h) => {
-      const own = round[String(h)]?.self || {},
-        ownOfficial = findOfficialForPlayer(day, selected, h),
-        marked = round[String(h)]?.official || {},
-        markedPlayer = String(marked.playerId || targetId || ""),
-        markedCheck = scoringDayStore(day)?.[markedPlayer]?.[String(h)]?.self || {},
-        puttsRequired = puttingOn;
-      return scoreEntriesMismatch(day, selected, h, own, ownOfficial, puttsRequired) ||
-        Boolean(markedPlayer && scoreEntriesMismatch(day, markedPlayer, h, marked, markedCheck, puttsRequired));
-    };
     round._meta = round._meta || {};
     const furthestPos = Math.max(pos, +round._meta.furthestPos || 0);
     round._meta.furthestPos = furthestPos;
-    const missingHoles = seq
-      .slice(0, furthestPos)
-      .filter((h) => !holeComplete(h));
-    const mismatchHoles = seq.filter((h) => liveMismatch(h));
-    const holeStatus = (h) =>
-      h === hole
-        ? "current"
-        : liveMismatch(h)
-          ? "mismatch"
-          : holeComplete(h)
-          ? "complete"
-          : seq.indexOf(h) < furthestPos
-            ? "missing"
-            : "upcoming";
-    const holeTracker = `<div class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Entered</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${seq
-      .map((h, i) => {
-        const state = holeStatus(h);
-        return `<button type="button" class="holeTrack ${state}" data-gotohole="${i}" aria-label="Hole ${h}, ${state === "complete" ? "entered" : state}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : ["missing", "mismatch"].includes(state) ? "<small>!</small>" : ""}</button>`;
-      })
-      .join("")}</div></div>`;
-    const missingAlert = missingHoles.length
-      ? `<div class="missingHoleAlert"><div><strong>${missingHoles.length} missing hole${missingHoles.length === 1 ? "" : "s"}: ${missingHoles.join(", ")}</strong><span>These holes have been passed without complete scores.</span></div><button type="button" id="firstMissingHole">Go to first missing hole</button></div>`
-      : "";
-    const mismatchAlert = mismatchHoles.length
-      ? `<div class="mismatchHoleAlert"><div><strong>Hole${mismatchHoles.length === 1 ? "" : "s"} ${mismatchHoles.join(", ")} need${mismatchHoles.length === 1 ? "s" : ""} checking</strong><span>Your ${puttingOn ? "score or putts does" : "score does"} not agree with the other card. Please check it now.</span></div><button type="button" id="firstMismatchHole">Check now</button></div>`
-      : "";
+    const holeLabels = {
+      complete: "Agreed",
+      equivalent: "Same points, different scores",
+      uploading: "Waiting for upload",
+      waiting: "Waiting for other card",
+      mismatch: "Check hole",
+      invalid: "Putts exceed strokes",
+      missing: "Missing entry",
+      upcoming: "Upcoming",
+    };
+    const statuses = () => seq.map((h, index) => scoringHoleStatus(
+      day, selected, targetId, h, round[String(h)], puttingOn, index < furthestPos,
+    ));
+    const holeTracker = `<div id="holeScoreStatus" class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="waiting">…</i> Pending</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span></div><div class="holeTrackerGrid">${seq.map((h, i) => `<button type="button" class="holeTrack" data-gotohole="${i}"><b>${h}</b><small></small></button>`).join("")}</div><div class="holeStatusSummary"><p class="holeStatusText" role="status"></p><button type="button" class="soft" id="firstHoleToCheck" disabled>Go to hole</button></div></div>`;
     const emergency = store.event.emergencyReplacements?.["day" + day],
       showVirtualGlance = emergency && +emergency.groupIndex === +ctx.groupIndex,
       virtualEntry = showVirtualGlance ? playerHoleEntry(day, emergency.virtualPlayerId, hole) : null,
@@ -13213,7 +13166,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const startingHoleAlert = showStartingHoleNotice
       ? `<div class="startingHoleAlert"><div><strong>Starting hole changed to Hole ${start}</strong><span>The organiser has updated this scorecard. Begin your round here.</span></div><button type="button" id="dismissStartingHoleAlert">Got it</button></div>`
       : "";
-    host.innerHTML = `${store.event.returnToMarkedVerification ? '<div class="returnSetupBar verificationReturnBar"><button class="soft" id="returnToMarkedVerification">← Return to Checking</button></div>' : ""}<div class="scorecardExitBar"><button type="button" class="soft" id="exitScorecard">← Exit</button><span>Scores remain saved.</span></div><div class="scoringPhone">${startingHoleAlert}${holeTracker}${mismatchAlert}${missingAlert}
+    host.innerHTML = `${store.event.returnToMarkedVerification ? '<div class="returnSetupBar verificationReturnBar"><button class="soft" id="returnToMarkedVerification">← Return to Checking</button></div>' : ""}<div class="scorecardExitBar"><button type="button" class="soft" id="exitScorecard">← Exit</button><span>Scores remain saved.</span></div><div class="scoringPhone">${startingHoleAlert}${holeTracker}
  ${targetHoleInfo}<div class="holeHero ${ntp ? "isNtp" : ""}"><div><small>HOLE</small><strong>${store.event.courseLayouts?.["day"+day] ? layoutHoleHeading(day,hole) : hole}</strong></div><div class="${ntp ? "ntpParCell" : ""}"><small>${ntp ? "PAR · NTP" : "PAR"}</small><b>${par || "—"}</b></div><div><small>INDEX</small><b>${esc(indexVal || "—")}</b></div><div><small>${courseDistanceUnit(v).toUpperCase()}</small><b>${metres || "—"}</b></div></div>
  ${ntpAcknowledgement}
  <div class="scoreEntryCard official"><div class="scoreEntryHead"><div><small>PLAYER</small><div class="yellowBallNameLine"><h3 class="${yellowBallClass(targetId)}">${esc(target?.name || "Player")}</h3>${yellowBallButton(targetId)}<span class="playerHoleHandicap">Hcp ${esc(formatPlayingHandicap(playerDailyHandicap(targetId, day)))}</span></div></div>${scoreSummary("official", sfOff, totalOff.points, targetId, targetCard.index?.[idx] ?? "")}</div>${scoreEntryControls(puttingOn, "official", rec.official, +targetCard.par?.[idx]||par, stepper, pickup)}</div>
@@ -13235,17 +13188,31 @@ function estimateEventGa(handicap, rating, category, calculate) {
       endScorecardUpdateProtection();
     };
     window.GolfSafeCloud?.reportStatus(cloudMessage, store.cloud?.eventId);
-    if ($("#firstMismatchHole"))
-      $("#firstMismatchHole").onclick = () => {
-        const previous = store.event.playerHolePos;
-        store.event.playerHolePos = seq.indexOf(mismatchHoles[0]);
-        if (writeLocalStore() === false) {
-          store.event.playerHolePos = previous;
-          setCloudMessage("Scorecard remains on this hole — please try again.");
-          return;
-        }
-        renderHoleScoring(selected, day);
+    const statusPanel = $("#holeScoreStatus");
+    if (statusPanel) {
+      const buttons = [...statusPanel.querySelectorAll("[data-gotohole]")];
+      const message = statusPanel.querySelector(".holeStatusText");
+      const jump = $("#firstHoleToCheck");
+      let problemIndex = -1;
+      statusPanel.refresh = () => {
+        const states = statuses();
+        buttons.forEach((button, index) => {
+          const state = states[index];
+          button.className = `holeTrack ${state}${index === pos ? " current" : ""}`;
+          button.setAttribute("aria-label", `Hole ${seq[index]}, ${holeLabels[state]}`);
+          button.setAttribute("title", holeLabels[state]);
+          button.firstElementChild.nextElementSibling.textContent =
+            state === "complete" ? "✓" : ["mismatch", "missing", "invalid"].includes(state) ? "!" :
+              ["waiting", "uploading", "equivalent"].includes(state) ? "…" : "";
+        });
+        problemIndex = states.findIndex(state => ["mismatch", "missing", "invalid"].includes(state));
+        const text = `Hole ${hole} · ${holeLabels[states[pos]]}`;
+        if (message.textContent !== text) message.textContent = text;
+        jump.disabled = problemIndex === -1;
       };
+      jump.onclick = () => buttons[problemIndex]?.click();
+      statusPanel.refresh();
+    }
     if ($("#dismissStartingHoleAlert"))
       $("#dismissStartingHoleAlert").onclick = () => {
         const previous = store.event.playerStartingHoleNotice;
@@ -13309,6 +13276,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
       const previousValue = rec[section][key],
         previousMeta = JSON.parse(JSON.stringify(scorerStore(day, selected)._meta || {})),
         previousFinalised = store.event.roundFinalised?.["day" + day]?.[selected];
+      const candidate = {...rec[section], [key]: val};
+      if (puttsExceedStrokes(candidate) &&
+          (!puttsExceedStrokes(rec[section]) ||
+            Number(candidate.putts) - Number(candidate.gross) >= Number(rec[section].putts) - Number(rec[section].gross))) {
+        setCloudMessage("Putts cannot exceed strokes. Adjust the other value first.");
+        return false;
+      }
       rec[section][key] = val;
       const round = scorerStore(day, selected);
       if (round._meta?.finalisedAt) delete round._meta.finalisedAt;
@@ -13332,6 +13306,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       // the next button between touch-down and click on a fast phone entry.
       updateScoreControl(id, val);
       updateScoreSummary(section);
+      statusPanel?.refresh?.();
       return true;
     };
     $$("[data-step]").forEach(
@@ -13340,7 +13315,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           const id = btn.dataset.step,
             section = id.startsWith("official") ? "official" : "self",
             key = id.endsWith("Gross") ? "gross" : "putts",
-            base = key === "gross" ? par || 4 : 2,
+            base = key === "putts" ? 2 : section === "official" ? +targetCard.par?.[idx] || par || 4 : par || 4,
             min = key === "gross" ? 1 : 0,
             max = key === "gross" ? 20 : 9,
             current =
@@ -13451,17 +13426,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
           renderHoleScoring(selected, day);
         }),
     );
-    if ($("#firstMissingHole"))
-      $("#firstMissingHole").onclick = () => {
-        const previous = store.event.playerHolePos;
-        store.event.playerHolePos = seq.indexOf(missingHoles[0]);
-        if (writeLocalStore() === false) {
-          store.event.playerHolePos = previous;
-          showScoreSaveFailure();
-          return;
-        }
-        renderHoleScoring(selected, day);
-      };
     if ($("#returnToMarkedVerification"))
       $("#returnToMarkedVerification").onclick = () => {
         const previous = {
@@ -13657,11 +13621,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
         last3: +(summary.last3 || 0),
       };
     return row;
-  }
-  function finalEntryLeaderRow(day, id, kind) {
-    const entry = finalScoreEntry(day, id);
-    if (!entry || entry.kind !== kind || !Number.isFinite(+entry.total) || !entry.confirmedAt) return null;
-    return {id:String(id), name:eventPlayerName(id,day), detail:"Final score entered", holes:[], total:+entry.total, thru:18, target:18, cbHoles:[], finalEntry:true};
   }
   function strokeHoleScores(day, id) {
     const raw = leaderboardPlayerGross(day,id), card = eventCourseScorecard(day,store.event,id), mode = store.event.strokeScoringMode || "allStrokes";
@@ -15202,6 +15161,25 @@ function estimateEventGa(handicap, rating, category, calculate) {
       renderPlayerExperience();
     };
   }
+  function renderPlayerPreviewLayout(host, day, players, selected, phonePreview) {
+    const header = host.firstElementChild,
+      picker = header?.querySelector("#previewPlayer"),
+      phone = header?.nextElementSibling,
+      tabs = dayTabs("previewday", day);
+    // Replacing the native select closes its open menu, even if the options
+    // have not changed. Refresh the scorecard preview beside it in place.
+    if (picker && phone?.classList.contains("phoneShell") &&
+        (header.querySelector(".dayTabs")?.outerHTML || "") === tabs &&
+        picker.value === selected && picker.options.length === players.length &&
+        players.every(({id, name}, i) =>
+          picker.options[i].value === id && picker.options[i].text === name)) {
+      phone.outerHTML = phonePreview;
+      return;
+    }
+    const options = players.map(({id, name}) =>
+      `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(name)}</option>`).join("");
+    host.innerHTML = `<div class="playerPreviewTop"><div><h2>Player View</h2><p>Phone preview — select a golfer to see exactly what that player will see.</p></div><div class="playerPreviewControls"><select id="previewPlayer" aria-label="Preview player">${options}</select>${tabs}</div></div>${phonePreview}`;
+  }
   function renderPlayerExperience() {
     const host = $("#playerExperience");
     if (!host) return;
@@ -15344,8 +15322,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         store.event.locked && teeSelectionIsFinal(day) && ack && hcp != null && scoringOpen,
       ),
       rulesOpen = Boolean(store.event.playerRulesOpen);
-    host.innerHTML = `<div class="playerPreviewTop"><div><h2>Player View</h2><p>Phone preview — select a golfer to see exactly what that player will see.</p></div><div class="playerPreviewControls"><select id="previewPlayer">${field.map((id) => `<option value="${id}" ${id === selected ? "selected" : ""}>${esc(eventPlayer(id, day)?.name || "")}</option>`).join("")}</select>${dayTabs("previewday", day)}</div></div>
- <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><img class="playerEventMascot" src="away-golf-mascot-mini.png" alt=""><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
+    const phonePreview = ` <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><img class="playerEventMascot" src="away-golf-mascot-mini.png" alt=""><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
  <div class="eventUpdateBanner ${previewStage ? "preview" : "final"}"><b>${previewStage ? "Event Preview — details may change." : finalised ? "All Set ✓ — your scores are recorded. Time to play the 19th." : "All Set ✓ — Final event details received"}</b><span>${previewStage ? "Please check for and download the final event update the day before play." : `Updated ${esc(australianDateTime(store.event.finalUpdateAt || store.event.lockedAt || Date.now()))}`}</span></div>
  <div class="playerCard"><div class="playerCardTitle">YOUR GOLF</div><div class="playerFacts scheduleFacts"><div><small>Playing Tee</small><b>${previewStage ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : teeSelectionIsFinal(day) ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : "Awaiting"}</b></div><div><small>${handicapDisplay.label}</small><b>${esc(handicapDisplay.text)}</b></div><div><small>Starting Hole</small><b>${esc(startText)}</b></div><div><small>Tee Time</small><b>${esc(teeTime)}</b></div></div></div>
  <div class="playerCard"><div class="playerCardTitle"><strong>${esc(p.name)}</strong> — GROUP ${ctx.groupIndex + 1}</div><div class="phoneGroup">${groupNames.map((n) => `<div class="${n.name === "No Partner" ? "np" : ""} ${String(n.id) === selected ? "you" : ""} ${yellowBallOn && String(n.id) === String(openingYellowBallPlayer) ? "yellowBallTurn" : ""}">${esc(n.name)}</div>`).join("")}</div>${partner ? `<div class="phonePartner"><small>YOUR 4BBB PARTNER</small><b class="${isAffected ? "vpName" : ""}">${esc(partner.name)}${isAffected ? " (VP)" : ""}</b></div>` : ""}</div>
@@ -15376,6 +15353,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
      : ""
  }<div class="playerAck"><div><b>Rules acknowledgement</b><small>Read today's rules before starting.</small></div><button id="playerGotIt" class="${ack ? "done" : ""}">${ack ? "✓ Rules acknowledged" : "GOT IT"}</button></div>
  <button class="startRoundBtn ${finalised ? "completedCardBtn" : ""}" id="startRoundPreview" ${finalised || canStart ? "" : "disabled"}>${finalised ? (["holeByHole","fullCardPlayer"].includes(dayScoringMethod(day))?"VIEW COMPLETED SCORECARD":"VIEW FINAL SCORE") : !store.event.locked ? "EVENT NOT YET LOCKED" : !teeSelectionIsFinal(day) ? "WAITING FOR ORGANISER TO FINALISE TEE" : hcp == null ? `${handicapDisplay.label.toUpperCase()} NOT SET` : !ack ? "TAP GOT IT TO OPEN THE SCORECARD" : !scoringOpen ? "SCORING OPENS 15 MINUTES BEFORE THE FIRST TEE TIME" : dayScoringMethod(day)==="holeByHole" ? "OPEN SCORECARD" : dayScoringMethod(day)==="fullCardPlayer" ? "ENTER FULL SCORECARD" : "ENTER FINAL SCORE"}</button>${!finalised && !canStart ? `<p class="lockHint">${!scoringOpen && store.event.locked && teeSelectionIsFinal(day) && hcp != null && ack ? `Scoring opens at ${esc(scoringOpeningLabel(day))} — 15 minutes before the first tee time.` : `The round opens when the event is locked, the playing tee is finalised, ${ambroseIsOn(store.event,day)?"the Team Handicap":"your Daily Handicap"} is set and you have acknowledged the rules.`}</p>` : ""}</div></div>`;
+    renderPlayerPreviewLayout(host, day, field.map((id) => ({
+      id,
+      name: eventPlayer(id, day)?.name || "",
+    })), selected, phonePreview);
     $("#previewPlayer").onchange = (e) => {
       store.event.playerPreviewId = e.target.value;
       store.event.playerRoundMode = "preview";

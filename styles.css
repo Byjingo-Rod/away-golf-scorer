@@ -2753,7 +2753,8 @@ body.playerDevice .awakeIndicator.active {
   border-color: #056532;
   color: #fff;
 }
-.holeTrack.missing {
+.holeTrack.missing,
+.holeTrack.invalid {
   background: #c62828;
   border-color: #a91e1e;
   color: #fff;
@@ -2764,10 +2765,31 @@ body.playerDevice .awakeIndicator.active {
   color: #fff;
 }
 .holeTrack.current {
-  background: #fff;
-  border: 4px solid #124f83;
-  color: #123e60;
-  padding: 1px;
+  outline: 2px solid #124f83;
+  outline-offset: 1px;
+}
+.holeTrack.waiting,
+.holeTrack.uploading,
+.holeTrack.equivalent,
+.holeTrackerKey i.waiting,
+.verifyRow.equivalent {
+  background: #fff2cc;
+  color: #624500;
+}
+.holeStatusSummary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.holeStatusSummary button:disabled {
+  visibility: hidden;
+}
+.holeStatusText {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
 }
 .holeTrack small {
   position: absolute;

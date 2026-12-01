@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
+const safeCloud = fs.readFileSync(new URL("../safe-cloud.js", import.meta.url), "utf8");
+const storage = new Map();
+const window = {addEventListener() {}};
+const localStorage = {
+  get length() { return storage.size; },
+  key: index => [...storage.keys()][index],
+  getItem: key => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: key => storage.delete(key),
+};
+const score = (playerId, gross, putts) => ({playerId, gross, putts});
+const phone = {self: score("David", 5, 2), official: score("Peter", 4, 1)};
+const remote = {Peter: {}};
+const AwayCloud = {};
+const context = vm.createContext({
+  window, localStorage, setTimeout, clearTimeout, AwayCloud,
+  store: {cloud: {eventId: "test", role: "player"}, event: {playerRoundMode: "scoring"}},
+  scoringDayStore: () => remote,
+  organiserCorrectionFor: () => null,
+  scoreEntered: value => value != null && value !== "",
+  grossScoresAgree: (_day, _id, _hole, left, right) =>
+    left === right || (left === "P" && right === 8) || (left === 8 && right === "P"),
+});
+vm.runInContext(safeCloud, context);
+window.GolfSafeCloud.install(AwayCloud);
+for (const name of ["findOfficialForPlayer", "puttsExceedStrokes", "compareHoleEntries",
+  "scoringHoleStatus", "renderPlayerExperienceAfterCloudRefresh"]) {
+  const start = app.indexOf("  function " + name + "(");
+  assert.ok(start >= 0, name);
+  vm.runInContext(app.slice(start, app.indexOf("\n  }", start) + 4), context);
+}
+const status = () => context.scoringHoleStatus(1, "David", "Peter", 1, phone, true, true);
+const acknowledge = (revision, data = phone) =>
+  AwayCloud.safeReconcileAcknowledged("test", "score", {1: data}, revision, 1, "David");
+
+assert.equal(status(), "uploading", "local scores alone never turn a hole green");
+acknowledge(12);
+assert.equal(status(), "waiting", "upload is separate from having both cards");
+remote.Peter[1] = {self: score("Peter", 4, 1), official: score("David", 6, undefined)};
+assert.equal(status(), "mismatch", "known strokes differ even when remote putts are missing");
+remote.Peter[1].official = score("David", 5, 2);
+assert.equal(status(), "complete", "the two uploaded cards agree");
+
+const stale = {1: {self: score("David", 3, 2), official: phone.official}};
+const after = AwayCloud.reconcile("test", "score", {1: phone}, stale, 11, 1, "David");
+assert.equal(after[1].self.gross, 5);
+assert.equal(AwayCloud.roundSaveState("test", 1, "David").revision, 12);
+phone.self.gross = 8;
+assert.equal(status(), "mismatch");
+remote.Peter[1].official.gross = "P";
+assert.equal(status(), "uploading");
+acknowledge(13);
+assert.equal(status(), "equivalent", "matching Stableford points do not earn a green tick");
+phone.self.putts = 9;
+assert.equal(status(), "invalid");
+
+let patched = 0;
+const refreshedTracker = {refresh: () => { patched++; }};
+context.document = {
+  querySelector(selector) {
+    if (selector === "#scorePage.active") return {};
+    if (selector === "#holeScoreStatus") return refreshedTracker;
+    throw new Error("Refresh tried to replace the current scoring screen");
+  },
+};
+context.renderPlayerExperienceAfterCloudRefresh();
+assert.equal(patched, 1);
+console.log("Live hole confirmation, out-of-order refresh and in-place scoring updates passed.");

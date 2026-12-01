@@ -29,3 +29,28 @@ assert.match(
 );
 
 console.log("Rules scroll-position refresh regression checks passed.");
+
+// Background updates must keep the native player picker attached to the DOM.
+// Replacing it would dismiss a menu the organiser is using.
+const vm = await import("node:vm");
+const layout = vm.runInNewContext(
+  functionSource("renderPlayerPreviewLayout") + "\nrenderPlayerPreviewLayout",
+  {esc: String, dayTabs: (_attribute, day) => day === 1 ? "" : "<div>Day 2</div>"},
+);
+const players = [{id: "ben", name: "Ben Mees"}, {id: "sam", name: "Sam Howe"}];
+const picker = {value: "ben", options: players.map(({id, name}) => ({value: id, text: name}))};
+const phone = {classList: {contains: value => value === "phoneShell"}};
+const host = {
+  firstElementChild: {
+    querySelector: selector => selector === "#previewPlayer" ? picker : null,
+    nextElementSibling: phone,
+  },
+};
+layout(host, 1, players, "ben", "<div>Updated score</div>");
+assert.equal(host.innerHTML, undefined);
+assert.equal(host.firstElementChild.querySelector("#previewPlayer"), picker);
+assert.equal(phone.outerHTML, "<div>Updated score</div>");
+layout(host, 2, players, "ben", "<div>Day 2 score</div>");
+assert.match(host.innerHTML, /<div>Day 2<\/div>/);
+layout(host, 1, players.slice(0, 1), "ben", "<div>New roster</div>");
+assert.doesNotMatch(host.innerHTML, /Sam Howe/);

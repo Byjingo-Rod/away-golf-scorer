@@ -267,6 +267,8 @@
     if(s.pending!==undefined)s.pending=safeData(kind,s.pending);
     if(s.reviewedFrom){local=merge(s.reviewedFrom,local,s.base).data;delete s.reviewedFrom;}
     if(s.conflict)return copy(local);
+    if (revision != null && s.revision != null && revision < s.revision)
+      return merge(s.base, local, s.pending ?? s.base).data;
     const result=merge(s.virgin?undefined:s.base,s.pending?merge(s.base,local,s.pending).data:local,remote);
     if(result.conflicts.length){s.pending=copy(local);s.conflict={event_id:id,kind,day,player_id:player,base:s.virgin?null:s.base,local,remote,revision,fields:result.conflicts};persist();
       raw.safeControl("retain",s.conflict).then(row=>{s.conflict.id=row.id;persist();}).catch(()=>{});
@@ -328,6 +330,18 @@
         ? copy(s.pending) : null;
     };
     adapter.stageRound=(id,day,player,data)=>{if(finishedIds.has(id))return;activeEvent=id;const s=state[entry(id,"score",day,player)]||={};s.pending=copy(data);persist();};
+    adapter.roundHoleAcknowledged = (id, day, player, hole, local, puttsRequired) => {
+      const saved = state[entry(id, "score", day, player)]?.base?.[String(hole)];
+      return ["self", "official"].every(section => {
+        const actual = saved?.[section], expected = local?.[section];
+        return actual?.gross != null && expected?.gross != null &&
+          String(actual.playerId) === String(expected.playerId) &&
+          String(actual.gross).toUpperCase() === String(expected.gross).toUpperCase() &&
+          (!puttsRequired || (actual.putts !== "" && actual.putts != null &&
+            expected.putts !== "" && expected.putts != null &&
+            Number(actual.putts) === Number(expected.putts)));
+      });
+    };
     adapter.roundSaveState=(id,day,player)=>{
       const s=state[entry(id,"score",day,player)]||{};
       return {

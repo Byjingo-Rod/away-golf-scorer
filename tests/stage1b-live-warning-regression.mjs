@@ -11,14 +11,13 @@ assert.match(app, /australianDate\(event\.date\)/);
 assert.match(app, /roundLabel\.textContent = isPlayerDevice\(\) \? "Marking" : "Event date"/);
 assert.match(html, /<small id="homeRoundLabel">Event date<\/small>/);
 
-assert.match(app, /const liveMismatch = \(h\) =>/);
-assert.match(app, /scoreEntriesMismatch\(day, selected, h, own, ownOfficial, puttsRequired\)/);
-assert.match(app, /scoreEntriesMismatch\(day, markedPlayer, h, marked, markedCheck, puttsRequired\)/);
-assert.match(app, /class="holeTrack \$\{state\}"/);
-assert.match(app, /class="mismatchHoleAlert"/);
+assert.match(app, /const statuses = \(\) => seq.map/);
+assert.match(app, /compareHoleEntries\(day, selected, hole, local.self, ownOfficial, puttsRequired\)/);
+assert.match(app, /compareHoleEntries\(day, markedId, hole, local.official, markedCheck, puttsRequired\)/);
+assert.match(app, /statusPanel.refresh = /);
+assert.match(app, /id="firstHoleToCheck"/);
 assert.match(app, /data-gotohole="\$\{i\}"/);
 assert.match(css, /\.holeTrack\.mismatch\s*\{/);
-assert.match(css, /\.mismatchHoleAlert\s*\{/);
 assert.match(css, /\.dashboard \.homeRoundBox b\s*\{[\s\S]*font-size: 16px/);
 
 assert.match(app, /function currentEventMatchesRememberedLive\(live\)/);

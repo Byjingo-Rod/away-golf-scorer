@@ -150,6 +150,8 @@ const retryContext = {
   GolfSafeCloud: window.GolfSafeCloud,
   store: {cloud: {eventId: "retry-event", role: "player", playerId: "p1"}, event: {}},
   navigator: {onLine: true},
+  document: {querySelector: () => null},
+  scoreEntered: value => value != null && value !== "",
   isSpectatorDevice: () => false,
   scorerStore: (_day, player) => retryDay[player],
   scoringDayStore: () => retryDay,
@@ -161,6 +163,10 @@ const retryContext = {
   clearTimeout() {},
 };
 vm.createContext(retryContext);
+const puttCheckStart = appSource.indexOf("  function puttsExceedStrokes(");
+const puttCheckEnd = appSource.indexOf("\n  function ", puttCheckStart + 1);
+vm.runInContext(appSource.slice(puttCheckStart, puttCheckEnd), retryContext);
+
 vm.runInContext(appSource.slice(retryStart, retryEnd), retryContext);
 retryContext.queueCloudRound(1, "p1", {retryPending: true});
 runRetry();

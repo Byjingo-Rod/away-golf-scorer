@@ -11,7 +11,7 @@ assert.ok(start > 0 && end > start);
 const scoreMerge = app.slice(start, end);
 
 assert.match(scoreMerge, /const ownActiveRound\s*=/);
-assert.match(scoreMerge, /if \(!ownActiveRound &&\s*\(store\.cloud\?\.role !== "organiser" \|\| shouldApplyOrganiserScore\(row\)\)\)/);
+assert.match(scoreMerge, /if \(!ownActiveRound && !organiserEditingRound &&\s*\(store\.cloud\?\.role !== "organiser" \|\| shouldApplyOrganiserScore\(row\)\)\)/);
 assert.doesNotMatch(scoreMerge, /!ownActiveRound \|\| AwayCloud\.reconcile/);
 
 console.log("15.96.49 active round authority regression passed");

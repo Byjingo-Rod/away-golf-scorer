@@ -56,12 +56,13 @@ finalised = true; reset('preview'); assert.equal(ctx.syncRecoveredPlayerRound(4,
 Object.assign(ctx, {player: () => ({name: 'Dom'}), eventPlayer: () => ({name: 'Dom'}), course: () => ({name: 'Laguna'}),
   eventCourseScorecard: () => ({par: Array(18).fill(4), index: Array.from({length: 18}, (_,i) => i+1)}),
   playerDailyHandicap: () => 12, playerGroupContext: () => ({groupIndex: 0, setup: {starts: [1]}}),
-  scoreSequence: () => Array.from({length: 18}, (_,i) => i+1), playerHoleEntry: () => ({gross: 5}),
+  scoreSequence: () => Array.from({length: 18}, (_,i) => i+1), playerHoleEntry: () => ({putts: 1}), findOfficialForPlayer: () => ({gross: 5, putts: 2}),
   stablefordStrokeCount: () => 1, stablefordPoints: () => 2, scoreEntered: v => v != null && v !== '',
   formatPlayingHandicap: String, playerFirstName: () => 'Dom', esc: String});
 vm.runInContext(extract('renderCompletedScorecard'), ctx);
 reset('completed'); ctx.renderCompletedScorecard('Dom', 4);
 assert(host.innerHTML.includes('VIEW DAY 5'));
+assert.match(host.innerHTML, /90 strokes · 36 pts · 36 putts/);
 assert(host.innerHTML.includes('organiser accepted this round'));
 const before = JSON.stringify(ctx.store.event.scoring);
 ctx.renderPlayerExperience = () => {route = 'preview'};
