@@ -1,10 +1,14 @@
 (() => {
   "use strict";
 
-  const SUPABASE_URL = "https://qlxcpsbyfhgatujrqxkd.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_fzOrPzsGh48ABTEoob5O0Q_gpdZTEmI";
-  const OWNER_REDIRECT_URL = "https://byjingo-rod.github.io/away-golf-scorer/";
-  const AUTH_STORAGE_PREFIX = "sb-qlxcpsbyfhgatujrqxkd-auth-token";
+  const SUPABASE_URL = window.AWAY_STAGING_CONFIG?.projectUrl || "https://qlxcpsbyfhgatujrqxkd.supabase.co";
+  const SUPABASE_KEY = window.AWAY_STAGING_CONFIG?.publishableKey || "sb_publishable_fzOrPzsGh48ABTEoob5O0Q_gpdZTEmI";
+  const OWNER_REDIRECT_URL = window.AWAY_STAGING_CONFIG
+    ? new URL("./", window.location.href).href
+    : "https://byjingo-rod.github.io/away-golf-scorer/";
+  const AUTH_STORAGE_PREFIX = window.AWAY_STAGING_CONFIG
+    ? "sb-" + new URL(SUPABASE_URL).hostname.split(".")[0] + "-auth-token"
+    : "sb-qlxcpsbyfhgatujrqxkd-auth-token";
   const makeClient = () => window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
     global: {fetch:window.GolfCloudRequest?.fetch},
     auth: {
@@ -288,6 +292,25 @@
     return data;
   }
 
+  async function matchplayRequest(body, expectedUserId) {
+    const {data} = await client.auth.getSession();
+    const session = data?.session || await ensureSignedIn();
+    if (!session?.user?.id || expectedUserId && session.user.id !== expectedUserId)
+      throw Object.assign(new Error("Reconnect with the account that opened this Match Play card."), {code:"unauthenticated"});
+    const response = await fetch(SUPABASE_URL + "/functions/v1/matchplay", {
+      method:"POST",
+      headers:{apikey:SUPABASE_KEY,Authorization:"Bearer " + session.access_token,"Content-Type":"application/json"},
+      body:JSON.stringify(body),
+      signal:AbortSignal.timeout(15000),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      const code = response.status === 401 ? "unauthenticated" : result.code || "server_error";
+      throw Object.assign(new Error(result.error || result.message || "Match Play connection unavailable."), {code});
+    }
+    return result;
+  }
+
   async function loadEvent(eventId) {
     await ensureSignedIn();
     const load = () => Promise.all([
@@ -426,7 +449,7 @@
     if(error)throw error;return data;
   }
 
-  const MASTER_URL = "https://qlxcpsbyfhgatujrqxkd.supabase.co/functions/v1/course-master";
+  const MASTER_URL = SUPABASE_URL + "/functions/v1/course-master";
   function masterRow(row) {
     if (!row) return null;
     const id=String(row.id);
@@ -623,6 +646,7 @@
     invitation,
     joinEvent,
     spectateEvent,
+    matchplayRequest,
     loadEvent,
     loadRound,
     eventAccess,

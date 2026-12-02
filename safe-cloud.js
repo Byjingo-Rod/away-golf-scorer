@@ -87,7 +87,7 @@
   function storageRecords(){
     return Object.entries(state).map(([record,s])=>{const [eventId,kind,day,playerId]=record.split(":");
       const reason=eventId===activeEvent?"Current event":s.pending?"Waiting to upload":s.conflict||s.conflictId?"Needs organiser review":s.blocked?"Correction needs review":!s.acknowledged||s.virgin||s.reviewedFrom?"Recovery copy protected":!s.savedAt?"Save not verified":"Saved online";
-      return {record,eventId,kind,day:+day||null,playerId,name:s.pending?.event?.name||s.base?.event?.name||eventId,bytes:2*(record.length+JSON.stringify(s).length),pending:!!s.pending,status:s.conflict||s.conflictId?"Needs organiser review":s.blocked?"Correction needs review":s.pending?"Waiting to upload":reason,removable:reason==="Saved online"};
+      return {record,eventId,kind,day:+day||null,playerId,name:s.pending?.event?.name||s.base?.event?.name||eventId,bytes:2*(record.length+JSON.stringify(s).length),pending:!!s.pending,status:s.cancelledRound?"Cancelled round · history only":s.conflict||s.conflictId?"Needs organiser review":s.blocked?"Correction needs review":s.pending?"Waiting to upload":reason,removable:reason==="Saved online"};
     });
   }
   function removeStorageRecord(record){
@@ -98,7 +98,7 @@
     try{persist();}catch(error){state[record]=previous;throw error;}
     measuredAt=0;showHealth();
   }
-  function discardTestEvent(eventId){
+  function discardTestEvent(eventId, preserveRoundHistory = false){
     if(!eventId)throw Error("The test event could not be identified.");
     if(unreadable)throw Error("Saved-copy recovery data is unreadable; nothing was removed.");
     const stored=JSON.parse(localStorage.getItem(key)||"{}");
@@ -108,7 +108,8 @@
     // the user has explicitly confirmed removal of a TEST event.
     if(!equal(stored,state))state=stored;
     const prefix=String(eventId)+":";
-    const removed=Object.keys(state).filter(record=>record.startsWith(prefix));
+    const removed=Object.keys(state).filter(record=>record.startsWith(prefix) &&
+      !(preserveRoundHistory && state[record].cancelledRound));
     if(!removed.length)return 0;
     const previous=copy(state);
     for(const record of removed)delete state[record];
@@ -118,7 +119,7 @@
   // A player who deliberately removes a completed event from a phone no
   // longer needs that event's local recovery records. The confirmed cloud
   // scores are not touched; this only clears this browser's Safe Cloud copy.
-  function discardEventCopies(eventId){return discardTestEvent(eventId);}
+  function discardEventCopies(eventId){return discardTestEvent(eventId,true);}
   function discardDeletedEventCopies(eventId,currentEventId){
     if(!eventId||eventId===currentEventId||unreadable)return 0;
     let latest;try{latest=JSON.parse(localStorage.getItem(key)||'{}');}catch(_){return 0;}
@@ -142,7 +143,7 @@
   async function retryStorageRecord(record){
     const [id,kind,day,player]=record.split(":"),s=state[record];
     if(id!==activeEvent)throw Error("Open this event before retrying its upload.");
-    if(!s?.pending||s.conflict||s.conflictId||s.blocked)throw Error("This copy needs organiser review rather than Retry Upload.");
+    if(!s?.pending||s.cancelledRound||s.conflict||s.conflictId||s.blocked)throw Error("This copy needs organiser review rather than Retry Upload.");
     return save(id,kind,copy(s.pending),+day||null,player||null,{status:s.pending?.event?.locked?"locked":"preview"});
   }
   function storageWrite(k,value){
@@ -154,8 +155,12 @@
   // Prune clean, acknowledged copies on startup as well as after a later
   // save. Pending uploads, conflicts and recovery copies remain protected.
   if(!unreadable&&prune())storageWrite(key,JSON.stringify(state));
-  function saveHealth(id){
-    const rows=Object.entries(state).filter(([k])=>id&&k.startsWith(id+":"));
+  function saveHealth(id, cancelledRounds){
+    const rows=Object.entries(state).filter(([k])=>{
+      if (!id || !k.startsWith(id+":")) return false;
+      const [,kind,day]=k.split(":");
+      return kind!=="score" || (!state[k].cancelledRound && !cancelledRounds?.["day"+day]);
+    });
     const pendingRows=rows.filter(([,s])=>s.pending&&!s.conflict&&!s.blocked);
     return {
       pending:pendingRows.length,
@@ -189,7 +194,21 @@
     const event=bundle?.event?.event_data?.event;
     return Boolean(event?.awardedResults?.finishedAt);
   };
+  function rememberCancelledRounds(id,bundle){
+    const rounds = bundle?.event?.event_data?.event?.cancelledRounds;
+    if (!rounds) return;
+    let changed = false;
+    for (const [record, copy] of Object.entries(state)) {
+      const [eventId, kind, day] = record.split(":");
+      if (eventId !== id || kind !== "score" || !rounds["day"+day] || copy.cancelledRound ||
+          !(copy.pending || copy.conflict || copy.conflictId)) continue;
+      copy.cancelledRound = true;
+      changed = true;
+    }
+    if (changed) persist();
+  }
   function ingest(id,bundle){
+    rememberCancelledRounds(id,bundle);
     if(finished(bundle)){finishedIds.add(id);discardEventCopies(id);return bundle;}
     remember(entry(id,"event"),bundle.event.event_data,bundle.event.revision,"event");
     for(const row of bundle.scores||[])remember(entry(id,"score",row.day,row.scorer_player_id),row.score_data,row.revision,"score");
@@ -207,6 +226,8 @@
   async function save(id,kind,data,day,player,options={}) {
     activeEvent=id;
     if(finishedIds.has(id))throw error("GOLF_FINISHED: Awarded results are final.","GOLF_FINISHED");
+    if(kind==="score"&&state[entry(id,kind,day,player)]?.cancelledRound)
+      throw error("GOLF_ROUND_CANCELLED: Saved locally for history.","GOLF_ROUND_CANCELLED");
     if(kind==="score"&&options.expectedPlayerId!=null&&String(player)!==String(options.expectedPlayerId))
       throw error("The scorecard identity changed before upload. The score remains saved on this phone.","GOLF_IDENTITY");
     const k=entry(id,kind,day,player);
@@ -247,7 +268,8 @@
         return {...response,revision:ackRevision,saved_data:copy(acknowledged)};
       }catch(e){
         if(/GOLF_FINISHED/.test(e.message||"")){finishedIds.add(id);discardEventCopies(id);throw e;}
-        if(!["40001","PT409"].includes(e.code)){
+        if (!["40001","PT409"].includes(e.code)){
+          if (/GOLF_ROUND_CANCELLED/.test(e.message || "")) {s.cancelledRound=true;persist();}
           if(/GOLF_CLOSED/.test(e.message||"")){s.blocked=true;persist();}
           throw e;
         }
@@ -267,6 +289,7 @@
     if(s.pending!==undefined)s.pending=safeData(kind,s.pending);
     if(s.reviewedFrom){local=merge(s.reviewedFrom,local,s.base).data;delete s.reviewedFrom;}
     if(s.conflict)return copy(local);
+    if (s.cancelledRound) return copy(remote);
     if (revision != null && s.revision != null && revision < s.revision)
       return merge(s.base, local, s.pending ?? s.base).data;
     const result=merge(s.virgin?undefined:s.base,s.pending?merge(s.base,local,s.pending).data:local,remote);
@@ -280,12 +303,13 @@
   }
   function install(adapter){
     raw={...adapter};api=adapter;
-    adapter.loadAcceptedEvent=async (id, {readOnly=false}={})=>{const bundle=await raw.loadEvent(id);if(!readOnly&&finished(bundle)){finishedIds.add(id);discardEventCopies(id);}return bundle;};
+    adapter.loadAcceptedEvent=async (id, {readOnly=false}={})=>{const bundle=await raw.loadEvent(id);if(!readOnly)rememberCancelledRounds(id,bundle);if(!readOnly&&finished(bundle)){finishedIds.add(id);discardEventCopies(id);}return bundle;};
     adapter.loadEvent=async id=>{
       activeEvent=id;
       const bundle=await raw.loadEvent(id);
+      rememberCancelledRounds(id,bundle);
       if(finished(bundle)){finishedIds.add(id);discardEventCopies(id);return bundle;}
-      for(const [k,s] of Object.entries(state))if(s.conflict?.event_id===id){
+      for(const [k,s] of Object.entries(state))if(s.conflict?.event_id===id&&!s.cancelledRound){
         try{
           // Repair reviews produced by the pre-15.96.44 timing race. Their
           // complete card is still protected in pending, but conflict.local
@@ -325,10 +349,10 @@
       const k=entry(response.event_id,response.kind,response.day,response.player_id);
       state[k]={base:copy(response.data),revision:response.revision,acknowledged:true,savedAt:Date.now()};persist();return response;
     };
-    adapter.pendingRounds=id=>Object.entries(state).filter(([k,s])=>k.startsWith(id+":score:")&&s.pending&&!s.conflict&&!s.blocked).map(([k])=>{const parts=k.split(":");return {day:+parts[2],playerId:parts[3]};});
+    adapter.pendingRounds=id=>Object.entries(state).filter(([k,s])=>k.startsWith(id+":score:")&&s.pending&&!s.cancelledRound&&!s.conflict&&!s.blocked).map(([k])=>{const parts=k.split(":");return {day:+parts[2],playerId:parts[3]};});
     adapter.pendingRoundData = (id, day, player) => {
       const s = state[entry(id, "score", day, player)];
-      return s?.pending && !s.conflict && !s.conflictId && !s.blocked
+      return s?.pending && !s.cancelledRound && !s.conflict && !s.conflictId && !s.blocked
         ? copy(s.pending) : null;
     };
     adapter.stageRound=(id,day,player,data)=>{if(finishedIds.has(id))return;activeEvent=id;const s=state[entry(id,"score",day,player)]||={};s.pending=copy(data);persist();};

@@ -1,6 +1,9 @@
 * {
   box-sizing: border-box;
 }
+:root {
+  --app-primary: #168c4b;
+}
 body {
   margin: 0;
   font-family: Arial, sans-serif;
@@ -59,7 +62,7 @@ header small {
   cursor: pointer;
 }
 .primary {
-  background: #168c4b;
+  background: var(--app-primary);
   color: white;
 }
 .soft {
@@ -4723,13 +4726,21 @@ body.joinOnlyDevice .playerJoinLanding {
   flex-direction: column;
   align-items: stretch;
 }
-.playerJoinLanding > img {
-  width: 116px;
-  height: 128px;
-  object-fit: contain;
-  object-position: center bottom;
-  align-self: center;
+.playerJoinMascots {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 10px;
   margin: -8px 0 3px;
+}
+.playerJoinMascots img {
+  width: auto;
+  height: 128px;
+}
+.mpPhoneMascots {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
 }
 .playerJoinLanding > small {
   text-align: center;
@@ -4942,6 +4953,15 @@ body.joinOnlyDevice .playerJoinLanding {
   align-items: center;
   padding: 11px 14px;
   border-bottom: 1px solid #edf1ee;
+}
+.livePlayerRow.matchplayPlayerRow {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.matchplayPlayerRow .livePlayerState {
+  grid-column: 2;
+  text-align: right;
+  padding-left: 0;
+  margin-top: 0;
 }
 .livePlayerName {
   display: flex;
@@ -7174,6 +7194,12 @@ body.playerDevice .cloudHeader {
 .fullCardPlayerEntry{max-width:620px;margin:0 auto}.fullCardPlayerEntry .playerCard{margin-top:14px}.fullCardEntryGrid{display:grid;gap:4px;margin:16px 0}.fullCardEntryHead,.fullCardEntryRow{display:grid;grid-template-columns:48px 52px 60px minmax(76px,1fr);gap:6px;align-items:center;text-align:center}.fullCardEntryGrid.withPutts .fullCardEntryHead,.fullCardEntryGrid.withPutts .fullCardEntryRow{grid-template-columns:48px 52px 60px minmax(70px,1fr) minmax(62px,1fr)}.fullCardEntryHead{padding:7px 4px;background:#18543a;color:#fff;border-radius:9px 9px 0 0;font-size:.78rem;font-weight:800}.fullCardEntryRow{padding:4px;background:#f2f7f4;border-radius:7px}.fullCardEntryRow input{min-width:0;padding:9px 4px;text-align:center;font-size:1.05rem;font-weight:800}.fullCardDraftNote{font-size:.84rem;color:#45645a}
 .scoringMethodChoices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.scoringMethodChoice{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:66px;margin:0;padding:10px 12px;border:2px solid #bfd5cb;border-radius:12px;background:#fff;font-weight:800;cursor:pointer}.scoringMethodChoice.selected{border-color:#178b4b;background:#e2f4e8;box-shadow:inset 0 0 0 1px #178b4b}.scoringMethodChoice input{width:22px;height:22px;min-width:22px;margin:0;accent-color:#178b4b}.scoringMethodDay{grid-template-columns:minmax(70px,110px) minmax(0,1fr);padding:12px 0;border-top:1px solid #d6e5de}.scoringMethodDay:first-of-type{border-top:0}.methodConflict{grid-column:2;color:#a43125;font-weight:800}@media(max-width:1000px){.scoringMethodChoices{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:760px){.scoringMethodChoices{grid-template-columns:1fr}.scoringMethodChoice{min-height:52px}.scoringMethodDay{grid-template-columns:1fr}.methodConflict{grid-column:1}}
 .scoringUseSetup{margin:14px 0 20px}.scoringUseQuestion{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:13px 16px;border:1px solid #bfd5cb;border-radius:12px;background:#f4faf7}.scoringUseChoices{display:flex;align-items:center;gap:16px}.scoringUseChoices label{display:flex;align-items:center;gap:7px;margin:0;font-weight:800}.scoringUseChoices input{width:20px;height:20px;margin:0;accent-color:#178b4b}.scoringUseSetup .scoringMethodSetup{margin:10px 0 0}.methodUnavailableReason{margin-top:7px;color:#8a2f26;font-size:.9rem;font-weight:800}.scoreMethodUnavailable{opacity:.45;text-decoration:line-through}.competitionMethodNote{grid-column:1/-1;color:#7a3b31;font-weight:700}@media(max-width:600px){.scoringUseQuestion{align-items:flex-start;flex-direction:column}.scoringUseChoices{width:100%;justify-content:flex-start}}
+.competitionSetupSummary{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px}
+.competitionSetupSummary .scoringUseQuestion{justify-content:flex-start;flex-wrap:wrap;row-gap:8px}
+.ballPrizeSummary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border:1px solid #bfd5cb;border-radius:12px;background:#f4faf7}
+.ballPrizeSummary output{font-size:1.25rem;font-weight:800;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.competitionSetupSummary{grid-template-columns:1fr}}
+
 
 .groupGaTotal { display: block; margin-top: 4px; font-size: 13px; font-weight: 700; }
 .drawMethods { flex-wrap: wrap; }
@@ -7287,5 +7313,847 @@ body.playerDevice .cloudHeader {
     grid-column: 2 / 4;
     text-align: left;
     padding-top: 2px;
+  }
+}
+
+.mpTableWrap{overflow:auto}.mpTable{width:100%;border-collapse:collapse;margin-top:20px}.mpTable th,.mpTable td{padding:10px;border-bottom:1px solid #ccd8cf;text-align:center}.mpTable td:nth-child(2){text-align:left}.mpTable input{width:85px}.mpWarning{color:#9a2929;font-weight:600}.mpDraw{display:grid;grid-template-columns:repeat(4,minmax(200px,1fr));gap:18px;overflow:auto}.mpDraw article{min-height:110px}.mpDraw article p{margin:10px 0}.mpSetup label input{width:auto}
+
+/* Match Play joining, scoring and organiser overview — development stage 2. */
+.mpJourney{max-width:1100px;margin:auto}.mpReviewTools{padding:16px;background:#e7efe9;border:1px solid #b9cfc0;border-radius:12px;margin-bottom:20px}.mpReviewTools p{margin:6px 0 12px}.mpReviewActions{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.mpReviewActions label{min-width:180px}.mpPhone{max-width:420px;margin:20px auto;background:#f7f9fa;border:7px solid #20352e;border-radius:32px;overflow:hidden;box-shadow:0 10px 24px #183e2620}.mpPhoneBrand{background:#18543a;color:white;padding:22px 20px;font-size:12px;line-height:1.6}.mpPhoneBrand b{font-size:21px}.mpPhoneBody{padding:20px 16px}.mpPhoneBody h2{font-size:22px;line-height:1.25;margin:12px 0 20px}.mpPhoneBody h3{font-size:18px;line-height:1.3}.mpPhoneBody p{font-size:16px;line-height:1.5}.mpPhoneBody label{display:block}.mpPhoneBody input{width:100%;box-sizing:border-box}.mpPhoneBody>.primary,.mpPhoneBody>.mpWide{display:block;width:100%;margin-top:18px;min-height:46px}.mpPhoneBody>.soft{margin:8px 0}.mpNameList{display:grid;gap:8px}.mpNameList button{text-align:left;font-size:16px;min-height:46px}.mpGreen{color:#16744c}.mpBlue{color:#236eaa}.mpPlayers{display:flex;gap:12px;justify-content:space-between;align-items:start}.mpPlayers>*{flex:1;min-width:0;overflow-wrap:anywhere}.mpPlayers>span{flex:0 0 auto;min-width:2ch;white-space:nowrap;overflow-wrap:normal;word-break:normal;text-align:center}.mpPlayers>:last-child{text-align:right}.mpMatchHeader{display:block;position:static;min-height:0;background:white;color:#203d4e;padding:20px 16px;border-bottom:1px solid #d7dfe3;box-shadow:none}.mpMatchHeader small{font-size:12px;color:#566d77}.mpMatchHeader .mpPlayers{margin:16px 0}.mpMatchHeader>strong{display:block;text-align:center;font-size:20px}.mpMatchHeader p{font-size:13px;margin-bottom:0}.mpStrokeNotice{border-left:4px solid #2475ac;background:#edf1f4;padding:16px;font-size:16px;line-height:1.5}.mpAllowanceCard{background:white;border:1px solid #cdd9df;border-radius:8px;padding:14px;margin:18px 0}.mpAllowanceCard p{margin-top:0}.mpAllowanceCard .mpPlayers{font-size:14px;line-height:1.5}.mpEntry{margin:22px 0}.mpEntry h3{font-size:17px;margin:0 0 4px}.mpEntry small{font-size:12px;color:#526d7b}.mpScoreLine{display:flex;gap:8px;margin-top:6px}.mpScoreControl{display:flex;align-items:center;background:white;border:1px solid #cad5d9;border-radius:6px;padding:4px;flex:1;min-width:0}.mpScoreControl button{color:inherit;border:1px solid #ceded6;background:#eaf4ee;min-height:44px;min-width:40px;font-size:25px;font-weight:bold}.mpBlue .mpScoreControl button{background:#e9f1f8;border-color:#c9dce9}.mpScoreControl .mpScoreValue{flex:1;background:white;border:0;font-size:30px}.mpScoreControl .mpUnset{color:#929da6}.mpHoleNav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:22px 0}
+.mpHoleNav>button{min-width:0;min-height:44px;padding:6px;font-size:14px;white-space:normal}
+.mpHoleNav>#mpPrevious{grid-column:1;justify-self:start}
+.mpHoleNav>.mpHoleConcede{grid-column:2;justify-self:center;background:white;border:1px solid #cbd8dd;border-radius:6px;line-height:1.3;font-weight:600}
+.mpHoleNav>#mpNext{grid-column:3;justify-self:end}.mpHoleReminder{font-size:16px}.mpReviewSwitch{max-width:420px;margin:14px auto;display:flex;flex-wrap:wrap;gap:8px}.mpReviewSwitch span{width:100%;font-size:14px}.mpBoard{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}.mpBoard .card{margin:0}.mpBoard .mpPlayers{margin-top:14px}.mpOverview{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:16px}.mpOverview .mpHoleCol{width:14%}.mpOverview .mpScoreCol{width:22%}.mpOverview .mpPositionCol{width:42%}.mpOverview th{padding:10px 2px;background:#eaf0f3;font-size:11px;overflow-wrap:anywhere;text-align:center}.mpOverview td{padding:12px 2px;background:#f0f1f2;border-bottom:1px solid #dce1e4;text-align:center;font-size:17px;vertical-align:middle}.mpOverview td b{font-size:23px}.mpOverview td small{display:block;font-size:11px}.mpOverview .mpDisagreed td{background:#fff0ef;color:#b3202a}.mpOverview .mpAwaiting td{box-shadow:inset 0 -2px #d99c25}.mpOverview .mpTurnHeading{font-size:11px;padding:10px 3px}.mpOverview .mpTurn td{padding:0;border:0}.mpTurnHalves{position:relative;height:48px;display:flex}.mpTurnHalves>div:not(.mpPosition){width:50%;background:#18543a}.mpTurnHalves>div:nth-child(2){background:#193e65}.mpTurnHalves>.mpPosition{position:absolute;inset:0;color:white;align-self:center}.mpPosition{position:relative;min-height:28px;font-size:14px;font-weight:bold;display:flex;align-items:center}.mpPosition:before{content:'';position:absolute;left:50%;top:0;bottom:0;border-left:2px solid #405c6c}.mpPosition span{position:relative;max-width:50%;white-space:nowrap;z-index:1}.mpPositionLeft{justify-content:flex-end;padding-right:50%;color:#16744c}.mpPositionRight{padding-left:50%;color:#236eaa}.mpPositionSquare{justify-content:center}.mpPositionSquare span{background:#f0f1f2;font-size:12px}.mpTurn .mpPositionSquare span{background:#193e65}.mpPositionRight span:before,.mpPositionLeft span:after{content:'';display:inline-block;width:calc(2px + var(--lead)*1px);max-width:12px;height:5px;background:currentColor;vertical-align:middle;margin:0 3px}.mpFraction{display:inline-flex;flex-direction:column;align-items:stretch;font-size:14px;line-height:1.3}.mpFraction span:first-child,.mpFractionTop{border-bottom:1px solid currentColor}.mpConceded{display:block;font-size:11px;white-space:normal;line-height:1.3}#mpNotice:not(:empty){padding:12px;background:#fff2d9;border-left:4px solid #d89a23;margin:10px 0;color:#6a4308}.mpReviewBanner{background:#fff1d0;padding:16px 20px;color:#263e34}.mpReviewBanner h2{margin:0 0 6px}.mpReviewBanner button{margin:5px}.mpReviewBanner details{margin-top:8px}.mpReviewBanner ol{line-height:1.7}.mpPhoneBody details{margin-top:20px;font-size:14px}
+@media(max-width:480px){.mpReviewTools{padding:12px}.mpPhone{border-width:3px;margin:12px auto;border-radius:18px}.mpReviewActions{display:grid;grid-template-columns:1fr 1fr}.mpReviewActions label{min-width:0;grid-column:1/-1}.mpReviewBanner{padding:12px}.mpReviewBanner button{display:block;width:100%;margin:8px 0}}
+
+.mpHoleNav>.mpHoleConcede:disabled{opacity:1;color:#58645f;background:#eef0ef;border-color:#c5cfca;cursor:not-allowed}.mpScoreControl button:disabled{cursor:default}
+
+.mpConfirmConcession{display:block;width:100%;margin:8px 0 0;font-size:16px;min-height:44px}.mpStandingRules{background:white;border:1px solid #cdd9df;border-radius:8px;padding:14px;margin-top:18px}.mpStandingRules h3{margin-top:0}.mpStandingRules li,.mpPhoneBody details li{font-size:15px;line-height:1.5;margin:10px 0}.mpStandingRules ul,.mpPhoneBody details ul{padding-left:20px}
+
+.mpColourKey{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.mpPhoneBody .mpColourKey{font-size:13px;line-height:1.5}.mpColourKey>span{display:inline-flex;align-items:center;gap:4px}.mpKeyDot{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid #0002;flex:none}.mpKeyGreen{background:#16744c}.mpKeyBlue{background:#236eaa}.mpKeyRed{background:#be2638}.mpKeyAmber{background:#d99c25}
+
+.mpPhoneBody .mpParHint{white-space:nowrap;max-width:100%;font-size:18px;line-height:1.5}
+
+.mpPhoneBody .mpHoleTitle{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:20px;white-space:nowrap;margin-bottom:14px}.mpMatchHoleNote{font-size:13px!important;margin-top:0}.mpEntry .mpScoreLine{margin-top:8px}@media(max-width:360px){.mpPhoneBody .mpHoleTitle{font-size:18px;gap:6px}}
+
+/* Fixed seed tree: each successive match is centred on its two feeders. */
+.mpDraw>section{min-width:200px}.mpDrawMatches{display:grid;grid-template-rows:repeat(16,100px)}
+.mpDrawSlot{display:flex;align-items:center;position:relative;padding:6px 0;min-height:0}
+.mpDrawSlot>.card{width:100%;box-sizing:border-box;margin:0;min-height:0;padding:12px;position:relative;z-index:1}
+.mpDrawSlot>.card:after{content:"";position:absolute;right:-18px;top:50%;width:18px;border-top:2px solid #9bad9e}
+.mpDraw>section:last-child .card:after{display:none}
+.mpDraw>section:not(:first-child) .mpDrawSlot:before{content:"";position:absolute;left:-9px;top:25%;height:50%;width:9px;border:2px solid #9bad9e;border-right:0}
+.mpDraw>section:not(:first-child) .mpDrawSlot>.card:before{content:"";position:absolute;left:-9px;top:50%;width:9px;border-top:2px solid #9bad9e}
+.mpMatchHoleNote{font-weight:700}
+.mpBoardHeading,.mpBoardOptions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.mpGraphDisplay{background:#f8faf9;padding:20px;border-radius:10px}.mpGraphRound{display:inline-flex;gap:12px;align-items:center}.mpGraphRound select{width:200px}
+.mpGraphKey,.mpGraphFooter{font-size:13px}.mpGraphMatch{padding:12px 0;border-bottom:1px solid #d4ddd8;break-inside:avoid}
+.mpGraphCaption,.mpGraphFooter{display:flex;align-items:center;justify-content:space-between;gap:12px}.mpGraphCaption>b:last-child{font-size:14px;text-align:right}
+.mpGraphMatch svg{display:block;width:100%;overflow:visible}.mpGraphFooter button{font-size:12px;padding:5px 8px}.mpGraphFooter>b{margin-right:auto}
+.mpGraphDisplay:fullscreen{overflow:auto;box-sizing:border-box;width:100vw;height:100vh;padding:22px 40px;background:#f8faf9;border-radius:0}
+.mpGraphDisplay:fullscreen .mpGraphMatch{padding:8px 0}.mpGraphDisplay:fullscreen .mpGraphFooter button{display:none}
+@media(max-width:600px){.mpGraphDisplay{padding:12px}.mpGraphCaption,.mpGraphFooter{flex-wrap:wrap}.mpGraphCaption>b:last-child{font-size:13px}.mpDrawMatches{grid-template-rows:repeat(16,100px)}}
+
+.mpGraphDisplay.mpTVMode{position:fixed;inset:0;z-index:10000;overflow:auto;box-sizing:border-box;width:100vw;height:100vh;padding:16px 32px;background:#f8faf9;border-radius:0}
+.mpTVBanner{position:relative;height:clamp(130px,20vw,280px);margin-top:12px}
+.mpTVMode:has(.mpTVBanner){display:flex;flex-direction:column}
+.mpTVMode:has(.mpTVBanner)>:not(.mpTVBanner){flex-shrink:0}
+.mpTVMode .mpTVBanner{display:block;position:relative;flex:1 0 100px;max-height:26vh;margin-top:auto;border-top:10px solid transparent}
+.mpTVMode .mpTVFinalPhoto{height:auto;max-height:none;margin-top:0;border-top-width:6px}
+@media(min-width:950px) and (min-height:500px){
+ .mpGraphDisplay.mpTVScenicFinal:has(.mpTVFinalPhoto){
+  display:grid;
+  grid-template-rows:auto minmax(min-content,1fr) auto;
+  isolation:isolate;
+ }
+ .mpTVScenicFinal .mpTVFinalPhoto{
+  position:absolute;inset:0;z-index:-1;min-height:100%;border:0;pointer-events:none;
+ }
+ .mpTVScenicFinal .mpTVFinalPhoto img{border-radius:0;filter:brightness(.82)}
+ .mpTVScenicFinal .mpTVFinalControls,.mpTVScenicFinal .mpGraphList{
+  background:#f8faf9;color:#20372e;border-radius:8px;
+ }
+ .mpTVScenicFinal .mpTVFinalControls{grid-row:1;align-self:start;position:relative;padding:12px 20px}
+ .mpTVScenicFinal .mpGraphList{grid-row:3;padding:12px 20px;border:2px solid #9fb8ab}
+ .mpTVScenicFinal .mpFinalCelebration{
+  grid-row:2;align-self:center;justify-self:end;width:49%;margin:12px 2% 12px 0;
+ }
+ .mpTVScenicFinal .mpCelebrationSpeech::before{display:none}
+ .mpTVScenicFinal .mpCelebrationSummary{display:none}
+ .mpTVScenicFinal .mpTVCelebrationText{display:block}
+ .mpTVScenicFinal .mpTVCelebrationText h3{
+  margin:0 0 .4em;font-size:clamp(1.4rem,2.2vw,2.6rem);
+ }
+ .mpTVScenicFinal .mpTVCelebrationText p{margin:0;font-size:clamp(1.15rem,1.7vw,2rem)}
+ .mpTVScenicFinal .mpTVCelebrationText p+p{margin-top:.5em}
+ .mpTVScenicFinal .mpGraphCaption>b:last-child{
+  font-size:clamp(1.15rem,1.6vw,1.8rem);background:#e5ece8;border-radius:5px;padding:4px 10px;
+ }
+ .mpTVScenicFinal .mpGraphCaption>.mpGreen,.mpTVScenicFinal .mpGraphFooter>.mpBlue{
+  font-size:clamp(1.15rem,1.6vw,1.8rem);
+ }
+ .mpTVScenicFinal .mpGraphHoleLabels{font-size:14px}
+}
+.mpTVBanner img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 40%;border-radius:4px}
+.mpTVSponsor img{object-fit:contain;object-position:center}
+.mpTVMode .mpGraphMatch{min-width:0;padding:6px 0}
+.mpTVMode .mpGraphMatch svg{height:calc(var(--graph-height)*var(--mp-tv-scale,.7))!important}
+.mpTVMode .mpBoardHeading{position:relative;padding-right:58px;min-height:36px}
+.mpTVMode .mpGraphKey{padding-right:58px}
+.mpTVMascot{position:absolute;top:0;right:0;object-fit:contain}
+.mpTVSelectors{display:flex;gap:8px 20px;flex-wrap:wrap}
+.mpTVGradeHeading{margin:12px 0 0;font-size:16px;grid-column:1/-1}
+@media(min-width:950px){
+ .mpTVColumns .mpGraphList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px}
+}
+.mpTVMode .mpGraphFooter button{display:none}.mpTVMode .mpBoardHeading h2{margin:0 0 6px}.mpTVMode .mpBoardHeading p{margin:0 0 8px}
+.mpTVMode .mpGraphKey,.mpTVMode .mpColourKey{margin:6px 0}.mpTVMode .mpGraphFooter{font-size:13px}
+
+.mpGraphCaption>.mpGreen,.mpGraphFooter>.mpBlue{font-size:16px;font-weight:700;line-height:1.3}
+.mpGraphMatchNo{font-size:15px;margin:0 0 8px;padding:5px 8px;background:#e5ece8;border-radius:4px;text-align:center}
+.mpGraphHoleLabels{display:grid;font-size:12px;text-align:center;line-height:1.2;margin:2px 0 6px;color:#465c64}
+.mpGraphHoleLabels span{min-width:0}.mpTVMode .mpGraphMatchNo{margin-bottom:4px;padding:2px 6px;font-size:14px}
+.mpTVMode .mpGraphHoleLabels{font-size:11px;margin-bottom:2px}
+
+.mpGraphHoleLabels .mpMilestoneLabel{background:#dcecf7;color:#263746;padding:4px 2px;border-radius:0 0 4px 4px;font-size:12px;font-weight:600}
+.mpMilestoneLabel b{display:block;font-size:16px;line-height:1.25;margin-bottom:3px}
+
+@media(min-width:950px) and (min-height:500px){
+ .mpGraphDisplay.mpTVSemifinalPair{display:flex;flex-direction:column}
+ .mpTVSemifinalPair .mpGraphList{
+  flex:1 0 auto;display:grid;grid-template-rows:repeat(2,minmax(0,1fr));
+  gap:clamp(14px,2.4vh,30px);margin:8px 0 12px
+ }
+ .mpTVSemifinalPair .mpGraphMatch{
+  display:flex;flex-direction:column;min-height:190px;padding:12px 16px;
+  background:#fff;border:1px solid #a9beb4;border-radius:10px
+ }
+ .mpTVSemifinalPair .mpGraphMatchNo{
+  padding:5px 8px;background:#e5eee9;color:#244638;font-size:clamp(1rem,1.15vw,1.35rem)
+ }
+ .mpTVSemifinalPair .mpGraphCaption{margin-bottom:6px}
+ .mpTVSemifinalPair .mpGraphFooter{margin-top:4px}
+ .mpTVSemifinalPair .mpGraphCaption>b,.mpTVSemifinalPair .mpGraphFooter>.mpBlue{
+  font-size:clamp(1rem,1.35vw,1.55rem)
+ }
+ .mpTVSemifinalPair .mpGraphHoleLabels,.mpTVSemifinalPair .mpGraphFooter>span{font-size:clamp(.8rem,1vw,1.1rem)}
+ .mpTVSemifinalPair .mpGraphCanvas{flex:1;min-height:64px}
+ .mpTVSemifinalPair .mpGraphCanvas svg{position:absolute;inset:0;height:100%!important}
+ .mpTVSemifinalPair .mpTVBanner{flex:0 0 clamp(94px,20vh,250px);margin-top:0;border-top:0}
+}
+
+/* Scoring layout adapts to its available panel as well as the device viewport. */
+.mpJourney{container-type:inline-size;min-width:0}
+.mpPhone{width:100%;box-sizing:border-box}
+.mpBoard{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+:is(.mpBoard,.mpDraw) .card[data-mp-round="1"]{background:#ecedef;border-color:#d3d6da}
+:is(.mpBoard,.mpDraw) .card[data-mp-round="2"]{background:#ffead6;border-color:#e9c49c}
+:is(.mpBoard,.mpDraw) .card[data-mp-round="3"]{background:#fbe7e9;border-color:#e6b4bb}
+.mpBoard .mpCardResult{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
+  align-items:center;
+  gap:8px;
+  overflow-wrap:anywhere;
+}
+.mpCardResult .mpBlue{text-align:right}
+.mpCardMargin{text-align:center}
+.mpBoard .mpCardWinner{
+  font-size:1.3em;
+  text-decoration:underline;
+  text-underline-offset:.16em;
+}
+.mpBoard .mpCardLoser{font-size:.9em}
+
+.mpScoreControl button{touch-action:manipulation;min-height:52px}
+.mpScoreControl .mpScoreValue{font-size:36px}
+.mpPhoneBody details summary{padding:12px 0;font-size:15px;cursor:pointer}
+.mpReviewActions>*{min-width:0}.mpGraphRound{max-width:100%}.mpGraphRound select{max-width:100%;min-width:0}
+.mpGraphCaption>b,.mpGraphFooter>b{overflow-wrap:anywhere;min-width:0}
+.mpGraphHoleLabels span{overflow-wrap:anywhere}
+@container(max-width:480px){
+ .mpReviewTools{padding:12px}.mpReviewActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .mpReviewActions label{min-width:0;grid-column:1/-1}.mpReviewActions button{white-space:normal}
+ .mpPhone{border-width:3px;border-radius:18px;margin:12px auto}.mpPhoneBody,.mpMatchHeader{padding:16px 12px}
+ .mpPhoneBrand{padding:16px}.mpMatchHeader .mpPlayers{font-size:16px;gap:8px}
+ .mpEntry h3{font-size:16px}.mpEntry{margin:20px 0}.mpHoleTitle{gap:6px!important;font-size:18px!important}
+ .mpScoreLine{gap:6px}.mpScoreControl{padding:3px}.mpScoreControl button{min-width:38px}
+ .mpBoardOptions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .mpBoardOptions button{min-width:0;white-space:normal}.mpGraphDisplay{padding:10px}
+ .mpGraphCaption{align-items:start}.mpGraphCaption>b:first-child{flex:1}.mpGraphCaption>b:last-child{flex:1}
+ .mpGraphFooter{flex-wrap:wrap}.mpGraphFooter>b{flex-basis:100%}
+ .mpGraphHoleLabels{font-size:11px}.mpGraphHoleLabels .mpMilestoneLabel{font-size:10px}
+}
+@media(max-width:480px){.mpGraphDisplay.mpTVMode{padding:12px}.mpGraphFooter>b{flex-basis:100%}}
+
+.mpWelcomeHeading{text-align:center;margin-bottom:22px}.mpPhoneBody .mpWelcomeHeading h2{margin:12px 0}
+.mpPhoneBody .mpWelcomeHeading h3{margin:7px 0;font-size:18px}
+.mpStandingRules>summary{font-size:16px;font-weight:700;cursor:pointer}
+.mpScoreControl>button:not(.mpScoreValue){flex:0 0 46px;min-width:46px;width:46px;padding:4px}
+.mpScoreControl .mpScoreValue{min-width:0;width:0;padding:4px;flex:1 1 0}
+
+/* Milestones follow the leading player. An all-square checkpoint stays on the baseline. */
+.mpBlue .mpScoreControl .mpScoreValue{background:#fff}
+.mpGraphHoleLabels .mpMilestone-green{background:#dff1e5}
+.mpGraphHoleLabels .mpMilestone-blue{background:#dcecf7}
+.mpGraphHoleLabels .mpMilestone-square{background:transparent}
+
+.mpGraphCanvas{position:relative}.mpGraphSquare{position:absolute;transform:translate(-50%,-100%);font-size:14px;font-weight:700;line-height:18px;color:#344c53;white-space:nowrap;pointer-events:none}
+.mpGraphWin{position:absolute;transform:translate(-50%,calc(-100% - 2px));font-size:16px;line-height:1;white-space:nowrap;pointer-events:none}
+.mpGraphCanvas:has(.mpGraphWin){margin-top:12px}
+.mpGraphCanvas:has(.mpWinnerOnBar){margin-top:55px}
+.mpGraphCanvas:has(.mpWinnerOnBar) .mpGraphWin{margin-top:-42px}
+.mpWinnerOnBar{position:absolute;z-index:2;transform:translate(-50%,-100%);pointer-events:none}
+.mpWinnerOnBar .mpTVMascot,.mpWinnerAtResult .mpTVMascot{position:static;display:block;width:auto;height:42px}
+.mpWinnerAtResult{float:right;margin:0 8px 4px 12px}
+.mpTVMascot .mpMascotDeparted{visibility:hidden}
+.mpFinalCelebration{margin:14px 0 10px;color:#173d2e}
+.mpCelebrationSpeech{position:relative;margin:0;padding:14px 20px;border:1px solid #a9c7b5;border-radius:15px;background:#eaf5ee;font-size:clamp(1.125rem,2.2vw,2rem);font-weight:700}
+.mpCelebrationSpeech::before{content:"";position:absolute;top:-6px;left:28px;width:10px;height:10px;border-top:1px solid #a9c7b5;border-left:1px solid #a9c7b5;background:#eaf5ee;transform:rotate(45deg)}
+.mpCelebrationJump .mpCelebrationSpeech{animation:mpRevealCelebration .2s .85s both}
+@keyframes mpRevealCelebration{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.mpCelebrationJump .mpCelebrationSpeech{animation:none}}
+.mpFinalCelebration h3{margin:12px 0 4px;font-size:1.125rem}
+.mpFinalCelebration ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:6px 16px}
+.mpFinalCelebration li{padding:6px 10px;background:#fff;border-left:3px solid #418369}
+.mpFinalCelebration li span{display:block;font-size:.9rem;color:#315748}
+.mpPhoneBrand{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-block:12px}
+.mpPhoneMascot{display:block;flex:none;object-fit:contain}
+.mpActionText{color:var(--app-primary)}
+.mpReviewHole{margin:6px 6px 0 0}
+
+#mpJourneyGrade:disabled{opacity:1;color:#183e2f;-webkit-text-fill-color:#183e2f;font-weight:700;background:#fff;border:1px solid #759988}
+
+.mpScoringTracker{padding:12px 12px 0}.mpTrackerKey{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin-bottom:8px}.mpTrackerKey>span:last-child{color:#96640c}.mpTrackerGrid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px}.mpTrackerGrid .mpHoleFlag{min-width:0;width:100%;min-height:36px;padding:4px 0;border:1px solid #b8c6c9;background:#fff;color:#304b53;border-radius:5px;font-size:14px;display:flex;flex-direction:column;align-items:center;line-height:1.1}.mpHoleFlag small{height:11px;font-size:11px}.mpTrackerGrid .agreed{background:#16744c;color:#fff}.mpTrackerGrid .disagreement{background:#b52c35;color:#fff}.mpTrackerGrid .waiting{background:#fff0c9;color:#78500a}.mpTrackerGrid .current{background:#236eaa;color:#fff}.mpTrackerGrid .selected{outline:2px solid #236eaa;outline-offset:1px}.mpTrackerGrid .disagreement.selected{outline-color:#b52c35}.mpTrackerAlert{background:#fff0f1;color:#9e202a;padding:9px;margin:10px 0 0;font-size:14px;font-weight:700}
+
+.mpMatchActions{display:flex;gap:8px;margin:16px 0}.mpMatchActions>button{flex:1;min-width:0;padding:10px 6px;font-size:14px}.mpMatchActions .mpConcedeAction{color:#a12530;border-color:#dba7ad}.mpConcedeDialog{box-sizing:border-box;width:calc(100% - 32px);max-width:420px;border:2px solid #234e41;border-radius:14px;padding:22px;background:#fff;color:#234537}.mpConcedeDialog::backdrop{background:#102a25aa}.mpConcedeDialog h2{font-size:28px!important;margin:0 0 16px}.mpConcedeDialog p{font-size:16px;line-height:1.5}.mpConcedeDialog #mpConcedeError{color:#a12530}
+
+.mpMatchActions:has(#mpOpenOverview){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr)}.mpMatchActions:has(#mpOpenOverview)>button{width:100%;box-sizing:border-box;overflow-wrap:normal}.mpMatchActions:has(#mpOpenOverview) .mpConcedeAction{font-size:12px;line-height:1.2;padding:8px 3px}
+
+.mpAllowanceHint{font-size:14px!important;line-height:1.4;margin:14px 0 0!important;text-align:center}
+
+.mpPhoneBody .mpHoleTitle{display:grid;grid-template-columns:1.35fr 1fr 1fr;gap:6px}
+.mpHoleTitle>span:nth-child(2){text-align:center}
+.mpHoleTitle>span:last-child{text-align:right}
+.mpHoleTitle small,.mpEntry h3 small{font-size:.72em;font-weight:600}
+.mpGraphHoleLabels .mpMilestone-disputed{background:#fde8ea;color:#971f2b}
+.mpTurnHalves .mpTurnTbc{position:absolute;inset:0;display:grid;place-items:center;background:#b52c35;color:white}
+
+.mpEventTypes{display:grid;gap:8px;margin:0 0 12px;padding:8px 12px 12px;border:1px solid #cbd8d0;border-radius:8px;min-inline-size:0}
+#wizardBody .mpEventTypes label{display:flex;gap:8px;align-items:baseline;margin:0}
+#wizardBody .mpEventTypes input{width:auto;flex:none;margin:0}
+.mpSetupRow{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:end;margin-bottom:10px}
+.mpSetupRow label{max-width:100%}
+.mpSetupRow select{display:block;width:100%;max-width:100%;min-width:0}
+.mpGradeChoice{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.mpGradeChoice button{text-align:left;white-space:normal}
+#mpPasteEntry,#mpManualEntry,#mpDatabaseEntry{margin-top:12px;padding:10px 12px;border:1px solid #cbd8d0;border-radius:8px}
+#mpPasteEntry summary,#mpManualEntry summary,#mpDatabaseEntry summary{font-weight:600;cursor:pointer}
+#mpManualPlayer{margin-top:8px}
+#mpDatabaseEntry .mpDatabaseColumns{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:12px
+}
+#mpDatabaseEntry .mpDatabasePanel{
+  min-width:0;margin:0;padding:12px;background:#fff;border:1px solid #cbd8d0;border-radius:8px
+}
+.mpDatabasePanel h4{margin:0 0 8px;font-size:1rem}
+#mpDatabaseList{max-height:16rem;overflow:auto;border-block:1px solid #cbd8d0;margin-top:8px}
+.mpDatabasePlayer{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border-bottom:1px solid #e2ebe5
+}
+.mpDatabasePlayer span{overflow-wrap:anywhere}
+.mpDatabasePlayer button{flex:none}
+#mpDatabaseSelection{max-height:19rem;overflow:auto;margin-bottom:12px}
+#mpDatabaseSelection .mpDatabaseCount{margin:0 0 8px;font-size:.875rem}
+#mpDatabaseSelection table{width:100%;border-collapse:collapse}
+#mpDatabaseSelection th,#mpDatabaseSelection td{padding:7px;border-bottom:1px solid #e2ebe5;text-align:left}
+#mpDatabaseSelection thead th{background:#e9f3ec;font-size:.875rem;white-space:nowrap}
+#mpDatabaseSelection tbody th{font-weight:500;overflow-wrap:anywhere}
+#mpDatabaseSelection td input{box-sizing:border-box;width:100%;min-width:3rem;max-width:6rem;margin:0}
+#mpDatabaseError:empty{display:none}
+.mpQualifierTable th:nth-child(2){text-align:left}
+.mpQualifierTable thead{background:#e9f3ec}
+
+.mpLengthField{max-width:100%}
+.mpLengthField label{display:block}
+.mpLengthChoice{display:flex;align-items:center;gap:8px}
+.mpLengthChoice select{width:auto}
+.mpLengthChoice .mpLengthCount{width:4rem;flex:none}
+
+.mpVenueFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:8px 12px;margin-top:8px}
+.mpSharedCourse{cursor:default}
+
+.matchPlayRules{margin-bottom:10px}
+.matchPlayRules ul{margin:8px 0 0;padding-inline-start:1.25rem}
+.matchPlayRules li+li{margin-top:6px}
+
+.mpPreferredDays{display:flex;flex-wrap:wrap;gap:6px 14px}
+.mpPreferredDays label{display:inline-flex;align-items:center;gap:6px}
+.mpPreferredDays input{width:auto}
+
+/* Give match/course hole labels room on narrow scorecards. */
+.mpTrackerGrid.mpTrackerGridDual{grid-template-columns:repeat(auto-fill,minmax(min(100%,3rem),1fr))}
+.mpTrackerGrid.mpTrackerSecondRound{grid-template-columns:repeat(18,minmax(0,1fr));gap:4px 2px}
+.mpTrackerSecondRound .mpHoleFlag{grid-column:span 3}
+.mpTrackerSecondRound .mpHoleFlag.agreed{grid-column:span 2}
+.mpTrackerSecondRound .mpHoleFlag b{white-space:nowrap;font-size:clamp(10px,3.7cqi,14px)}
+.mpTrackerGridDual .mpHoleFlag b{white-space:nowrap}
+
+.mpGraphSquareHistory,.mpTVTurnLeader,.mpTVGreatWin,.mpTVCelebrationText{display:none}
+@media(min-width:950px) and (min-height:500px){
+ .mpTVScenicFinal .mpTVFinalControls .mpBoardHeading{position:static;padding-right:134px}
+ .mpTVScenicFinal .mpTVFinalControls .mpBoardHeading>.mpTVMascot{
+  inset:2px 20px auto auto;width:105px;height:calc(100% - 4px);
+ }
+ .mpTVScenicFinal .mpTVTurnLeader,.mpTVScenicFinal .mpTVGreatWin{display:inline}
+ .mpTVScenicFinal .mpMilestoneLabel:has(.mpTVTurnLeader){
+  font-size:clamp(.85rem,1.02vw,1.25rem);line-height:1.15;overflow-wrap:anywhere;
+ }
+ .mpTVScenicFinal .mpMilestoneLabel:has(.mpTVTurnLeader) b{font-size:1em}
+ .mpTVScenicFinal .mpTVTurnLabelSquare{visibility:hidden}
+ .mpTVScenicFinal .mpTVTurnSquare small{
+  position:absolute;top:100%;left:50%;transform:translateX(-50%);
+  font-size:.7em;line-height:1.15;
+ }
+ .mpTVScenicFinal .mpWinnerOnBar .mpTVMascot,.mpTVScenicFinal .mpWinnerAtResult .mpTVMascot{
+  height:clamp(62px,9vh,110px);
+ }
+ .mpTVScenicFinal .mpGraphCanvas:has(.mpWinnerOnBar){
+  margin-top:clamp(85px,calc(9vh + 27px),139px);
+ }
+ .mpTVScenicFinal .mpGraphCanvas:has(.mpWinnerOnBar) .mpGraphWin{
+  margin-top:calc(-1 * clamp(62px,9vh,110px));font-size:clamp(1rem,1.3vw,1.65rem);
+ }
+ .mpTVScenicFinal .mpGraphWin:has(.mpTVGreatWin){width:max-content;white-space:nowrap;text-align:center}
+ .mpTVScenicFinal .mpGraphWin:has(.mpTVGreatWin) .mpGraphWinShort{display:none}
+ .mpTVScenicFinal .mpWinnerAtResult .mpTVGreatWin{display:block;white-space:nowrap;text-align:center;font-weight:700}
+ .mpTVScenicFinal .mpWinnerAtResult .mpTVMascot:has(img){justify-content:center}
+ .mpTVScenicFinal.mpCelebrationJump .mpCelebrationSpeech{animation:none}
+
+ .mpGraphDisplay.mpTVScenicFinal .mpGraphMatch svg{
+  height:clamp(110px,calc(var(--graph-height) * 3.4),32vh)!important;
+ }
+ .mpTVScenicFinal .mpGraphSquare:not(.mpGraphSquareHistory){display:none}
+ .mpTVScenicFinal .mpGraphSquareHistory{
+  display:block;transform:translate(-50%,-50%);padding:2px 6px;
+  border-radius:4px;background:#f8faf9;font-size:clamp(1rem,1.35vw,1.5rem);line-height:1.2;
+ }
+ .mpTVScenicFinal .mpGraphSquareDisputed{color:#b52c35}
+ .mpTVScenicFinal .mpGraphSquareWaiting{color:#835706}
+}
+
+.mpGlassPieces{display:none}
+.mpTVFinal .mpFinalCelebration{position:relative}
+.mpTVFinal .mpCelebrationSummary{display:none}
+.mpTVFinal .mpTVCelebrationText{display:block}
+.mpTVFinal .mpTVCelebrationText h3{margin-top:0}
+.mpTVFinal .mpCelebrationSpeech::before{display:none}
+.mpDivisionResults{
+ box-sizing:border-box;width:min(100%,68rem);margin:20px auto;padding:clamp(1.2rem,3vw,3rem);border:1px solid #a9c7b5;border-radius:15px;
+ background:#f8faf9;color:#173d2e;
+}
+.mpTVMode .mpDivisionResults{
+ align-self:center;justify-self:center;grid-row:2 / 4;width:min(96%,68rem);margin:auto;
+}
+@media(min-width:1200px) and (min-height:500px){
+ .mpTVScenicFinal .mpDivisionResults{justify-self:end;margin-inline:0 2.5%}
+}
+.mpDivisionResults h3{margin:0 0 .6em;font-size:clamp(1.55rem,3vw,3rem)}
+.mpDivisionResults dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:.55rem 1.4rem;margin:0}
+.mpDivisionResultsCombined{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem 1.4rem;align-items:start}
+.mpDivisionResultsCombined dl{grid-template-columns:minmax(0,1fr)}
+@media(max-width:560px){
+ .mpDivisionResultsCombined{grid-template-columns:minmax(0,1fr)}
+}
+.mpDivisionResults dl div{padding:.55em .8em;background:#eaf5ee;border-left:4px solid #418369}
+.mpDivisionResults dt{font-size:clamp(1rem,1.45vw,1.4rem);font-weight:700}
+.mpDivisionResults dd{margin:.18em 0 0;font-size:clamp(1.05rem,1.55vw,1.6rem)}
+@media(min-width:950px) and (min-height:500px){
+ .mpTVMultipleFinals .mpGraphList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}
+ .mpTVFinalPair .mpFinalGraphGroup+ .mpFinalGraphGroup{position:relative}
+ .mpTVFinalPair .mpFinalGraphGroup+ .mpFinalGraphGroup::before{
+  content:"";position:absolute;inset-block:0;left:calc(-10px - 1.25mm);width:2.5mm;background:#000
+ }
+ .mpTVMultipleFinals .mpFinalGraphGroup{min-width:0}
+ .mpTVMultipleFinals .mpTVGradeHeading{margin-top:6px}
+ .mpTVMultipleFinals .mpGraphMatch svg{height:clamp(90px,calc(var(--graph-height) * 1.9),18vh)!important}
+ .mpTVMultipleFinals.mpTVScenicFinal .mpGraphCanvas:has(.mpWinnerOnBar){margin-top:100px}
+}
+.mpResultsVortex{display:none}
+@media(prefers-reduced-motion:no-preference){
+ #mpBoardDisplay.mpVortexActive:not(.mpTVMode){position:relative}
+ .mpResultsVortex{
+  display:block;position:absolute;inset:0;z-index:3;overflow:hidden;pointer-events:none;
+  background:#101914;perspective:800px;
+  animation:mpVortexShade 1.4s linear calc(-1 * var(--elapsed)) both;
+ }
+ .mpVortexActive :is(.mpGraphList,.mpFinalCelebration){
+  animation:mpVortexExit .45s ease calc(-1 * var(--elapsed)) both;
+ }
+ .mpResultsVortex i{
+  position:absolute;left:var(--x);top:var(--y);width:5%;height:8.3333%;
+  background:#edf4f0;border-radius:1px;opacity:0;
+  animation:mpVortexTile 1s cubic-bezier(.4,0,.75,.5) calc(var(--delay) - var(--elapsed)) both;
+ }
+ .mpDivisionResults{animation:mpRevealCelebration .65s both}
+ .mpTVFinal.mpCelebrationJump .mpCelebrationSpeech{animation:mpRevealCelebration .27s 2.8s both}
+ .mpTVFinal.mpCelebrationJump .mpGlassPieces{
+  display:grid;position:absolute;inset:0;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);
+  pointer-events:none;animation:mpGlassClear .27s 2.8s both;
+ }
+ .mpGlassPieces i{
+  grid-column:var(--col);grid-row:var(--row);background:#eaf5ee;
+  clip-path:polygon(0 0,100% 0,0 100%);animation:mpGlassAssemble .55s cubic-bezier(.18,.7,.26,1) calc(2.05s + var(--delay)) both;
+ }
+ .mpGlassPieces i:nth-child(even){clip-path:polygon(100% 0,100% 100%,0 100%)}
+}
+@keyframes mpGlassAssemble{
+ from{opacity:0;transform:translate(var(--dx),var(--dy)) rotate(var(--twist)) scale(.6)}
+ 40%{opacity:.95}
+ to{opacity:1;transform:none}
+}
+@keyframes mpGlassClear{to{opacity:0}}
+
+.welcomeMascotWrap:has(img + img) { gap: 8px; }
+.welcomeMascotWrap:has(img + img) img { max-width: 46%; }
+.playerFinishMascots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  margin: 0;
+}
+.playerFinishMascots:has(img + img) img { width: 50%; padding-inline: 4px; }
+.playerEventHero .playerEventMascot {
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+}
+.playerEventMascot img { width: 100%; height: 100%; object-fit: contain; }
+.playerEventMascot:has(img + img) { width: 84px; }
+.playerEventMascot:has(img + img) img { width: calc((100% - 3px) / 2); }
+.playerEventHero:has(.playerEventMascot img + img) { padding-right: 105px; }
+
+.mpPhoneMascots { flex: none; }
+.mpPhoneMascots img { width: 36px; height: 60px; object-fit: contain; }
+.mpTVMascot:has(img) { display: flex; justify-content: flex-end; gap: 4px; height: 72px; }
+.mpTVMascot img { height: 100%; width: auto; min-width: 0; object-fit: contain; }
+.mpTVMode .mpBoardHeading:has(.mpTVMascot img + img) { padding-right: 90px; }
+.mpWinnerOnBar .mpTVMascot:has(img), .mpWinnerAtResult .mpTVMascot:has(img) { display: flex; }
+@media(min-width:950px) and (min-height:500px){
+ .mpTVScenicFinal .mpTVFinalControls .mpBoardHeading:has(.mpTVMascot img + img) { padding-right: 175px; }
+ .mpTVScenicFinal .mpTVFinalControls .mpBoardHeading > .mpTVMascot:has(img + img) { width: 145px; }
+}
+
+.mpCombinedFinalPair .mpFinalGraphGroup + .mpFinalGraphGroup {
+  border-top: 2.5mm solid #000;
+  padding-top: 10px;
+}
+@media(min-width:950px) and (min-height:500px) {
+  .mpTVFinalPair.mpCombinedFinalPair .mpFinalGraphGroup + .mpFinalGraphGroup {
+    border-top: 0;
+    padding-top: 0;
+  }
+}
+
+@keyframes mpVortexShade{0%,100%{opacity:0}22%,76%{opacity:1}}
+@keyframes mpVortexTile{
+ 0%{opacity:0;transform:translate(-50%,-50%) scale(var(--size))}
+ 18%{opacity:1}
+ 80%{opacity:.85}
+ 100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) rotate(var(--spin)) rotateY(65deg) scale(.04)}
+}
+@keyframes mpVortexExit{from{opacity:1}to{opacity:0}}
+/* Separate TV matches without changing the scoring colours. */
+.mpTVMode .mpGraphList:where(:has(> .mpGraphMatch ~ .mpGraphMatch)) > .mpGraphMatch {
+  margin-block-end: 5px;
+  padding-inline: 12px;
+  background: #fff;
+  border-bottom: 0;
+}
+
+.mpTVMode .mpGraphList > .mpGraphMatch:has(~ .mpGraphMatch) {
+  border-bottom: 3px solid #46545d;
+}
+
+@media (min-width: 950px) {
+  .mpTVMode.mpTVColumns .mpGraphList > .mpGraphMatch:nth-last-child(-n + 2 of .mpGraphMatch) {
+    border-bottom: 0;
+  }
+}
+
+.mpGraphSquareHistory.mpGraphHoleSquare {
+  display: block;
+}
+
+.mpGraphHoleSquare.mpGraphSquareDisputed {
+  color: #b52c35;
+}
+
+.mpGraphHoleSquare.mpGraphSquareWaiting {
+  color: #835706;
+}
+
+.mpTVQuarterfinals .mpGraphList,
+.mpTVSemifinalPair .mpGraphList {
+  display: grid;
+}
+
+.mpTVQuarterfinals .mpGraphList {
+  row-gap: clamp(10px, 2vh, 24px);
+}
+
+.mpTVSemifinalPair .mpGraphList {
+  row-gap: clamp(20px, 4vh, 48px);
+}
+
+:is(.mpTVQuarterfinals, .mpTVSemifinalPair) .mpGraphList > .mpGraphMatch {
+  margin-block-end: 0;
+}
+
+.mpGraphCaption > .mpGreen:only-child {
+  text-align: left;
+}
+
+.mpGraphResult small {
+  display: block;
+  font-size: .8em;
+}
+
+.mpTVMode .mpGraphMatch {
+  --mp-result-width: clamp(7rem, 12vw, 16rem);
+  --mp-result-gap: 1rem;
+  --mp-result-font: clamp(.85rem, 1.25vw, 1.5rem);
+  --mp-player-font: 1rem;
+}
+
+.mpTVMode .mpGraphCanvas,
+.mpTVMode .mpGraphHoleLabels {
+  width: calc(100% - var(--mp-result-width) - var(--mp-result-gap));
+}
+
+.mpTVMode .mpGraphCaption > b.mpGraphResult,
+.mpTVMode .mpGraphResultBeside {
+  font-size: var(--mp-result-font);
+  line-height: 1.15;
+}
+
+.mpTVMode .mpGraphCaption > b.mpGraphResult {
+  max-width: var(--mp-result-width);
+}
+
+.mpTVMode .mpGraphCaption > b:first-child,
+.mpTVMode .mpGraphFooter > b.mpBlue {
+  font-size: var(--mp-player-font);
+}
+
+@media (min-width: 950px) and (min-height: 500px) {
+  .mpTVSemifinalPair .mpGraphMatch {
+    --mp-player-font: clamp(1rem, 1.35vw, 1.55rem);
+  }
+
+  .mpTVScenicFinal .mpGraphMatch {
+    --mp-player-font: clamp(1.15rem, 1.6vw, 1.8rem);
+  }
+}
+
+.mpTVMode .mpGraphResultBeside {
+  position: absolute;
+  inset-inline-start: calc(100% + var(--mp-result-gap));
+  width: var(--mp-result-width);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.mpTVMode .mpGraphResultOnAxis {
+  top: var(--mp-result-axis);
+  transform: translateY(-50%);
+}
+
+.mpTVMode .mpGraphResultOnAxis > span {
+  font-size: 1.18em;
+}
+
+.mpTVMode .mpGraphResultBelow {
+  bottom: 0;
+}
+
+.mpTVMode .mpGraphAxis {
+  vector-effect: non-scaling-stroke;
+}
+
+.mpTVMode .mpGraphSquare:not(.mpTVTurnSquare) {
+  z-index: 1;
+  transform: translate(-50%, calc(-100% - 3px));
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #fff;
+  font-size: clamp(.8rem, 1vw, 1.2rem);
+  line-height: 1.1;
+}
+
+.mpGraphDisplay:not(.mpTVMode) .mpGraphResult small {
+  display: inline;
+  font-size: inherit;
+}
+
+.mpGraphDisplay:not(.mpTVMode) .mpGraphResult small::before {
+  content: ' · ';
+}
+
+.mpTVMode .mpGraphCanvas {
+  container-type: inline-size;
+}
+
+/* WIN! is about 2.4 em wide. A bar occupies 60% of its hole column. */
+.mpTVMode .mpGraphWinShort {
+  font-size: max(10px, calc(18.75cqw / var(--mp-hole-columns)));
+  font-weight: 800;
+}
+
+.mpTVMode .mpGraphCanvas:has(.mpGraphWin):not(:has(.mpWinnerOnBar)) {
+  margin-block-start: max(12px, min(26px, 1.25vw));
+}
+
+.mpGraphList {
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+}
+
+/* Keep the original sign as a single surface throughout the vortex reveal. */
+@media (prefers-reduced-motion: no-preference) {
+  .mpTVMode.mpTVWinnerReveal .mpFinalCelebration .mpCelebrationSpeech {
+    animation: mpWinnerVortex 1.45s cubic-bezier(.2,.7,.25,1)
+      calc(.85s - var(--elapsed)) both;
+  }
+
+  @keyframes mpWinnerVortex {
+    0% { opacity: 0; transform: rotate(-250deg) scale(.04); }
+    45% { opacity: .85; transform: rotate(-100deg) scale(.38); }
+    78% { opacity: 1; transform: rotate(4deg) scale(1.035); }
+    100% { opacity: 1; transform: none; }
+  }
+}
+
+.mpTVScenicFinal.mpTVWinnerReveal .mpDivisionResults {
+  grid-row: 3;
+  margin-block: 0 12px;
+}
+
+.mpOrganiserMessages fieldset {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid #a9c7b5;
+  border-radius: 8px;
+}
+
+.mpOrganiserMessages legend {
+  padding-inline: .4rem;
+  font-weight: 700;
+}
+
+.mpOrganiserMessages fieldset > label:has(input) {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin-inline-end: 1.2rem;
+}
+
+.mpOrganiserMessages input[type="radio"] {
+  width: auto;
+}
+
+.mpOrganiserMessages textarea {
+  display: block;
+  width: 100%;
+  padding: .65rem;
+  font: inherit;
+}
+
+.mpTVOpeningMessage {
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+}
+
+.mpTVOpeningMessage {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: end;
+  padding: clamp(.75rem, 1.55vw, 2rem);
+  background: #173d2e;
+  outline: none;
+}
+
+.mpTVOpeningMessage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mpTVMessageText {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 100%;
+  padding: clamp(.85rem, 1.6vw, 1.8rem) clamp(1rem, 2.2vw, 2.5rem);
+  overflow: auto;
+  color: #173d2e;
+  background: #f8faf9;
+  border-radius: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.125rem, 2.25vw, 2.75rem);
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.mpTVFinalStrip .mpTVFinalMessages:empty {
+  display: none;
+}
+
+.mpTVFinalStrip .mpDivisionResults,
+.mpTVFinalStrip .mpFinalCelebration,
+.mpTVFinalStrip .mpTVClosingMessage {
+  width: auto;
+  margin: .5rem 0;
+}
+
+.mpTVFinalStrip .mpFinalCelebration .mpCelebrationSpeech {
+  animation: none;
+}
+
+.mpTVFinalStrip input[type="number"] {
+  width: 5rem;
+}
+
+.mpTVMode .mpGraphCaption > b.mpGraphConfirmed {
+  max-width: none;
+  overflow-wrap: normal;
+}
+
+.mpTVFinalStrip .mpTVClosingMessage {
+  animation: mpTVThankYouFade 900ms ease-out var(--mp-thank-you-fade-delay) both;
+}
+
+@keyframes mpTVThankYouFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.mpTVFinalStrip.mpTVMultipleFinals .mpGraphList {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mpTVCompactFinals .mpGraphMatch {
+  --mp-player-font: clamp(.8rem, 1.05vw, 1.15rem);
+  padding: 3px 0;
+  margin: 0;
+}
+
+.mpTVCompactFinals .mpGraphMatchNo {
+  padding: 0 6px;
+  margin-bottom: 1px;
+  font-size: .8rem;
+}
+
+.mpTVMode.mpTVCompactFinals .mpGraphMatch svg {
+  height: clamp(22px, 4.2vh, 46px) !important;
+}
+
+.mpTVMode.mpTVCompactFinals .mpGraphCanvas:has(.mpWinnerOnBar) {
+  margin-block-start: 12px;
+}
+
+.mpTVCompactFinals .mpGraphCanvas:has(.mpWinnerOnBar) .mpGraphWin {
+  margin-top: 0;
+}
+
+.mpTVCompactFinals .mpWinnerOnBar .mpTVMascot,
+.mpTVCompactFinals .mpWinnerAtResult .mpTVMascot {
+  height: 34px;
+}
+
+@media (min-width: 950px) and (min-height: 500px) {
+  .mpTVScenicFinal.mpTVFinalStrip .mpTVFinalMessages {
+    grid-row: 2;
+    align-self: center;
+    justify-self: end;
+    width: min(55%, 65rem);
+    margin-inline-end: 9%;
+    transform: translateY(-4vh);
+  }
+
+  .mpTVScenicFinal.mpTVFinalStrip .mpTVClosingMessage {
+    grid-row: 3;
+    align-self: end;
+    margin: 0 0 2.5vh;
+  }
+
+  .mpTVScenicFinal.mpTVFinalStrip :is(.mpTVClosingMessage .mpTVMessageText, .mpTVFinalMessages .mpCelebrationSpeech, .mpTVFinalMessages .mpDivisionResults, .mpTVFinalMessages .mpDivisionResults dl div) {
+    background: transparent;
+    border: 0;
+    padding-block: 0;
+    color: #fff;
+    font-weight: 750;
+    text-shadow: 0 2px 3px #000, 0 1px 9px #000b;
+  }
+
+  .mpTVScenicFinal.mpTVFinalStrip .mpTVFinalMessages h3 {
+    font-size: clamp(1.45rem, 2.35vw, 2.9rem);
+  }
+
+  .mpTVScenicFinal.mpTVFinalResults .mpTVFinalMessages {
+    align-self: start;
+    width: min(38%, 55rem);
+    margin: 2vh 2% 0 0;
+    transform: none;
+    transform-origin: top right;
+    animation: mpTVWinnerCorner 650ms ease-out var(--mp-winner-move-delay) both;
+  }
+
+  .mpTVScenicFinal.mpTVFinalResults .mpTVFinalMessages h3 {
+    font-size: clamp(1.3rem, 1.7vw, 2.2rem);
+  }
+
+  .mpTVScenicFinal.mpTVFinalResults .mpTVCelebrationText p {
+    font-size: clamp(1.05rem, 1.4vw, 1.75rem);
+  }
+
+  .mpTVMode .mpGraphCaption > b.mpGraphConfirmed {
+    white-space: nowrap;
+  }
+
+  .mpTVScenicFinal.mpTVFinalConfirmed .mpTVFinalPhoto img {
+    filter: none;
+  }
+
+  .mpTVFinalStrip .mpGraphHoleLabels {
+    font-size: clamp(.8rem, 1vw, 1.25rem);
+    font-weight: 650;
+  }
+
+  .mpTVFinalStrip.mpTVCompactFinals .mpGraphList {
+    padding-block: 4px;
+  }
+
+  .mpTVCompactFinals .mpTVCelebrationText p {
+    font-size: clamp(.9rem, 1.25vw, 1.45rem);
+  }
+}
+
+@keyframes mpTVWinnerCorner {
+  from { transform: translate(-7vw, 5vh) scale(1.12); }
+  to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mpTVFinalStrip .mpTVClosingMessage,
+  .mpTVScenicFinal.mpTVFinalResults .mpTVFinalMessages {
+    animation: none;
   }
 }

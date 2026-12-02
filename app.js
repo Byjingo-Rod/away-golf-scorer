@@ -213,6 +213,7 @@
     passive: true,
   });
   const competitionNames = {
+    matchplay: "Match Play",
     single: "Single Stableford",
     combined: "Single Stableford",
     stroke: "Stroke",
@@ -400,7 +401,7 @@
     const virtual = capVirtualInfo(teams);
     return ["black", "white"].map(side => {
       const members = [...teams[side], ...(virtual?.side === side ? [virtual.id] : [])], count = Math.max(0, members.length - 1);
-      const daily = eventDays(event).map(day => {
+      const daily = eventDays(event).filter(day => !event.cancelledRounds?.["day" + day]).map(day => {
         const field = dayFieldIds(day).map(String), playing = members.filter(id => field.includes(sharedActualId(id,day)));
         const rounds = members.map(slot => {
           const id=sharedActualId(slot,day);
@@ -424,6 +425,8 @@
     });
   }
   function eventDate(day, event = store.event) {
+    // Match Play uses the First playoff date field as the only editor for Day 1.
+    if (day === 1 && event?.date && isMatchplay(event)) return event.date;
     if (event?.dayDates?.["day" + day]) return event.dayDates["day" + day];
     if (!event?.date) return "";
     const date = new Date(event.date + "T12:00:00");
@@ -444,8 +447,8 @@
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? String(value) : `${australianDate(date)} ${date.toLocaleTimeString("en-AU",{hour:"2-digit",minute:"2-digit"})}`;
   }
-  function competitionDays(id, event = store.event) {
-    const all = eventDays(event);
+  function competitionDays(id, event = store.event, includeCancelled = false) {
+    const all = eventDays(event).filter(day => includeCancelled || !event?.cancelledRounds?.["day" + day]);
     if (id === "capTeams" || (id === "scratch" && ["aggregate", "bestAggregate"].includes(event?.scratchFormat)) || (id === "par3" && ["overallPlayers", "overallPairs"].includes(par3Mode(event)))) return all;
     const saved = event?.competitionDays?.[id] ||
       (id === "yellowBall" ? event?.yellowBallDays : null);
@@ -502,7 +505,10 @@
   }
   function countingRounds(event = store.event) {
     const id = (event?.competitions || []).includes("combined") ? "combined" : "single";
-    return Math.max(1, Math.min(competitionDays(id, event).length || 1, Math.trunc(+event?.stablefordCountingRounds || competitionDays(id, event).length || 1)));
+    const scheduled = competitionDays(id, event, true).length;
+    const remaining = competitionDays(id, event).length;
+    const originalCount = Math.min(scheduled, Math.max(1, Math.trunc(+event?.stablefordCountingRounds || scheduled)));
+    return remaining ? Math.max(1, originalCount - (scheduled - remaining)) : 0;
   }
   function dayTabs(attribute, selected, event = store.event, extraClass = "") {
     return eventDays(event).length > 1 ? `<div class="dayTabs multiDayTabs ${extraClass}" aria-label="Select event day">${eventDays(event).filter(day=>attribute!=="previewday" || !isPlayerDevice() || !(event.sharedPositions && Object.keys(event.sharedPositions).length) || dayFieldIds(day).includes(String(store.cloud?.playerId))).map(day => `<button type="button" data-${attribute}="${day}" class="${+selected === day ? "active" : ""}">Day ${day}</button>`).join("")}</div>` : "";
@@ -616,6 +622,7 @@
     });
   }
   function enabledEventTeesForCategory(event = store.event, day = 1, category = "men") {
+    if(isMatchplay(event))return [...EVENT_TEES];
     if (!event) return [];
     const available = courseEventTees(day, event, category), key = "day" + day;
     const saved = event.enabledTeesByDayCategory?.[key]?.[category];
@@ -1292,6 +1299,10 @@
       id = String(record.id);
       store.event.workspaceId = id;
     }
+    // Older Match Play clients stored the code on the connection only.
+    if (store.event.eventType === "matchplay" && Array.isArray(store.event.matchplay?.grades) &&
+        store.cloud?.eventId && store.cloud.joinCode && !store.event.pastEventReadOnly)
+      store.event.joinCode ||= store.cloud.joinCode;
     record.event = JSON.parse(JSON.stringify(store.event));
     const eventIsPublished = Boolean(
       store.event.publishedAt ||
@@ -1476,7 +1487,7 @@
         ? NO_PARTNER
         : eventPlayer(id);
   function eventPlayer(id, day = null) {
-    const base=(store.event?.pastEventReadOnly?store.event.playerSnapshot?.find(p=>String(p.id)===String(id)):null)||store.players.find(p=>String(p.id)===String(id))||store.deletedPlayerHistory?.[String(id)];
+    const base=(store.event?.pastEventReadOnly?store.event.playerSnapshot?.find(p=>String(p.id)===String(id)):null)||store.event?.matchplay&&mpRecords(store.event).find(p=>String(p.id)===String(id))||store.players.find(p=>String(p.id)===String(id))||store.deletedPlayerHistory?.[String(id)];
     return GolfPlayerSubstitution.occupant(store.event,id,base,day);
   }
   function sharedPositionId(id, event = store.event) { return GolfSharedPositions.position(event,id); }
@@ -2387,8 +2398,9 @@
     event.prizesAwarded = {};
     delete event.awardedResults;
     delete event.finalResults;
+    delete event.cancelledRounds;
     delete event.lastFinalResults;
-    delete event.publicationId;
+    if (event.eventType !== "matchplay") delete event.publicationId;
     delete event.roundClosedAt;
     delete event.organiserCorrections;
     delete event.emergencyRecoveryLog;
@@ -2542,6 +2554,7 @@
     event.leaderboardView = "";
     delete event.awardedResults;
     delete event.finalResults;
+    delete event.cancelledRounds;
     delete event.roundClosedAt;
     delete event.scoringOpenedEarly;
     delete event.playerStartingHoleNotice;
@@ -2568,16 +2581,17 @@
   }
   function renderPlayerExperienceAfterCloudRefresh() {
     if (!document.querySelector("#scorePage.active")) return;
+    const cancelledRound = store.event?.cancelledRounds?.["day" + (store.event.playerPreviewDay || 1)];
     // Update the status in place so cloud notices cannot interrupt a tap or
     // replace a text field. Verification and completed cards can still redraw.
-    if (store.event?.playerRoundMode === "completed") {
+    if (!cancelledRound && store.event?.playerRoundMode === "completed") {
       document.querySelector(".completedCardPage")?.refresh?.();
       return;
     }
     const holeStatus = document.querySelector("#holeScoreStatus");
-    if (holeStatus ||
+    if (!cancelledRound && (holeStatus ||
         (store.cloud?.role === "player" && store.event?.playerRoundMode === "scoring") ||
-        document.querySelector("#confirmFullPlayerCard, #saveFinalScore")) {
+        document.querySelector("#confirmFullPlayerCard, #saveFinalScore"))) {
       holeStatus?.refresh?.();
       return;
     }
@@ -2601,6 +2615,7 @@
     requestAnimationFrame(restoreScrollPositions);
   }
   function safeCloudBundle(bundle) {
+    if (bundle?.event?.event_data?.event?.eventType === 'matchplay') return bundle;
     if(!AwayCloud.reconcile || !store.cloud?.eventId || !store.event)return bundle;
     const id=store.cloud.eventId,clone=JSON.parse(JSON.stringify(bundle));
     if(store.cloud.role==="organiser" && !store.cloud.restorePublished && !store.cloud.secondaryOrganiser) {
@@ -2730,8 +2745,32 @@
       store.event?.scoring?.["day" + day]?.[playerId]);
   }
   function applyRemoteCloud(bundle) {
+    const matchplayEvent=bundle?.event?.event_data?.event;
+    if(matchplayEvent?.eventType==='matchplay'&&Array.isArray(matchplayEvent.matchplay?.grades)){
+      const connection = store.cloud;
+      const organiser = connection?.role === "organiser";
+      const workspaceId = organiser ? store.event?.workspaceId : null;
+      const joinCode = String(bundle.event.join_code || connection?.joinCode || "").toUpperCase();
+      const signature = JSON.stringify([connection?.eventId, connection?.role, bundle.event.revision, joinCode,
+        organiser ? bundle.players : null]);
+      if (!connection?.restorePublished && signature === lastCloudBundleSignature) return false;
+      lastCloudBundleSignature = signature;
+      if (connection) {
+        connection.matchplay = true;
+        connection.joinCode = joinCode;
+        delete connection.restorePublished;
+      }
+      store.event = {...matchplayEvent, joinCode, ...(workspaceId ? {workspaceId} : {})};
+      if (organiser) {
+        store.cloudPlayers = publishedPlayerConnections(bundle);
+        persistStore();
+      } else writeLocalStore();
+      renderHome();
+      return true;
+    }
     const localLayoutAck=store.event?.playerLayoutAck||{};
     const connection = store.cloud;
+    const previousCancellations = store.event?.cancelledRounds;
     if (connection && bundle?.scores) {
       const revisions = cloudScoreRevisions.get(connection) || new Map();
       cloudScoreRevisions.set(connection, revisions);
@@ -2904,6 +2943,10 @@
       if (restoreOrganiser) refreshOpenWizardFromCloud();
       if (restoreOrganiser) delete store.cloud.restorePublished;
     }
+    if (store.event && (previousCancellations || payload.event?.cancelledRounds)) {
+      // Cancellation is permanent. A delayed poll must not reopen the day.
+      store.event.cancelledRounds = {...previousCancellations, ...payload.event?.cancelledRounds};
+    }
     (bundle?.scores || []).forEach((row) => {
       const ownActiveRound =
         store.cloud?.role === "player" &&
@@ -2960,7 +3003,8 @@
     if (document.querySelector("#leaderboardPage.active")) renderLeaderboard();
   }
   async function releaseCloudPlayer(playerId) {
-    if (store.cloud?.role !== "organiser" || !store.cloud?.eventId) return;
+    const connection = store.cloud;
+    if (connection?.role !== "organiser" || !connection.eventId || cloudBusy) return false;
     const row = (store.cloudPlayers || []).find(
       (x) => String(x.playerId) === String(playerId),
     );
@@ -2969,44 +3013,71 @@
         `Release ${row?.name || "this player"}'s phone connection? They can then join again on another phone.`,
       )
     )
-      return;
+      return false;
     setCloudMessage("Releasing player connection…", true);
     try {
-      await AwayCloud.releasePlayer(store.cloud.eventId, playerId);
+      await AwayCloud.releasePlayer(connection.eventId, playerId);
+      if (store.cloud !== connection) return false;
       cloudBusy = false;
-      await syncCloudNow();
+      const bundle = await syncCloudNow();
+      if (store.cloud !== connection) return false;
+      if (connection.matchplay) {
+        const refreshed = bundle && (store.cloudPlayers || []).find(
+          (player) => String(player.playerId) === String(playerId),
+        );
+        if (!refreshed || refreshed.joined) {
+          setCloudMessage("Refresh Match Play players to check the phone connection");
+          return true;
+        }
+      }
       setCloudMessage(`${row?.name || "Player"} can join again`);
+      return true;
     } catch (error) {
+      if (store.cloud !== connection) return false;
       setCloudMessage("Release did not complete");
       alert(
         "The player connection was not released. " + (error.message || error),
       );
+      return false;
     }
   }
   async function resetCloudPlayers() {
-    if (store.cloud?.role !== "organiser" || !store.cloud?.eventId) return;
+    const connection = store.cloud;
+    if (connection?.role !== "organiser" || !connection.eventId || cloudBusy) return false;
     const joined = (store.cloudPlayers || []).filter((row) => row.joined);
-    if (!joined.length) return alert("No player phone connections need resetting.");
+    if (!joined.length) return false;
     if (
       !confirm(
         `Release all ${joined.length} player phone connections?\n\nScores will not be deleted. Every player will be able to join again with the same event code.`,
       )
     )
-      return;
+      return false;
     setCloudMessage("Releasing all phone connections…", true);
+    let releaseError;
     try {
-      for (const row of joined)
-        await AwayCloud.releasePlayer(store.cloud.eventId, row.playerId);
-      cloudBusy = false;
-      await syncCloudNow();
-      setCloudMessage("All phones released · ready to join");
+      for (const row of joined) {
+        if (store.cloud !== connection) return false;
+        await AwayCloud.releasePlayer(connection.eventId, row.playerId);
+      }
     } catch (error) {
-      setCloudMessage("Phone release did not complete");
+      releaseError = error;
+    }
+    if (store.cloud !== connection) return false;
+    cloudBusy = false;
+    const bundle = await syncCloudNow();
+    if (store.cloud !== connection) return false;
+    if (releaseError) {
+      setCloudMessage("Phone release did not complete. Check who is still joined.");
       alert(
         "The player connections could not all be reset. " +
-          (error.message || error),
+          (releaseError.message || releaseError),
       );
+    } else if (connection.matchplay && (!bundle || (store.cloudPlayers || []).some(row => row.joined))) {
+      setCloudMessage("Refresh Match Play players to check who is still joined");
+    } else {
+      setCloudMessage("All phones released · ready to join");
     }
+    return true;
   }
   function leaveOrganiserMode() {
     if (isGuestOrganiser()) {
@@ -3283,7 +3354,133 @@
     setInterval(pollPlayerEvent, 10000);
   }
   let publicationFlight = false;
+  let awayMatchplayClient;
+  function awayMatchplayEnabled() {
+    return window.AWAY_MATCHPLAY_RELEASE === true || window.AWAY_STAGING_CONFIG?.matchplay === true;
+  }
+  async function publishAwayMatchplay() {
+    if (publicationFlight) return false;
+    const event = store.event;
+    if (!event || !awayMatchplayEnabled() || store.cloud?.eventId) return false;
+    publicationFlight = true;
+    renderCloudPanel();
+    try {
+      const states = mpBuildDraws(event);
+      const timeZone = event.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const draws = GolfMatchplayPlanning.gradeList(event).map(grade=>{
+        const state=states[grade.id], config=state.config;
+        return {division:grade.name,grade:{category:grade.category,number:grade.number},
+          fieldSize:state.seats.length,format:config.format,scheduled:config.scheduled,course:config.course,
+          tee:config.tee,dates:config.dates,times:config.times,intervals:config.intervals,playoff:config.playoff,
+          indexSource:config.indexSource,timeZone,tvMessages:matchPlayTvMessages(event),
+          qualifiers:state.seats.map(id=>{
+            const {name,playingHcp}=GolfMatchplay.getPlayer(state,id);
+            return {name,playingHcp};
+          }),
+          rounds:config.roundSettings.map((round,index)=>connectedReviewRound(event,round,index,grade.category))};
+      });
+      event.publicationId ||= uid();
+      if (persistStore() === false) throw Error('The publication identity could not be saved on this device.');
+      const result=await AwayCloud.matchplayRequest({action:'publish',publicationId:event.publicationId,
+        title:event.name,finalsMode:GolfMatchplayPlanning.finalsTogether(event)?'together':'separate',draws});
+      if (store.event!==event) throw Error('Reopen the draft to retrieve its published draw.');
+      store.cloud={role:'organiser',eventId:result.eventId,joinCode:result.joinCode,matchplay:true};
+      event.joinCode = result.joinCode;
+      event.locked=true;
+      event.status='locked';
+      store.cloudPlayers = [];
+      rememberPublishedEvent({eventId:result.eventId,joinCode:result.joinCode,name:event.name});
+      if (persistStore() === false) throw Error('The published draw is online. Reopen the saved draft to recover it.');
+      rememberOrganiserEvent(result.eventId, result.joinCode);
+      watchCloudEvent();
+      void syncCloudNow();
+      renderHome();
+      if ($('#teamsPage')?.classList.contains('active')) renderTeamsPage();
+      return true;
+    } catch (error) {
+      alert('Match Play publishing did not complete. ' + error.message);
+      return false;
+    } finally {
+      publicationFlight=false;
+      renderCloudPanel();
+    }
+  }
+
+  function renderAwayMatchplayControls(host) {
+    const connection=store.cloud;
+    if (store.event.pastEventReadOnly) {
+      host.innerHTML='<div class="card"><p>Match Play is closed. The confirmed results are saved in Past Events.</p><button id="showAwayMatchplay" class="soft">Open results</button></div>';
+      host.querySelector('#showAwayMatchplay').onclick=()=>nav('leaderboardPage');
+      return;
+    }
+    if (!connection?.eventId) {
+      const publishedCopy=Array.isArray(store.event.matchplay?.grades);
+      host.innerHTML=`<div class="card">
+        ${publishedCopy?'<p>Reconnect to the published Match Play event using its event code.</p>':
+          `<button id="publishAwayMatchplay" class="primary" ${publicationFlight?'disabled':''}>Publish Match Play</button>`}
+        <form class="joinEventRow" id="joinMatchplayEvent">
+          <input id="matchplayJoinCode" maxlength="6" autocapitalize="characters" aria-label="Six-character event code" placeholder="6-character event code">
+          <button type="submit" class="soft" ${cloudBusy?'disabled':''}>Join an Event</button>
+        </form>
+      </div>`;
+      const publish=host.querySelector('#publishAwayMatchplay');
+      if (publish) publish.onclick=publishAwayMatchplay;
+      host.querySelector('#joinMatchplayEvent').onsubmit=event=>{
+        event.preventDefault();
+        const code=host.querySelector('#matchplayJoinCode').value.trim();
+        if (!/^[a-z0-9]{6}$/i.test(code)) return alert('Enter the six-character event code.');
+        void lookupCloudEvent(code,true);
+      };
+      return;
+    }
+    const organiser=connection.role==='organiser';
+    host.innerHTML=`<div class="card"><p>${organiser ? "Published · " : ""}Event code <b>${esc(connection.joinCode)}</b></p>
+      ${organiser?'<button id="openAwayMatchplay" class="primary">Open Scoring</button>':''}
+      ${connection.role==='player'?'<button id="openAwayMatchplayCard" class="primary">Open Scoring Card</button>':''}
+      <button id="showAwayMatchplay" class="soft">Open leaderboard</button>
+      ${organiser?'<button id="closeAwayMatchplay" class="soft">Close Match Play</button>':''}
+      <p role="status" id="awayMatchplayNotice"></p></div>`;
+    host.querySelector('#showAwayMatchplay').onclick=()=>nav('leaderboardPage');
+    const card=host.querySelector('#openAwayMatchplayCard');
+    if (card) card.onclick=()=>nav('scorePage');
+    const close=host.querySelector('#closeAwayMatchplay');
+    if (close) close.onclick=async()=>{
+      if (!confirm('Close Match Play and save the confirmed results to Past Events?')) return;
+      close.disabled=true;
+      const notice=host.querySelector('#awayMatchplayNotice');
+      try {
+        await AwayCloud.matchplayRequest({action:'close',eventId:connection.eventId});
+        if (store.cloud!==connection) return;
+        forgetPublishedEvent(connection.eventId);
+        if (!await openPastEvent(connection.eventId,store.event.name,true))
+          notice.textContent='Match Play is closed. Open its results from Past Events.';
+      } catch(error) { notice.textContent=error.message; }
+      finally { close.disabled=false; }
+    };
+    const open=host.querySelector('#openAwayMatchplay');
+    if (open) open.onclick=async()=>{
+      open.disabled=true;
+      const notice=host.querySelector('#awayMatchplayNotice');
+      try{
+        await AwayCloud.matchplayRequest({action:'open_scoring',eventId:connection.eventId});
+        notice.textContent='Opening-round scoring is open.';
+      }catch(error){notice.textContent=error.message;}
+      finally{open.disabled=false;}
+    };
+  }
+  function publishedPlayerConnections(bundle) {
+    return (bundle.players || []).map(row => ({
+      playerId: String(row.player_id),
+      name: row.display_name || "",
+      joined: Boolean(row.joined_at),
+      joinedAt: row.joined_at || null,
+    }));
+  }
   async function publishCloudEvent() {
+    if(isMatchplay()){
+      if(awayMatchplayEnabled())return publishAwayMatchplay();
+      return alert("Match Play is in development: live publication and phone scoring are not connected yet.");
+    }
     if (publicationFlight) return false;
     if (!store.event) {
       alert("Create an event plan before publishing.");
@@ -3361,6 +3558,7 @@
     } finally { publicationFlight = false; }
   }
   async function updateCloudEvent() {
+    if(isMatchplay())return alert("Match Play live updates are not connected in this development stage.");
     if (!store.cloud?.eventId || store.cloud.role !== "organiser") return;
     const rosterIssue=eventRosterIssue(store.event,cloudPlayerIds());
     if(rosterIssue){alert(rosterIssue);return false;}
@@ -3415,7 +3613,8 @@
       return false;
     }
   }
-  async function lookupCloudEvent(codeOverride) {
+  async function lookupCloudEvent(codeOverride, reconnectMatchplay = false) {
+    if(!reconnectMatchplay&&isMatchplay()&&store.event.matchplay.localReview){mpEnableLocalReview();nav("scorePage");return;}
     const input =
       typeof codeOverride === "string"
         ? null
@@ -3692,6 +3891,7 @@
         role: "organiser",
         eventId: String(eventId),
         joinCode: code,
+        ...(store.event.eventType === "matchplay" ? {matchplay: true} : {}),
       };
       await rememberOrganiserWorkspace(eventId, code);
       rememberPublishedEvent({
@@ -3699,12 +3899,7 @@
         joinCode: code,
         name: store.event.name,
       });
-      store.cloudPlayers = (bundle.players || []).map((row) => ({
-        playerId: String(row.player_id),
-        name: row.display_name || "",
-        joined: Boolean(row.joined_at),
-        joinedAt: row.joined_at || null,
-      }));
+      store.cloudPlayers = publishedPlayerConnections(bundle);
       // Opening an existing published event intentionally changes the active
       // cloud workspace. Preserve that organiser connection on this write.
       workspaceShrinkAuthorised = true;
@@ -3748,6 +3943,7 @@
                 cloud_name: cloudName,
                 mismatch: actualName !== cloudName,
                 event_date: actual.date || "",
+                matchplay: actual.eventType === "matchplay",
                 field_size:
                   actual.dayFields?.day1?.length ||
                   actual.confirmed?.length ||
@@ -3778,6 +3974,11 @@
           (button.onclick = async () => {
             const eventId = button.dataset.archivepublishedevent,
               eventName = button.dataset.archivename || "this event";
+            if (events.some(event=>String(event.id)===eventId && event.matchplay)) {
+              if (await openPublishedEvent(eventId,button.parentElement.querySelector("[data-openpublishedevent]").dataset.joincode,eventName))
+                setCloudMessage("Use Close Match Play to save confirmed results to Past Events.");
+              return;
+            }
             if (!confirm(`Archive ${eventName}?\n\nIt will disappear from Published Events and its join code will stop being offered. Your players, courses and local planning data will not be deleted.`)) return;
             button.disabled = true;
             button.textContent = "Archiving…";
@@ -3831,13 +4032,21 @@
       const bundle = await (AwayCloud.loadAcceptedEvent || AwayCloud.loadEvent)(eventId,{readOnly:true}),
         payload = bundle?.event?.event_data || {};
       assertPastEventIdentity(bundle, eventId, name);
+      const matchplay = payload.event.eventType === "matchplay";
+      const archivedBoard = matchplay
+        ? await AwayCloud.matchplayRequest({action:"board",eventId})
+        : null;
+      if (matchplay && (!payload.event.matchplayArchivedAt || !archivedBoard?.draws ||
+          !Object.keys(archivedBoard.draws).length || Object.values(archivedBoard.draws).some(draw=>!draw.archivedAt)))
+        throw new Error("The confirmed Match Play archive is unavailable.");
       captureCurrentEvent();
       closeCloudConnection();
       const archivedJoinCode = String(bundle.event?.join_code || "").toUpperCase();
       store.event = JSON.parse(JSON.stringify(payload.event));
       store.event.courseSnapshot = JSON.parse(JSON.stringify(payload.courses || []));
       const existingRecord = store.eventWorkspace.find(
-        (item) => String(item.event?.pastCloudEventId || "") === String(eventId),
+        (item) => String(item.event?.pastCloudEventId || "") === String(eventId) ||
+          matchplay && String(item.cloud?.eventId || "") === String(eventId),
       );
       store.event.workspaceId = existingRecord?.id || uid();
       store.event.pastCloudEventId = String(eventId);
@@ -3847,6 +4056,11 @@
       store.event.status = "completed";
       store.event.joinCode = "";
       store.event.leaderboardView = "summary";
+      if (archivedBoard) {
+        store.event.archivedAt = payload.event.matchplayArchivedAt;
+        store.event.matchplay = {...archivedBoard.plan,draws:Object.fromEntries(
+          Object.entries(archivedBoard.draws).map(([id,draw])=>[id,draw.state]))};
+      }
       // Historical participant names are event snapshots, never updates to current profiles.
       // Historical course cards stay in this event snapshot, not the master catalogue.
       consolidateCourseCards();
@@ -3889,12 +4103,15 @@
             try {
               const bundle = await AwayCloud.loadEvent(x.id),
                 actual = bundle?.event?.event_data?.event;
-              if (!actual || isTestEvent(actual)) return null;
+              const matchplay = actual?.eventType === "matchplay" && !!actual.matchplayArchivedAt;
+              const rehearsal = matchplay && window.AWAY_STAGING_CONFIG?.matchplay;
+              if (!actual || (isTestEvent(actual) && !rehearsal) || (actual.eventType === "matchplay" && !matchplay)) return null;
               return {
                 ...x,
                 name: String(actual.name || x.name || "Away Golf Event"),
                 event_date: actual.date || "",
                 field_size: actual.dayFields?.day1?.length || actual.confirmed?.length || actual.fieldSize || 0,
+                matchplay,
               };
             } catch (_) {
               return null;
@@ -3903,8 +4120,12 @@
         ),
         events = checked.filter(Boolean);
       $("#modalContent").innerHTML =
-        `<h2>Past Events</h2><p class="publishedEventsHelp">Open a retained event to review its saved final results. Events whose actual stored name begins with TEST are excluded.</p>${events.length ? `<div class="publishedEventList">${events.map((x) => `<div class="publishedEventChoice"><button data-openpastevent="${esc(x.id)}" data-eventname="${esc(x.name)}"><span><b>${esc(x.name)}</b><small>${x.event_date ? `${esc(formatEventDate(x.event_date))} · ` : ""}${x.field_size ? `${esc(x.field_size)} players` : "Past event"}</small></span><strong>Open Results →</strong></button><button class="soft" data-reviewpastevent="${esc(x.id)}">Review Saved Copies</button></div>`).join("")}</div>` : '<p class="publishedEventsError">No retained non-TEST past events were found.</p>'}<button class="soft" id="closePastEvents">Close</button>`;
+        `<h2>Past Events</h2><p class="publishedEventsHelp">Open a retained event to review its saved final results.${window.AWAY_STAGING_CONFIG?.matchplay ? " This rehearsal also shows closed Match Play test events." : " Events whose actual stored name begins with TEST are excluded."}</p>${events.length ? `<div class="publishedEventList">${events.map((x) => `<div class="publishedEventChoice"><button data-openpastevent="${esc(x.id)}" data-eventname="${esc(x.name)}"><span><b>${esc(x.name)}</b><small>${x.event_date ? `${esc(formatEventDate(x.event_date))} · ` : ""}${x.field_size ? `${esc(x.field_size)} players` : "Past event"}</small></span><strong>Open Results →</strong></button><button class="soft" data-reviewpastevent="${esc(x.id)}">Review Saved Copies</button></div>`).join("")}</div>` : '<p class="publishedEventsError">No retained past events were found.</p>'}<button class="soft" id="closePastEvents">Close</button>`;
       document.querySelectorAll('[data-openpastevent]').forEach(button=>{
+        if (events.some(event=>String(event.id)===button.dataset.openpastevent && event.matchplay)) {
+          button.parentElement.querySelector('[data-reviewpastevent]')?.remove();
+          return;
+        }
         const finish=document.createElement('button');finish.className='soft';finish.textContent='Finish Event and Keep Final Results';
         finish.onclick=async()=>{if(await openPastEvent(button.dataset.openpastevent,button.dataset.eventname))await finishAwardedEvent();};
         button.parentElement.append(finish);
@@ -4053,6 +4274,13 @@
     event.status = "planned";
     event.locked = false;
     resetDuplicatedEventRuntime(event);
+    if (event.matchplay) {
+      delete event.matchplay.connectedDraws;
+      delete event.matchplay.connectedChampionship;
+      delete event.matchplay.draws;
+      delete event.matchplay.localReview;
+      delete event.publicationId;
+    }
     delete event.lockedAt;
     delete event.publishedAt;
     store.eventWorkspace.push({
@@ -4593,7 +4821,7 @@
     );
   }
   async function flushCloudRound(day, playerId, { retryPending = false } = {}) {
-    if (!store.cloud?.eventId) return false;
+    if (!store.cloud?.eventId || store.event?.cancelledRounds?.["day" + day]) return false;
     const layout=store.event?.courseLayouts?.['day'+day];
     if(layout){
       const round=scorerStore(day,playerId);
@@ -4662,6 +4890,10 @@
     } catch (error) {
       if (store.cloud !== connection) return false;
       if (cloudRoundChains.get(key) === saving) cloudRoundChains.delete(key);
+      if (/GOLF_ROUND_CANCELLED/.test(error.message || "")) {
+        setCloudMessage("Round cancelled · any unsent entries remain on this device");
+        return false;
+      }
       if(error.code==="GOLF_CONFLICT" || /GOLF_CLOSED/.test(error.message||"")) {
         setCloudMessage(error.code==="GOLF_CONFLICT"?"Saved copies need organiser review":"Card accepted · local copy retained");
         return false;
@@ -4683,6 +4915,7 @@
     const host = $("#cloudPanel"),
       head = $("#cloudHeader");
     if (!host || !head) return;
+    if(window.AWAY_REVIEW_BUILD){head.textContent="Development review";host.innerHTML="<p>Event setup saves on this device. Publish a Match Play draw to the connected test for shared scoring.</p>";return;}
     head.textContent = cloudReady
       ? navigator.onLine
         ? "Cloud connected"
@@ -4701,6 +4934,10 @@
     if (store.event?.status === "cancelled") {
       head.textContent = "Event cancelled";
       host.innerHTML = `<div class="cancelledEventCard"><small>CANCELLED EVENT</small><h3>${esc(store.event.name || "Away Golf Event")}</h3><p>This event is closed. Players cannot join or enter further scores.</p></div>`;
+      return;
+    }
+    if (store.event?.eventType === "matchplay" && awayMatchplayEnabled()) {
+      renderAwayMatchplayControls(host);
       return;
     }
     const retryNeeded = /delayed|offline/i.test(cloudMessage),
@@ -4766,6 +5003,7 @@
     };
   }
   async function initialiseCloud() {
+    if(window.AWAY_REVIEW_BUILD){cloudReady=false;setCloudMessage("Development review — saves on this device");return;}
     try {
       await AwayCloud.ensureSignedIn();
       cloudReady = true;
@@ -5025,7 +5263,9 @@
 
     updateOwnerAccountButton();
     $("#homeEvent").textContent = store.event?.name || "Not set";
-    $("#homePlayers").textContent = store.event
+    $("#homePlayers").textContent = store.event?.eventType === "matchplay" && store.cloud?.eventId
+      ? store.event.fieldSize || store.cloudPlayers?.length || 0
+      : store.event
       ? store.event.dayFields?.day1?.length ||
         store.event.confirmed?.length ||
         0
@@ -5159,17 +5399,26 @@ Count-back if tied
     }];
     const days = eventDays(event),
       ruleDays = selectedDay ? [selectedDay] : days;
-    ruleDays.forEach((day) => {
-      const setting = preferredLiesSetting(event, day);
-      if (setting.enabled || event.days > 1 || selectedDay)
-        sections.push({
-          title:
-            event.days > 1 && !selectedDay
-              ? `Day ${day} — Preferred Lies`
-              : "Preferred Lies",
-          text: preferredLiesText(event, day),
-        });
-    });
+    if (isMatchplay(event)) {
+      const P = GolfMatchplayPlanning;
+      GolfMatchplay.ROUNDS.forEach((name, round) => {
+        if (!selectedDay || Math.min(round + 1, event.days || 1) === Number(selectedDay)) {
+          sections.push({title: name + " — Preferred Lies", text: P.preferredLieText(P.roundPreferredLie(event,round))});
+        }
+      });
+    } else {
+      ruleDays.forEach((day) => {
+        const setting = preferredLiesSetting(event, day);
+        if (setting.enabled || event.days > 1 || selectedDay)
+          sections.push({
+            title:
+              event.days > 1 && !selectedDay
+                ? `Day ${day} — Preferred Lies`
+                : "Preferred Lies",
+            text: preferredLiesText(event, day),
+          });
+      });
+    }
     if ((event.competitions || []).includes("teamPutts") && (!selectedDay || competitionIsOn("teamPutts", selectedDay, event)))
       sections.push({
         title: "Putting Competition Rules",
@@ -6354,14 +6603,15 @@ Count-back if tied
     $("#wizardShade").classList.add("open");
     renderWizard();
   }
-  function reopenEventPlan() {
+  function reopenEventPlan(fromDraw = false) {
     if (!store.event) return openWizard();
     const e = JSON.parse(JSON.stringify(store.event));
     if(!e.locked&&!eventDays(e).some(day=>dayHasScoreEntries(day)))e.courseCategoryVersion=1;
     e.singleStablefordFormat =
       e.singleStablefordFormat || (e.days > 1 ? "aggregate" : "daily");
     W = {
-      step: Math.min(6, Math.max(1, +(e.draftStep || 6))),
+      step: fromDraw === true ? 1 : Math.min(6, Math.max(1, +(e.draftStep || 6))),
+      returnToDraw: fromDraw === true,
       newEvent: false,
       event: e,
       invites: new Map(),
@@ -6383,7 +6633,10 @@ Count-back if tied
     renderWizard();
   }
   $("#newEvent").onclick = chooseAwayNewEventPlayers;
-  $("#cancelWizard").onclick = () => $("#wizardShade").classList.remove("open");
+  $("#cancelWizard").onclick = () => {
+    $("#wizardShade").classList.remove("open");
+    if (W.returnToDraw) nav("teamsPage");
+  };
   $("#backWizard").onclick = () => {
     if (W.step > 1) {
       W.step--;
@@ -6609,7 +6862,7 @@ Count-back if tied
     return new Date(instant);
   }
   function scoringIsOpen(day, event = store.event, now = new Date()) {
-    if (!event) return false;
+    if (!event || event.cancelledRounds?.["day" + day]) return false;
     if (event.testMode || event.ridgeTestMode) return true;
     if (event.scoringOpenedEarly?.["day" + day]) return true;
     const opens = scoringOpeningTime(day, event);
@@ -6624,7 +6877,7 @@ Count-back if tied
   function scheduleScoringOpening(day, event = store.event) {
     clearTimeout(scoringOpenTimer);
     scoringOpenTimer = null;
-    if (!event || scoringIsOpen(day, event)) return;
+    if (!event || event.cancelledRounds?.["day" + day] || scoringIsOpen(day, event)) return;
     const opens = scoringOpeningTime(day, event);
     if (!opens) return;
     const remaining = Math.max(0, opens.getTime() - Date.now());
@@ -6654,6 +6907,10 @@ Count-back if tied
   window.addEventListener("focus", refreshScoringOpeningOnWake);
   window.addEventListener("pageshow", refreshScoringOpeningOnWake);
   function validateStep() {
+    if(isMatchplay(W.event)&&W.step===2){try{GolfMatchplayPlanning.validate(W.event);return true;}catch(error){alert(error.message);return false;}}
+    if(isMatchplay(W.event)&&W.step===3)return true;
+    if(isMatchplay(W.event)&&W.step===5){try{matchPlayTvMessages(W.event);return true;}catch(error){alert(error.message);return false;}}
+
     if (W.step === 1) {
       syncEventFields();
       if (!W.event.name) return alert("Please enter an event name.");
@@ -6694,6 +6951,19 @@ Count-back if tied
         const realCount = ids.filter(id => id !== NO_PARTNER_ID).length;
         if (realCount < 4 || realCount === 5) return alert(`Day ${day} needs four real players, or at least six, to form the supported teams of three or four. Review that day's availability.`);
         if (ids.filter(id => id === NO_PARTNER_ID).length > 1) return alert("Only one No Partner position can be used on a day.");
+      }
+    }
+    if (W.step === 4 && isMatchplay(W.event) && !matchPlayHasScores(W.event)) {
+      const P = GolfMatchplayPlanning;
+      if (Object.keys(W.event.matchplay?.preferredLiesByRound || {}).length) {
+        if (GolfMatchplay.ROUNDS.some((_, round) => P.roundPreferredLie(W.event, round) === "unspecified"))
+          return alert("Use Edit Preferred Lies on the fixed draw to choose a method for each round with preferred lies.");
+      } else {
+        const plan = P.preferredLiesPlan(W.event);
+        if (plan.mode === "selected" && !eventDays(W.event).some(day => plan.days.includes(day)))
+          return alert("Select at least one day for preferred lies.");
+        if (plan.mode !== "none" && !plan.method)
+          return alert("Choose the preferred lie method.");
       }
     }
     if (W.step === 3) {
@@ -6742,9 +7012,16 @@ Count-back if tied
       )
       .join("");
   }
-  function courseChoiceControl(day) {
+  function courseChoiceControl(day, shared = false) {
     const selected = course(W.event["course" + day]);
-    return `<div class="courseChoiceControl"><select id="weC${day}" class="courseNativeSelect" aria-hidden="true" tabindex="-1">${courseOptions(W.event["course" + day])}</select><button type="button" class="courseChoiceBtn" id="chooseCourse${day}"><span><small>SELECTED COURSE</small><b>${esc(selected?.name || "Choose a course")}</b>${selected?.region ? `<em>${esc(selected.region)}</em>` : ""}</span><strong>Choose Course ›</strong></button></div>`;
+    const name = esc(selected?.name || "Choose a course");
+    const region = selected?.region ? `<em>${esc(selected.region)}</em>` : "";
+    const options = (isMatchplay(W.event) && !selected ? '<option value="">Choose a course</option>' : "") +
+      courseOptions(W.event["course" + day]);
+    const control = shared
+      ? `<div class="courseChoiceBtn mpSharedCourse"><span><small>DAY 1 COURSE</small><b>${name}</b>${region}</span></div>`
+      : `<button type="button" class="courseChoiceBtn" id="chooseCourse${day}"><span><small>SELECTED COURSE</small><b>${name}</b>${region}</span><strong>Choose Course ›</strong></button>`;
+    return `<div class="courseChoiceControl"><select id="weC${day}" class="courseNativeSelect" aria-hidden="true" tabindex="-1">${options}</select>${control}</div>`;
   }
   function openCoursePicker(day) {
     syncEventFields();
@@ -6786,7 +7063,7 @@ Count-back if tied
           (b.onclick = () => {
             W.event[chosenKey] = b.dataset.pickcourse;
             W.event.scorecardsChecked = false;
-            if (day === 1 && W.event.days > 1 && !W.event.course2)
+            if (!isMatchplay(W.event) && day === 1 && W.event.days > 1 && !W.event.course2)
               W.event.course2 = b.dataset.pickcourse;
             $("#modalShade").classList.remove("open");
             renderStep1();
@@ -6815,10 +7092,11 @@ Count-back if tied
     ).join("");
   }
   function startFormatOptions(selected) {
+    if(isMatchplay(W.event)) return '<option value="single">Single Tee</option>';
     return `<option value="single" ${selected === "single" ? "selected" : ""}>Single Tee</option><option value="two" ${selected === "two" ? "selected" : ""}>Two Tees</option><option value="shotgun" ${selected === "shotgun" ? "selected" : ""}>Shotgun</option>`;
   }
   function dayStartControls(day) {
-    const m = startMethodFor(W.event, day),
+    const m = isMatchplay(W.event)?"single":startMethodFor(W.event, day),
       holes = startHolesFor(W.event, day), times = startTimesFor(W.event, day), intervals = teeIntervalsFor(W.event, day);
     if (m === "shotgun")
       return `<div class="shotgunSetup"><label>Shotgun Time</label><input id="weD${day}Time1" type="time" value="${times[0]}"><p>Starting holes for each group will be assigned on the Groups &amp; Teams page.</p></div>`;
@@ -6833,31 +7111,73 @@ Count-back if tied
     W.event.startHoles ||= {};
     W.event.startTimes ||= {};
     W.event.teeIntervals ||= {};
+    const matchplay = isMatchplay(W.event);
+    const venue = matchplay ? GolfMatchplayPlanning.ensure(W.event).venue : null;
     for (const day of eventDays(W.event)) {
-      W.event["course" + day] ??= W.event.course1 || activeCourses()[0]?.id || "";
+      W.event["course" + day] ??= venue === "multiple" && day > 1 ? "" : W.event.course1 || activeCourses()[0]?.id || "";
     }
+    GolfMatchplayPlanning.applyPlayoffVenue(W.event);
+    const timeZoneField = `<label>Course time zone<select id="weTimezone"><option value="" ${!W.event.timeZone?"selected":""}>This device's local time</option><option value="Australia/Sydney" ${W.event.timeZone==="Australia/Sydney"?"selected":""}>Sydney / NSW</option><option value="Asia/Ho_Chi_Minh" ${W.event.timeZone==="Asia/Ho_Chi_Minh"?"selected":""}>Vietnam</option></select></label>`;
     $("#wizardBody").innerHTML = `<h3>Event details</h3>
-      <label>Event name<input id="weName" value="${esc(W.event.name)}" placeholder="Give Your Trip a Name to Remember"></label>
-      <div class="grid3"><label>Start date<input id="weDate" type="date" value="${esc(W.event.date)}"></label>
+      <fieldset class="mpEventTypes"><legend>Event type</legend>
+        <label><input type="radio" name="weEventType" value="golf" ${!isMatchplay(W.event)?"checked":""}><span>Set up a single or multi-day event based on stroke play (stableford scoring) with opportunities for multiple competition formats.</span></label>
+        ${window.AWAY_REVIEW_BUILD || awayMatchplayEnabled() || matchplay ? `<label><input type="radio" name="weEventType" value="matchplay" ${matchplay?"checked":""}><span>Set up a single or multi-day Play-off event based on Match Play.</span></label>` : ""}
+      </fieldset>${isMatchplay(W.event)?mpSetupFields():""}
+      <label>Event name<input id="weName" value="${esc(W.event.name)}" placeholder="${matchplay?'Name your Event':'Give Your Trip a Name to Remember'}"></label>
+      <div class="grid3"><label>${matchplay?"First playoff date":"Start date"}<input id="weDate" type="date" value="${esc(W.event.date)}"></label>
       <label>Event length<select id="weDays">${Array.from({length:7}, (_, i) => `<option value="${i+1}" ${W.event.days===i+1?"selected":""}>${i+1} playing day${i?"s":""}</option>`).join("")}</select></label>
-      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus">−</button><input id="weField" type="number" min="3" max="60" value="${W.event.fieldSize}"><button type="button" id="weFieldPlus">+</button></div></label></div>
-      <label>Course time zone<select id="weTimezone"><option value="" ${!W.event.timeZone?"selected":""}>This device's local time</option><option value="Australia/Sydney" ${W.event.timeZone==="Australia/Sydney"?"selected":""}>Sydney / NSW</option><option value="Asia/Ho_Chi_Minh" ${W.event.timeZone==="Asia/Ho_Chi_Minh"?"selected":""}>Vietnam</option></select></label>
+      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus" ${isMatchplay(W.event)?"disabled":""}>−</button><input id="weField" type="number" min="3" max="${isMatchplay(W.event)?160:60}" value="${W.event.fieldSize}" ${isMatchplay(W.event)?"readonly":""}><button type="button" id="weFieldPlus" ${isMatchplay(W.event)?"disabled":""}>+</button></div></label></div>
+      ${matchplay?`<div class="mpVenueFields">${timeZoneField}
+        <label>Playoff Venue<select id="mpVenue">
+          <option value="single" ${venue==="single"?"selected":""}>All rounds on one course</option>
+          <option value="multiple" ${venue!=="single"?"selected":""}>Multiple courses</option>
+        </select></label>
+      </div>`:timeZoneField}
       <p class="hint">Set each playing day independently. Dates default to consecutive days; change a date to allow a rest day. Tee times are local course times.</p>
       ${eventDays(W.event).map(day => `<div class="daySetupCard"><div class="daySetupHead"><b>${W.event.days===1?"Course & Start":`Day ${day}`}</b><span>Course and starting arrangement</span></div>
       ${day>1?`<label>Playing date<input type="date" id="weDayDate${day}" value="${eventDate(day,W.event)}"></label>`:""}
-      <div class="courseSelectRow">${courseChoiceControl(day)}<button class="soft" id="weC${day}Details">Course Details</button></div>
+      <div class="courseSelectRow">${courseChoiceControl(day, venue === "single" && day > 1)}<button class="soft" id="weC${day}Details">Course Details</button></div>
       <div class="dayStartFormat"><label>Start Format</label><select id="weStart${day}">${startFormatOptions(startMethodFor(W.event,day))}</select></div>
-      ${dayStartControls(day)}</div>`).join("")}
+      ${dayStartControls(day)}${isMatchplay(W.event)?mpTeeControls(day):""}</div>`).join("")}
       <div class="rowBtns"><button class="soft" id="wizardAddCourse">+ Add Club / Course</button><button class="soft" id="wizardManageCourses">Manage Club / Course List</button></div>`;
     $("#weFieldMinus").onclick = () => { $("#weField").value=Math.max(3,+$("#weField").value-1); syncEventFields(); };
     $("#weFieldPlus").onclick = () => { $("#weField").value=Math.min(60,+$("#weField").value+1); syncEventFields(); };
     $$("#wizardBody input, #wizardBody select").forEach(input => input.onchange = () => {
+      if(input.name==='weEventType'){
+        try{
+          syncEventFields();
+          W.event.benefits=structuredClone(W.benefits||{});
+          const wasMatchplay=isMatchplay(W.event);
+          const invites=[...W.invites];
+          const ordinaryInvites=W.event.normalCompetitionPlan?.invites||[];
+          W.competitions=new Set(GolfMatchplayPlanning.selectType(W.event,input.value,W.competitions));
+          if(!wasMatchplay&&isMatchplay(W.event)){
+            W.event.normalCompetitionPlan.invites=invites;
+            W.invites.clear();
+            W.benefits={};
+            syncMpInvites();
+          }else if(wasMatchplay&&!isMatchplay(W.event)){
+            W.invites=new Map(ordinaryInvites);
+            W.benefits=W.event.benefits||{};
+          }
+          renderStep1();
+        }catch(error){alert(error.message);renderStep1();}
+        return;
+      }
       syncEventFields();
+      if(input.id === "mpVenue"){
+        GolfMatchplayPlanning.setPlayoffVenue(W.event,input.value);
+        W.event.scorecardsChecked=false;
+        renderStep1();
+        return;
+      }
       if(input.id === "weDays" || input.id === "weDate" || input.id.startsWith("weStart")) renderStep1();
     });
+    bindMpSetup();
     for(const day of eventDays(W.event)) {
       $("#weC"+day+"Details").onclick = () => { syncEventFields(); courseDetail(W.event["course"+day]); };
-      $("#chooseCourse"+day).onclick = () => openCoursePicker(day);
+      const chooseCourse = $("#chooseCourse"+day);
+      if (chooseCourse) chooseCourse.onclick = () => openCoursePicker(day);
     }
     $("#wizardAddCourse").onclick = () => { syncEventFields(); wizardReturnStep=1; $("#wizardShade").classList.remove("open"); nav("coursesPage"); addCourse(); };
     $("#wizardManageCourses").onclick = () => { syncEventFields(); wizardReturnStep=1; $("#wizardShade").classList.remove("open"); nav("coursesPage"); renderCoursesAdmin(); };
@@ -6880,12 +7200,16 @@ Count-back if tied
     W.event.course1 = $("#weC1").value;
     W.event.dayDates ||= {};
     for (const day of eventDays(W.event)) {
-      W.event["course" + day] = $("#weC" + day)?.value || W.event["course" + day] || W.event.course1;
+      const selectedCourse = $("#weC" + day)?.value;
+      W.event["course" + day] = isMatchplay(W.event) && W.event.matchplay?.venue
+        ? selectedCourse ?? W.event["course" + day] ?? ""
+        : selectedCourse || W.event["course" + day] || W.event.course1;
       const dateInput = $("#weDayDate" + day);
       if (dateInput && dateInput.value !== eventDate(day, { ...W.event, date: previousStart, dayDates: {} })) W.event.dayDates["day" + day] = dateInput.value;
       else if (dateInput) delete W.event.dayDates["day" + day];
       if ($("#weStart" + day)) W.event.startMethods["day" + day] = $("#weStart" + day).value;
     }
+    GolfMatchplayPlanning.applyPlayoffVenue(W.event);
     W.event.startMethods = W.event.startMethods || {
       day1: "single",
       day2: "single",
@@ -6909,6 +7233,7 @@ Count-back if tied
       W.event.startTimes["day" + day] = [time1?.value || startTimesFor(W.event, day)[0], time2?.value || startTimesFor(W.event, day)[1] || time1?.value || "07:30"];
       W.event.teeIntervals["day" + day] = [+(interval1?.value || teeIntervalsFor(W.event, day)[0] || 8), +(interval2?.value || teeIntervalsFor(W.event, day)[1] || interval1?.value || 8)];
     }
+    if(isMatchplay(W.event)){GolfMatchplayPlanning.enforce(W.event);W.competitions=new Set(['matchplay']);for(const day of eventDays(W.event)){const t=$('#mpTee'+day);if(t){W.event.teeSelection||={};W.event.teeSelection['day'+day]=t.value;W.event.teeSelectionByCategory||={};W.event.teeSelectionByCategory['day'+day]={men:t.value,women:$('#mpWomenTee'+day)?.value||t.value};}}}
     W.event.startMethod = W.event.startMethods.day1;
     W.event.twoTeeStarts = Object.fromEntries(eventDays(W.event).map(day=>["day"+day,startHolesFor(W.event,day)]));
   }
@@ -7124,6 +7449,7 @@ Count-back if tied
     return candidates.length;
   }
   function renderStep2() {
+    if(isMatchplay(W.event))return renderMpPlayers();
     let q = "";
     let keepSearchFocus = $("#wpSearch") === document.activeElement;
     let playerScroll = {
@@ -7453,6 +7779,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return matches.length===1 ? {label:"Matching player list",names:[matches[0].name],id:matches[0].id} : {label:"Player list",names:[],id:""};
   }
   function openWizardHandicapEntry(day) {
+    if(isMatchplay(W.event))return renderMpPlayers();
     const ids = handicapDisplayOrder(wizardPlanningPlayers(day).filter((id) => id !== NO_PARTNER_ID)),
       c = course(W.event["course" + day], Boolean(W.event.locked)),
       key = "day" + day;
@@ -7663,6 +7990,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (inputs[0]) inputs[0].focus();
   }
   function openPublishedGaHandicapUpdate() {
+    if(isMatchplay())return alert("Match Play uses its saved qualifying playing handicaps. Open the event plan to review them; GA changes do not alter playoff handicaps.");
     if (!store.event) return;
     const scoreEntry = Array.from(
       { length: store.event.days || 1 },
@@ -7932,7 +8260,117 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const day = eventDays(event).length, enabled = competitionDays("ntp",event).includes(day);
     return `<div class="ntpBox lastDayNtpBox"><fieldset class="lastDayNtpChoices ${enabled ? "" : "inactive"}" ${enabled ? "" : "disabled"}><legend>NTPs on the last day (Day ${day})</legend>${[1,2].map(n => `<label><input style="width:auto" type="radio" name="lastDayNtpCount" value="${n}" ${enabled && ntpCount(day,event) === n ? "checked" : ""}> ${n === 1 ? "One" : "Two"}</label>`).join(" ")}</fieldset><small class="lastDayNtpHelp">${enabled ? "Choose one or two NTP holes for the final day. The app will suggest suitable holes on the NTP setup page." : `<strong>Tick Day ${day} in Playing days above to choose one or two NTP holes for the final day.</strong>`}</small></div>`;
   }
+  function competitionPrintModel(event, benefits = event.benefits) {
+    const days = eventDays(event);
+    const formats = {
+      single: "Highest individual Stableford score.",
+      "stableford-daily": "Highest individual Stableford score.",
+      stroke: "Lowest net stroke total. " + ({
+        maxDoubleBogey: "Maximum double bogey per hole.",
+        maxTripleBogey: "Maximum triple bogey per hole.",
+      }[event.strokeScoringMode] || "All strokes count."),
+      fourball: "Best Stableford score of the pair on each hole.",
+      teamPutts: event.puttingFormat === "pairs"
+        ? "Lowest total putts by a 4BBB pair." : "Lowest total putts by a four-player team.",
+      best3of4: "Best three Stableford scores in the team on each hole.",
+      ambrose: "One stroke score per team on each hole." +
+        (event.ambroseMinimumDrives > 0 ? ` Minimum ${event.ambroseMinimumDrives} drives per player.` : ""),
+      yellowBall: "The yellow ball rotates through the group. Its Stableford points count until the ball is lost or the round ends.",
+      par3: ({
+        dailyPairs: "4BBB pairs on the par 3s.",
+        dailyTeams: "Four-player teams on the par 3s.",
+        overallPlayers: "Individual Stableford points on the par 3s across all rounds.",
+        overallPairs: `Stableford points on the par 3s across all rounds using Day ${days.length} partners.`,
+      })[par3Mode(event)],
+      scratch: `Gross scores. Daily handicap of ${formatPlayingHandicap(scratchHandicapLimit(event) ?? 10)} or lower. ` +
+        (event.scratchScoringMode === "maxDoubleBogey" ? "Maximum double bogey per hole." : "All strokes count."),
+      capTeams: "The best all-but-one daily Stableford scores for each cap team count.",
+    };
+    const prizeIds = {single:"dailyStableford", "stableford-daily":"dailyStableford", "stableford-aggregate":"overallStableford"};
+    const prize = id => {
+      const text = competitionBenefitText(prizeIds[id] || id, benefits);
+      return text === "Prize not set" ? "" : text;
+    };
+    const strokeMode = event.strokeCountingMode || "daily";
+    const dailyStroke = event.strokeDailyResults ?? (strokeMode === "daily");
+    const overallStroke = event.strokeAggregateEnabled ?? (strokeMode !== "daily");
+    const sections = days.map(day => ({
+      title: days.length > 1 ? `Day ${day}` : "Playing schedule",
+      context: [australianDate(eventDate(day,event)), course(event["course"+day], event !== store.event)?.name].filter(Boolean).join(" · "),
+      items: dailyCompetitionSummary(day,event)
+        .filter(item => !item.aggregate && (item.id !== "stroke" || dailyStroke))
+        .map(({id,name}) => {
+          let detail = formats[id];
+          if (id === "ntp") {
+            const holes = event.ntpSelections?.["day"+day] || [];
+            const count = ntpCount(day,event);
+            detail = holes.length === count
+              ? `${count === 1 ? "Hole" : "Holes"} ${holes.join(" and ")}.`
+              : `${count} ${count === 1 ? "hole" : "holes"} to be confirmed.`;
+            if (event.ntpJackpot) detail += event.ntpJackpotMode === "rolling"
+              ? " Unwon prizes carry to the next NTP." : " Unwon prizes carry to the final NTP.";
+          }
+          return {name,detail,prize:prize(id)};
+        }),
+    }));
+    const overall = multiDayCompetitionSummary(event).flatMap(({id,name,detail}) => {
+      if (id === "eclectic") return selectedEclecticGroups(event).map(group => ({
+        name: `Eclectic — ${group.courseName}`,
+        detail: `Best Stableford score on each hole across Days ${group.days.join(" and ")}.`,
+        prize: prize(id),
+      }));
+      if (id === "scratch") {
+        const rounds = event.scratchFormat === "bestAggregate"
+          ? `Best ${Math.max(1,days.length-1)} of ${days.length} rounds count.` : "All rounds count.";
+        detail = `${formats.scratch} ${rounds}`;
+      }
+      return [{name:id === "stableford-aggregate" ? "Overall Stableford" : name,detail:detail || formats[id],prize:prize(id)}];
+    });
+    if (event.competitions?.includes("stroke") && overallStroke) {
+      const strokeDays = competitionDays("stroke",event);
+      const best = (event.strokeAggregateMode || strokeMode) === "bestAggregate";
+      if (strokeDays.length) overall.push({
+        name:"Overall Stroke Net",
+        detail:`${formats.stroke} ${best ? `Best ${Math.max(1,strokeDays.length-1)} of ${strokeDays.length} rounds count.` : "All selected rounds count."} ${days.length > 1 ? `Playing days ${strokeDays.join(", ")}.` : ""}`.trim(),
+        prize:prize("stroke"),
+      });
+    }
+    if (overall.length) sections.push({title:"Overall competitions",items:overall});
+    if (!sections.some(section => section.items.length)) throw Error("Select a competition before printing.");
+    return {product:"Away Golf Scorer",eventName:event.name || "Golf Event",sections};
+  }
+  function printCompetitions(event, benefits) {
+    try {
+      GolfDrawPrint.openCompetitions(competitionPrintModel(event,benefits));
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+  function ballPrizeTotal(event, benefits, capPlayerCount) {
+    const recipients = {
+      fourball: 2,
+      putts: event.puttingFormat === "pairs" ? 2 : 4,
+      best3: 4,
+      ambrose: 4,
+      yellowBall: 4,
+      par3: 2,
+      par3aggregate: 2,
+      par3team: 4,
+      capTeams: Math.ceil(capPlayerCount / 2),
+    };
+    return leaderboardDefinitions(event).reduce((total, definition) => {
+      if (definition.awardable === false) return total;
+      const {type, day} = definition;
+      const benefitId = ["strokeNet", "strokeAggregateNet"].includes(type) ? "stroke" : leaderboardBenefitId(definition);
+      const benefit = stablefordBenefit(benefitId, benefits);
+      const balls = Number(benefit.balls);
+      if (!Number.isInteger(balls) || balls <= 0 || benefit.mode === "lottery") return total;
+
+      return total + balls * (type === "ntp" ? ntpCount(day, event) : recipients[type] ?? 1);
+    }, 0);
+  }
   function renderStep3() {
+    if(isMatchplay(W.event))return renderMpCompetitions();
     normaliseStablefordBenefits(W.benefits);
     const setupMethods={holeByHole:"On course by players and confirmed by Markers hole-by-hole",fullCardPlayer:"After round — strokes entered hole-by-hole by a Player",finalGross:"After round — final Gross Strokes only",finalStableford:"After round — final Stableford points only"},setupMethodFor=day=>W.event.scoringMethods?.["day"+day]||"holeByHole",setupConflicts=day=>[...W.competitions].filter(id=>competitionDays(id,W.event).includes(+day)&&!finalScoreCompetitionAllowed(id,setupMethodFor(day)));
     const stablefordId = W.event.days === 1 ? "single" : "combined",
@@ -7987,9 +8425,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (typeof W.event.strokeAggregateEnabled !== "boolean") W.event.strokeAggregateEnabled = W.event.strokeCountingMode !== "daily";
     W.event.strokeAggregateMode ||= W.event.strokeCountingMode === "bestAggregate" ? "bestAggregate" : "aggregate";
     if (W.competitions.has("eclectic")) syncEclecticCompetitionDays(W.event);
-    const scoringMethodSetup = `<div class="scoringUseSetup"><div class="scoringUseQuestion"><b>Scoring to be completed using the App while playing</b><div class="scoringUseChoices"><label><input type="radio" name="planAlternativeScoring" value="no" ${W.event.planAlternativeScoring?"":"checked"}> Yes</label><label><input type="radio" name="planAlternativeScoring" value="yes" ${W.event.planAlternativeScoring?"checked":""}> No</label></div></div>${W.event.planAlternativeScoring ? `<div class="scoringMethodSetup"><h4>If the App is not being used for any round in the event, use this section to plan the scoring process.</h4><p class="hint">Choose one method for each playing day. Any competition that cannot be calculated from the selected score information will be greyed out.</p>${eventDays(W.event).map(day => `<div class="scoringMethodDay"><b>${W.event.days > 1 ? `Day ${day}` : "Playing Day"}</b><div class="scoringMethodChoices">${Object.entries(setupMethods).map(([value,label]) => `<label class="scoringMethodChoice ${setupMethodFor(day)===value?"selected":""}"><span>${label}</span><input type="checkbox" data-scoringmethod="${day}" value="${value}" ${setupMethodFor(day)===value?"checked":""}></label>`).join("")}</div>${setupConflicts(day).length ? `<small class="methodConflict">Incompatible competitions have been removed from this day.</small>` : ""}</div>`).join("")}</div>` : ""}</div>`;
+    const scoringMethodSetup = `<div class="scoringUseSetup"><div class="competitionSetupSummary"><div class="scoringUseQuestion"><b>Scoring to be completed using the App while playing</b><div class="scoringUseChoices"><label><input type="radio" name="planAlternativeScoring" value="no" ${W.event.planAlternativeScoring?"":"checked"}> Yes</label><label><input type="radio" name="planAlternativeScoring" value="yes" ${W.event.planAlternativeScoring?"checked":""}> No</label></div></div><div class="ballPrizeSummary"><b id="ballPrizeTotalLabel">Balls used if all prizes won</b><output id="ballPrizeTotal" aria-labelledby="ballPrizeTotalLabel"></output></div></div>${W.event.planAlternativeScoring ? `<div class="scoringMethodSetup"><h4>If the App is not being used for any round in the event, use this section to plan the scoring process.</h4><p class="hint">Choose one method for each playing day. Any competition that cannot be calculated from the selected score information will be greyed out.</p>${eventDays(W.event).map(day => `<div class="scoringMethodDay"><b>${W.event.days > 1 ? `Day ${day}` : "Playing Day"}</b><div class="scoringMethodChoices">${Object.entries(setupMethods).map(([value,label]) => `<label class="scoringMethodChoice ${setupMethodFor(day)===value?"selected":""}"><span>${label}</span><input type="checkbox" data-scoringmethod="${day}" value="${value}" ${setupMethodFor(day)===value?"checked":""}></label>`).join("")}</div>${setupConflicts(day).length ? `<small class="methodConflict">Incompatible competitions have been removed from this day.</small>` : ""}</div>`).join("")}</div>` : ""}</div>`;
     $("#wizardBody").innerHTML =
-      `<h3>Competition Setup</h3><div class="templateNote">${templateText}</div>${scoringMethodSetup}${defs
+      `<div class="teamsTopActions"><h3>Competition Setup</h3><button type="button" class="soft" id="printSetupCompetitions">Print Competitions</button></div><div class="templateNote">${templateText}</div>${scoringMethodSetup}${defs
         .map((c) => {
           let on = W.competitions.has(c.id),
             compatibleDays = competitionCompatibleDays(c.id, W.event),
@@ -7999,6 +8437,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           return `<div class="comp ${disabled ? "unavailable" : ""}"><div class="compTop"><input type="checkbox" data-comp="${c.id}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><div><h4>${c.name}</h4><div class="hint">${c.desc}</div>${methodReason}${c.id === "combined" && on && !disabled ? `<div class="ntpBox starCompetitionBox"><b>Event Single Stableford Format</b><label><input style="width:auto" type="radio" name="singleFormat" value="daily" ${W.event.singleStablefordFormat === "daily" ? "checked" : ""}> Each selected day — a separate Single Stableford winner</label><label><input style="width:auto" type="radio" name="singleFormat" value="aggregate" ${!W.event.singleStablefordFormat || W.event.singleStablefordFormat === "aggregate" ? "checked" : ""}> Overall Event total — one overall winner only</label><label><input style="width:auto" type="radio" name="singleFormat" value="both" ${W.event.singleStablefordFormat === "both" ? "checked" : ""}> Both — daily winners plus the overall Event winner</label></div>` : ""}${on && !disabled ? (c.id === "eclectic" ? eclecticCourseChoiceHtml(W.event) : competitionScheduleHtml(c.id)) + benefitHtml(c.id) : ""}${c.id === "teamPutts" && on && !disabled ? `<div class="ntpBox puttingFormatBox"><b>Putting Competition Format</b><label><input style="width:auto" type="radio" name="puttingFormat" value="pairs" ${W.event.puttingFormat === "pairs" ? "checked" : ""}> 4BBB Pairs — the two partners' putts are added together</label><label><input style="width:auto" type="radio" name="puttingFormat" value="team" ${W.event.puttingFormat !== "pairs" ? "checked" : ""}> Four-Player Team — all four group members' putts are added together</label></div>` : ""}${c.id === "par3" && on && !disabled ? par3FormatHtml(W.event) : ""}${c.id === "ntp" && on && !disabled && W.event.days > 1 ? `<div class="ntpBox"><b>NTP Prizes</b><label><input style="width:auto" type="checkbox" id="ntpJackpot" ${W.event.ntpJackpot ? "checked" : ""}> NTP Holes Jackpot</label>${W.event.ntpJackpot ? `<div class="jackpotMode"><b>Jackpot destination</b><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="final" ${W.event.ntpJackpotMode !== "rolling" ? "checked" : ""}> Final NTP — all unclaimed prizes build the event-ending jackpot</label><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="rolling" ${W.event.ntpJackpotMode === "rolling" ? "checked" : ""}> Rolling — carry to the next NTP and reset when won</label></div>` : ""}<small class="ntpJackpotHelp">Choose a big final-hole jackpot or a rolling jackpot through the event.</small></div>` : ""}</div><span class="tag">${c.tag}</span></div></div>`;
         })
         .join("")}`;
+    $("#printSetupCompetitions").onclick = () => printCompetitions({ ...W.event, competitions:[...W.competitions] }, W.benefits);
     $$("[data-comp]").forEach(
       (x) =>
         (x.onchange = () => {
@@ -8060,7 +8499,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (ambroseComp && W.competitions.has("ambrose"))
       ambroseComp.insertAdjacentHTML(
         "beforeend",
-        `<div class="ntpBox ambroseSetup"><b>Ambrose Scoring</b><small>Every team has one scorer. Choose whether every team also has a checking marker on the Groups &amp; Teams page.</small><div class="ambroseNtpChoice"><b>Nearest the Pin holes</b><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="0" ${!W.competitions.has("ntp") ? "checked" : ""}> None</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="1" ${W.competitions.has("ntp") && +W.event.ntpDay1Count === 1 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="2" ${W.competitions.has("ntp") && +W.event.ntpDay1Count === 2 ? "checked" : ""}> Two</label><small>The app selects suitable Par 3 holes automatically. You can change them on the NTP page.</small></div></div>`,
+        `<div class="ntpBox ambroseSetup"><b>Ambrose Scoring</b><small>Every team has one scorer. Choose whether every team also has a checking marker on the Groups &amp; Teams page.</small><div class="ambroseNtpChoice"><b>Nearest the Pin holes</b><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="0" ${!W.competitions.has("ntp") ? "checked" : ""}> None</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="1" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 1 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="2" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 2 ? "checked" : ""}> Two</label><small>The app selects suitable Par 3 holes automatically. You can change them on the NTP page.</small></div></div>`,
       );
     const scratchComp = $('[data-comp="scratch"]')?.closest(".comp");
     const strokeComp = $('[data-comp="stroke"]')?.closest(".comp");
@@ -8077,15 +8516,22 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (ntpComp && W.competitions.has("ntp") && W.event.days === 1)
       ntpComp.insertAdjacentHTML(
         "beforeend",
-        `<div class="ntpBox"><b>Number of NTPs</b><label><input style="width:auto" type="radio" name="n1" value="1" ${W.event.ntpDay1Count != 2 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="n1" value="2" ${W.event.ntpDay1Count == 2 ? "checked" : ""}> Two</label></div>`,
+        `<div class="ntpBox"><b>Number of NTPs</b><label><input style="width:auto" type="radio" name="n1" value="1" ${ntpCount(1,W.event) !== 2 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="n1" value="2" ${ntpCount(1,W.event) === 2 ? "checked" : ""}> Two</label></div>`,
       );
+    let capPlayerCount = 0;
     if (W.competitions.has("capTeams")) {
       const ids = [...new Set(eventDays(W.event).flatMap(wizardPlanningPlayers))].filter(id => id !== NO_PARTNER_ID);
+      capPlayerCount = ids.length;
       $('[data-comp="capTeams"]')?.closest(".comp")?.insertAdjacentHTML("beforeend", capTeamsHtml(W.event, ids));
       bindCapTeams(W.event, ids, renderStep3);
     }
     if (scratchComp && W.competitions.has("scratch")) scratchComp.insertAdjacentHTML("beforeend", `<div class="ntpBox"><b>Scratch Format</b><label><input style="width:auto" type="radio" name="scratchFormat" value="daily" ${!["aggregate", "bestAggregate"].includes(W.event.scratchFormat) ? "checked" : ""}> Daily</label>${W.event.days > 1 ? `<label><input style="width:auto" type="radio" name="scratchFormat" value="aggregate" ${W.event.scratchFormat === "aggregate" ? "checked" : ""}> Score over full event — all ${W.event.days} rounds</label><label><input style="width:auto" type="radio" name="scratchFormat" value="bestAggregate" ${W.event.scratchFormat === "bestAggregate" ? "checked" : ""}> Score best ${Math.max(1, W.event.days - 1)} of ${W.event.days} rounds</label><p class="hint">Best rounds drops one round. A missed round or pick-up can be dropped; the required number of qualifying completed rounds must still be played.</p>` : ""}</div>`);
     if (ntpComp && W.competitions.has("ntp") && W.event.days > 1) ntpComp.insertAdjacentHTML("beforeend", lastDayNtpHtml(W.event));
+    const updateBallPrizeTotal = () => {
+      const plan = {...W.event, competitions:[...W.competitions], awardedResults:null};
+      $("#ballPrizeTotal").value = ballPrizeTotal(plan, W.benefits, capPlayerCount);
+    };
+    updateBallPrizeTotal();
     $("#wizardBody").onchange = (e) => {
       let t = e.target,
         id =
@@ -8150,6 +8596,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
         else W.competitions.delete("ntp");
         W.event.ntpDay1Count = count;
         W.event.ntpDay2Count = count;
+        W.event.ntpCounts ||= {};
+        W.event.ntpCounts.day1 = count;
+        if (W.event.days === 2) W.event.ntpCounts.day2 = count;
         renderStep3();
       }
       if (t.name === "p3Mode") { W.event.par3Mode = t.value; W.event.par3Format = t.value === "overallPairs" ? "aggregate" : "daily"; renderStep3(); }
@@ -8168,7 +8617,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
         }
         W.event.yellowBallDays = [...selectedDays].sort();
       }
-      if (t.name === "n1") W.event.ntpDay1Count = +t.value;
+      if (t.name === "n1") {
+        W.event.ntpDay1Count = +t.value;
+        W.event.ntpCounts ||= {};
+        W.event.ntpCounts.day1 = +t.value;
+      }
       if (t.name === "n2") W.event.ntpDay2Count = +t.value;
       if (t.id === "ntpJackpot") {
         W.event.ntpJackpot = t.checked;
@@ -8189,7 +8642,99 @@ function estimateEventGa(handicap, rating, category, calculate) {
         if (t.dataset.bextra) W.benefits[id].extra = t.value;
         W.benefitOpen.add(id);
         renderStep3();
+        return;
       }
+      updateBallPrizeTotal();
+    };
+  }
+  function matchPlayHasScores(event) {
+    return GolfMatchplay.ROUNDS.some((_, round) =>
+      GolfMatchplayPlanning.roundHasStarted(event, round, GolfMatchplay));
+  }
+  function matchPlayPreferredLiesHtml(event) {
+    const P = GolfMatchplayPlanning;
+    const overrides = event.matchplay?.preferredLiesByRound || {};
+    const hasRoundChanges = Object.keys(overrides).length > 0;
+    if (hasRoundChanges || matchPlayHasScores(event)) {
+      const roundMethods = GolfMatchplay.ROUNDS.map((_, round) => P.roundPreferredLie(event, round));
+      const enabled = roundMethods.some(method => method !== "none");
+      return `<section class="ruleCard matchPlayRules">
+        ${hasRoundChanges ? `<div class="mpSetupRow">
+          <label>Default Preferred Lies<select disabled><option>${enabled ? "Yes" : "No"}</option></select></label>
+          <span>Match Committee review due to changed conditions - see * below.</span>
+        </div>` : ""}
+        <h4>Preferred Lies by Round</h4><ul>${GolfMatchplay.ROUNDS.map((name, round) =>
+          `<li><b>${esc(name)}</b> · ${esc(P.preferredLieText(roundMethods[round]))}${Object.hasOwn(overrides, round) ? " *" : ""}</li>`
+        ).join("")}</ul>
+        <p>Use <b>Edit Preferred Lies</b> on the fixed draw to update upcoming rounds.</p>
+      </section>`;
+    }
+    const plan = P.preferredLiesPlan(event);
+    const days = eventDays(event).filter(day => plan.days.includes(day));
+    const dayNames = new Intl.ListFormat("en-AU").format(days.map(day => "Day " + day));
+    const summary = plan.mode === "none" ? "No preferred lies through the playoffs" :
+      plan.mode === "all" ? "Preferred lies through the playoffs" :
+      days.length ? "Preferred lies on " + dayNames : "Choose the days with preferred lies";
+    return `<section class="ruleCard matchPlayRules">
+      <div class="mpSetupRow">
+        <label>Preferred Lies<select id="mpPreferredLies"><option value="no" ${plan.mode==="none"?"selected":""}>No</option><option value="yes" ${plan.mode!=="none"?"selected":""}>Yes</option></select></label>
+        ${plan.mode!=="none"?`<label>All rounds<select id="mpPreferredAll"><option value="yes" ${plan.mode==="all"?"selected":""}>Yes</option><option value="no" ${plan.mode==="selected"?"selected":""}>No</option></select></label>
+        <label>Preferred lie<select id="mpPreferredMethod"><option value="">Choose a method</option>${Object.entries(P.preferredLieOptions).map(([key,label])=>`<option value="${key}" ${key===plan.method?"selected":""}>${label}</option>`).join("")}</select></label>`:""}
+      </div>
+      ${plan.mode==="selected"?`<div class="mpPreferredDays">${eventDays(event).map(day=>`<label><input type="checkbox" data-mp-preferred-day="${day}" ${days.includes(day)?"checked":""}> Day ${day}</label>`).join("")}</div>`:""}
+      <p role="status">${summary}</p>
+    </section>`;
+  }
+  function bindMatchPlayPreferredLies() {
+    if (!$("#mpPreferredLies")) return;
+    const plan = GolfMatchplayPlanning.preferredLiesPlan(W.event);
+    const update = patch => {
+      W.event.matchplay.preferredLies = {...plan, ...patch};
+      renderStep4();
+    };
+    $("#mpPreferredLies").onchange = e => update({mode:e.target.value==="yes"?"all":"none"});
+    if (plan.mode === "none") return;
+    $("#mpPreferredAll").onchange = e => update({mode:e.target.value==="yes"?"all":"selected"});
+    $("#mpPreferredMethod").onchange = e => update({method:e.target.value});
+    $$("[data-mp-preferred-day]").forEach(box => box.onchange = () => {
+      update({days:$$("[data-mp-preferred-day]:checked").map(input=>Number(input.dataset.mpPreferredDay))});
+    });
+  }
+  function openMatchPlayPreferredLies() {
+    const event = store.event;
+    const P = GolfMatchplayPlanning;
+    const locked = round => P.roundHasStarted(event, round, GolfMatchplay);
+    $("#modalContent").innerHTML = `<h2>Edit Preferred Lies</h2><p>Choose the rule for each upcoming playoff round.</p>
+      ${GolfMatchplay.ROUNDS.map((name, round)=>{
+        if(round<P.firstRound(event))return "";
+        const method = P.roundPreferredLie(event, round);
+        if (locked(round)) return `<p><b>${esc(name)}</b> · ${esc(P.preferredLieText(method))}</p>`;
+        const options = {none:"No preferred lies", ...P.preferredLieOptions};
+        if (method==="unspecified") options.unspecified = "Preferred lies — method not set";
+        return `<label>${esc(name)}<select data-mp-preferred-round="${round}">${Object.entries(options).map(([key,label])=>`<option value="${key}" ${method===key?"selected":""}>${label}</option>`).join("")}</select></label>`;
+      }).join("")}
+      <div class="rowBtns"><button class="primary" id="saveMpPreferredRounds">Save Preferred Lies</button><button class="soft" id="closeMpPreferredRounds">Cancel</button></div><p role="status" id="mpPreferredSaveStatus"></p>`;
+    $("#modalShade").classList.add("open");
+    const close = () => $("#modalShade").classList.remove("open");
+    $("#closeMpPreferredRounds").onclick = close;
+    $("#saveMpPreferredRounds").onclick = () => {
+      const previous = event.matchplay.preferredLiesByRound;
+      const changes = {};
+      $$("[data-mp-preferred-round]").forEach(select => {
+        const round = Number(select.dataset.mpPreferredRound);
+        if (!locked(round) && select.value !== P.roundPreferredLie(event,round)) changes[round] = select.value;
+      });
+      if (!Object.keys(changes).length) return close();
+      event.matchplay.preferredLiesByRound = {...previous, ...changes};
+      if (!persistStore()) {
+        if (previous) event.matchplay.preferredLiesByRound = previous;
+        else delete event.matchplay.preferredLiesByRound;
+        captureCurrentEvent();
+        $("#mpPreferredSaveStatus").textContent = "Preferred lies could not be saved. Please try again.";
+        return;
+      }
+      close();
+      renderMpTeams();
     };
   }
   function renderStep4() {
@@ -8215,12 +8760,24 @@ function estimateEventGa(handicap, rating, category, calculate) {
       `<div class="rulesHead operationHead"><div><h3>Operation</h3><p class="hint">How the scoring card works during play.</p></div><span class="rulesBadge">APP USE</span></div>
  <div class="ruleCard operationRules"><p>Your phone will retain every score you enter but transmission of those scores to the leaderboard may be delayed. If your score is not reflected on the leaderboard, keep playing, keep scoring and enjoy your round. The leaderboard will update.</p><p><b>Swipe left for the next hole and right for the previous hole.</b></p></div>
  <div class="rulesHead"><div><h3>Rules</h3><p class="hint">Set any conditions that differ from normal play.</p></div><span class="rulesBadge">EVENT RULES</span></div>
- <div class="preferredDayGrid ${W.event.days > 1 ? "twoDays" : ""}">${eventDays(W.event).map(preferredCard).join("")}</div>
+ ${isMatchplay(W.event) ? `<section class="ruleCard matchPlayRules">
+   <h4>Key Match Play Rules</h4>
+   <ul>
+     <li><b>General penalty.</b> The general penalty in match play is loss of hole.</li>
+     <li><b>Concessions.</b> You can concede your opponent’s next stroke before it is made. You can also concede a hole or the match before it is finished. A concession is final.</li>
+     <li><b>Order of play.</b> The player with the honour tees off first. After that, the ball farthest from the hole is played first. If you play out of turn or start a hole from outside the teeing area, your opponent can cancel the stroke and require you to replay it.</li>
+     <li><b>Wrong ball.</b> Playing the wrong ball loses the hole.</li>
+     <li><b>Putting green.</b> If your putt accidentally hits another ball at rest on the green, there is no penalty. Replace the ball that was struck on its original spot and play your own ball as it lies.</li>
+     <li><b>Honesty &amp; disputes.</b> Give the correct number of strokes when asked and tell your opponent about penalties as soon as reasonably possible. You and your opponent must never agree to ignore a known breach or penalty. Either player may independently choose to overlook an opponent’s breach.</li>
+   </ul>
+ </section>` : ""}
+ ${isMatchplay(W.event) ? matchPlayPreferredLiesHtml(W.event) : `<div class="preferredDayGrid ${W.event.days > 1 ? "twoDays" : ""}">${eventDays(W.event).map(preferredCard).join("")}</div>`}
  ${putting ? `<div class="ruleCard puttingRules"><div class="autoRuleHead"><div><h4>Putting Competition Rules</h4><p class="hint">Included automatically because Putting Competition is selected.</p></div><div class="ruleHeadBtns"><span class="autoTag">AUTOMATIC</span><button type="button" class="soft miniRuleBtn" id="editPutting">${editing ? "Done" : "Edit"}</button></div></div>${editing ? `<textarea id="puttingRulesEdit" rows="13">${esc(txt)}</textarea>` : `<div class="puttingRuleText">${esc(txt)}</div>`}</div>` : ""}
  ${W.competitions.has("scratch") ? `<div class="ruleCard scratchRules"><div class="autoRuleHead"><div><h4>Scratch Competition Rules</h4><p class="hint">Included automatically because Scratch is selected.</p></div><span class="autoTag">AUTOMATIC</span></div><div class="puttingRuleText">${esc(scratchRulesText(W.event))}</div></div>` : ""}
  ${W.competitions.has("ambrose") ? `<div class="ruleCard ambroseRules"><div class="autoRuleHead"><div><h4>Ambrose Rules</h4><p class="hint">Included automatically because Ambrose is selected.</p></div><span class="autoTag">AUTOMATIC</span></div><div class="puttingRuleText">${ambroseRulesHtml(W.event)}</div></div>` : ""}
  <div class="ruleCard"><div class="ruleSectionHead"><div><h4>Special Rules</h4><p class="hint">Add each separate instruction as a bullet point. Press Enter for the next bullet.</p></div><button type="button" class="soft miniRuleBtn" id="clearSpecial">Clear</button></div><ul id="specialRules" class="specialRulesEditor" contenteditable="true" role="textbox" aria-label="Special Rules">${specialRulesEditorHtml(W.event.specialRules)}</ul></div>
  <div class="rulesPreview ${W.rulesPreviewAck ? "acknowledged" : ""}"><div><b>Player acknowledgement</b><span>${W.rulesPreviewAck ? "Acknowledgement recorded for this preview." : "Players see the event rules before scoring begins."}</span></div><button type="button" class="gotItPreview" id="gotItPreview">${W.rulesPreviewAck ? "✓ Got It" : "Got It"}</button></div>`;
+    bindMatchPlayPreferredLies();
     $$('[data-change-preferred]').forEach((button) => {
       button.onclick = () => {
         const day = +button.dataset.changePreferred,
@@ -8267,6 +8824,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return `<article class="ntpPrintCard ${large?"ntpScorecard":""}" style="--ntp-name-lines:${card.lines};position:relative"><header><div><small>${esc(event.name||"Golf Event")}</small><strong>NTP</strong></div><img src="away-golf-mascot-mini.png" alt=""></header><h5>${esc(card.courseName)}</h5><h6>Hole ${card.hole||"—"}</h6>${large?`<table class="ntpDistanceTable"><thead><tr><th>Player name</th><th>Distance to pin (m)</th></tr></thead><tbody>${Array.from({length:card.lines},()=>"<tr><td>&nbsp;</td><td></td></tr>").join("")}</tbody></table>`:`<div class="ntpPrintLines">${Array.from({length:card.lines},()=>"<span></span>").join("")}</div>`}<small class="ntpOverflowNote">${large?"Record a new entry only when nearer to the pin. ":""}Continue on the reverse if needed.</small><span class="ntpPunchGuide" aria-label="Tee hole punch guide" style="position:absolute;right:3mm;bottom:3mm;width:4mm;height:4mm;border:1px solid currentColor;border-radius:50%;background:white;box-sizing:border-box"></span></article>`;
   }
   function renderStep5() {
+    if(isMatchplay(W.event)){renderMatchPlayMessages();return;}
     const ntpOn = W.competitions.has("ntp");
     if (!ntpOn) {
       $("#wizardBody").innerHTML =
@@ -8414,6 +8972,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     ];
   }
   function renderStep6() {
+    if(isMatchplay(W.event))return renderMpReview();
     ensureEventTeePlanning(W.event);
     const days = eventDays(W.event), selected = compDefinitions().filter(comp=>W.competitions.has(comp.id)&&!comp.unavailable),
       summaryEvent = {...W.event, competitions:selected.map(comp=>comp.id)},
@@ -8476,6 +9035,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     delete store.event.draftStep;
     if (W.newEvent) resetDuplicatedEventRuntime(store.event);
     normaliseTwoDaySingleStableford(store.event);
+    if(!isMatchplay()){
     store.template = {
       competitions: [...W.competitions].filter((x) => x !== "eclectic"),
       benefits: W.benefits,
@@ -8510,6 +9070,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       "awayGolfOrganiserTemplateV1",
       JSON.stringify(store.template),
     );
+    }
     // Preserve saved group arrangements. initialiseGroups only rebuilds a day
     // when that day's actual player membership has changed.
     initialiseGroups();
@@ -8945,6 +9506,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return [...ids];
   }
   function recordAwayGolfEventPlayed(event) {
+    if (event?.cancelledRounds && !eventDays(event).some(day => !event.cancelledRounds["day" + day])) return false;
     const eventName = String(event?.name || "").trim();
     if (!/^Away Golf\b/i.test(eventName) || isTestEvent(event)) return false;
     const courses = awayGolfEventCourseNames(event),
@@ -9012,6 +9574,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return awayGolfHistoryChanged;
     }
     for (let day = 1; day <= (event.days || 1); day++) {
+      if (event.cancelledRounds?.["day" + day]) continue;
       const gs = event.groupSetup["day" + day]?.groups || [];
       const playedFourball = competitionIsOn("fourball", day, event);
       for (const g of gs) {
@@ -9477,6 +10040,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return historyBalancedGroups(ids,day);
   }
   function initialiseGroups() {
+    if(isMatchplay())return;
     if (!store.event) return;
     store.event.groupSetup = store.event.groupSetup || {};
     for (let day = 1; day <= store.event.days; day++) {
@@ -11088,6 +11652,122 @@ function estimateEventGa(handicap, rating, category, calculate) {
     renderManualScoresDashboard(selectedDay);
   }
 
+  function renderMatchplayRoster(host) {
+    const roster = [...(store.cloudPlayers || [])].sort((a, b) => a.name.localeCompare(b.name));
+    const joined = roster.filter(player => player.joined).length;
+    const fieldSize = store.event.fieldSize || roster.length;
+    host.innerHTML = `<section class="liveControlCard">
+      <div class="liveControlHead">
+        <div><h2>Match Play players</h2><p>See who has joined the published event.</p></div>
+        <div class="rowBtns">
+          <button class="soft" id="releaseAllMatchplayPhones" ${joined ? "" : "disabled"}>Release All Phones</button>
+          <button class="soft" id="refreshMatchplayRoster">Refresh</button>
+        </div>
+      </div>
+      ${roster.length ? `<div class="liveCounters"><div><small>JOINED</small><b>${joined}<em>/${fieldSize}</em></b></div></div>
+        <div class="livePlayerList">${roster.map(player => `<div class="livePlayerRow matchplayPlayerRow">
+          <div class="livePlayerName"><i class="${player.joined ? "connected" : ""}"></i><b>${esc(player.name)}</b></div>
+          <div class="livePlayerState">
+            ${player.joined ? `Joined <button class="soft" data-releaseplayer="${esc(player.playerId)}"
+              aria-label="Release Phone for ${esc(player.name)}">Release Phone</button>` : "Not joined"}
+          </div>
+        </div>`).join("")}</div>` : '<p class="leaderEmpty">Published player list unavailable. Refresh to try again.</p>'}
+      <div id="matchplayRosterStatus" role="status"></div>
+    </section>`;
+    host.querySelector("#refreshMatchplayRoster").onclick = async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await syncCloudNow(); }
+      finally { button.disabled = false; }
+    };
+    const bindRelease = (button, release) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          if (await release()) {
+            const status = host.querySelector("#matchplayRosterStatus");
+            if (status) status.textContent = cloudMessage;
+          }
+        } finally {
+          button.disabled = false;
+        }
+      };
+    };
+    if (joined) bindRelease(host.querySelector("#releaseAllMatchplayPhones"), resetCloudPlayers);
+    for (const button of host.querySelectorAll("[data-releaseplayer]")) {
+      bindRelease(button, () => releaseCloudPlayer(button.dataset.releaseplayer));
+    }
+  }
+
+  function cancelledRoundHistory(day, cards = store.event?.scoring?.["day" + day], summaries = store.event) {
+    const key = "day" + day;
+    const cardRows = Object.entries(cards || {}).flatMap(([id, card]) => {
+      const name = esc(eventPlayerName(id, day));
+      const holes = Object.entries(card || {}).filter(([hole]) => /^([1-9]|1[0-8])$/.test(hole))
+        .sort(([a], [b]) => +a - +b).map(([hole, entry]) => {
+          const entries = [entry?.self, entry?.official].filter(score => score?.gross != null && score.gross !== "")
+            .map(score => `${esc(eventPlayerName(score.playerId || id, day))} ${esc(score.gross)}${score.putts != null && score.putts !== "" ? ` (${esc(score.putts)} putts)` : ""}`);
+          if (entry?.ambrose?.gross != null) entries.push(`Team ${esc(entry.ambrose.gross)}`);
+          return entries.length ? `<li>Hole ${hole} · ${entries.join(" / ")}</li>` : "";
+        }).join("");
+      const final = card?._finalScore;
+      return holes || final ? [`<details><summary>${name}’s card</summary>${holes ? `<ul>${holes}</ul>` : ""}${final ? `<p>Entered total · ${esc(final.total)}</p>` : ""}</details>`] : [];
+    });
+    const saved = [summaries?.manualScorecards?.[key], summaries?.finalScores?.[key], summaries?.organiserCorrections?.[key]].filter(Boolean);
+    return `<section class="card cancelledRoundHistory"><h3>Day ${day} · Round Cancelled</h3><p>Scores are kept for history. This round is excluded from prizes and overall results.</p>${cardRows.join("")}${saved.length ? "<p>Organiser entries are also retained with the event.</p>" : ""}${cardRows.length || saved.length ? "" : "<p>No scores were recorded.</p>"}</section>`;
+  }
+
+  function canCancelRound(day, event = store.event) {
+    if (!event?.locked || event.pastEventReadOnly || event.finalResults?.confirmedAt ||
+        event.awardedResults?.finishedAt || event.eventType === "matchplay" ||
+        !eventDays(event).includes(day) || event.cancelledRounds?.["day" + day]) return false;
+    return !leaderboardDefinitions(event).some(def => event.prizesAwarded?.[def.id] &&
+      (def.day === day || def.days?.includes(day)));
+  }
+
+  async function cancelEventRound(day, button) {
+    const event = store.event, connection = store.cloud, key = "day" + day;
+    if ((connection?.eventId && connection.role !== "organiser") || !canCancelRound(day, event)) return;
+    if (!confirm(`Cancel Day ${day}? Scores already recorded will be kept for history and excluded from prizes and overall results.`)) return;
+    button.disabled = true;
+    try {
+      if (connection?.eventId) {
+        const health = GolfSafeCloud.saveHealth(connection.eventId);
+        if (health.pendingPlans) throw Error("Sync the event plan before cancelling the round.");
+        const bundle = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+        const row = bundle?.event, payload = row?.event_data;
+        if (store.cloud !== connection || row?.status !== "locked" || !canCancelRound(day, payload?.event))
+          throw Error("The round is unavailable or has changed. Refresh Scores and check the round.");
+        const next = {...payload.event, cancelledRounds: {...payload.event.cancelledRounds, [key]: true}};
+        const receipt = await cloudTimeout(AwayCloud.updateEventAtRevision(connection.eventId, {...payload, event: next}, "locked", row.revision));
+        const accepted = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+        if (store.cloud !== connection || !accepted?.event?.event_data?.event?.cancelledRounds?.[key])
+          throw Error("Refresh Scores to check whether the cancellation was saved.");
+        AwayCloud.safeReconcileAcknowledged?.(connection.eventId, "event", accepted.event.event_data, accepted.event.revision ?? receipt?.revision);
+        applyRemoteCloud(accepted);
+      } else {
+        if (store.event !== event) return;
+        const previous = event.cancelledRounds;
+        event.cancelledRounds = {...previous, [key]: true};
+        if (writeLocalStore() === false) {
+          event.cancelledRounds = previous;
+          throw Error("The round could not be cancelled on this device.");
+        }
+      }
+      const nextDay = eventDays().find(next => next > day && !eventDayComplete(next));
+      store.event.liveControlDay = nextDay ?? day;
+      writeLocalStore();
+      renderHome();
+      renderPlayerExperience();
+      renderLeaderboard();
+      setCloudMessage(`Day ${day} cancelled.${nextDay ? ` Day ${nextDay} is ready for review.` : ""}`);
+    } catch (error) {
+      alert(error.message || String(error));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderLiveEventControl() {
     const host = $("#liveEventControl"),
       basic = $("#basicEventProgress");
@@ -11095,6 +11775,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (store.event?.status === "cancelled") {
       host.innerHTML = "";
       basic.style.display = "none";
+      return;
+    }
+    if (store.event?.eventType === "matchplay" && awayMatchplayEnabled()) {
+      basic.style.display = "none";
+      if (store.cloud?.role === "organiser" && store.cloud.eventId)
+        renderMatchplayRoster(host);
+      else host.innerHTML = "";
       return;
     }
     if (!store.event?.locked || isPlayerDevice() || isSpectatorDevice()) {
@@ -11130,7 +11817,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
       scoringOpen = scoringIsOpen(day);
     scheduleScoringOpening(day);
     host.innerHTML = `<section class="liveControlCard"><div class="liveControlHead"><div><small>${store.event.ridgeTestMode ? "RIDGE 16-PLAYER TEST" : store.event.testMode ? "OATLANDS TEST EVENT" : "ORGANISER'S LIVE EVENT CONTROL"}</small><h2>${days === 1 ? "Round Progress" : `Day ${day} Round Progress`}</h2><p>See who is connected, playing, waiting for a score check or finished.</p></div><div class="liveControlActions"><button class="soft" id="liveOrganiserInstructions">Organiser Instructions</button><button class="soft" id="liveCourseLayout">Course Layout</button><button class="manualScoresBtn" id="recordAllScores">Record All Scores</button><button class="emergencyRecoveryBtn" id="replaceRealPlayer">${store.event.realPlayerSubstitutionPending ? "Retry Substitute Update" : "Replace Player"}</button><button class="emergencyRecoveryBtn" id="missingPlayerReplacement">Missing Player</button><button class="emergencyRecoveryBtn" id="emergencyRecovery">Emergency Score Recovery</button><button class="soft" id="refreshLiveControl">Refresh</button></div></div>${dayTabs("liveday", day)}<div class="liveCounters"><div><small>JOINED</small><b>${joined}<em>/${rows.length}</em></b></div><div><small>PLAYING</small><b>${playing}</b></div><div class="${attention ? "warn" : ""}"><small>ATTENTION</small><b>${attention}</b></div><div class="${allFinal ? "done" : ""}"><small>COMPLETE</small><b>${finalised}<em>/${rows.length}</em></b></div></div>${allFinal ? `<div class="prizeReady"><div><b>✓ Prize Giving Ready</b><span>${days === 1 ? "Every scorecard" : `Every Day ${day} scorecard`} is complete.</span></div><button class="primary" id="openPrizeSummary">Open Results Summary</button></div>` : `<div class="resultsWaiting"><b>Results remain In Progress</b><span>${rows.length - finalised} player${rows.length - finalised === 1 ? "" : "s"} still to complete${days === 1 ? "." : ` Day ${day}.`}</span></div>`}<div class="livePlayerList">${rows.map((r) => `<div class="livePlayerRow ${r.state}"><div class="livePlayerName"><i class="${r.joined ? "connected" : ""}"></i><span><b>${esc(eventPlayer(r.playerId, day)?.name || "Player")}</b><small>Group ${r.group} · ${r.joined ? "Phone joined" : "Not joined"}</small></span></div><div class="liveProgress"><span><i style="width:${Math.round((r.entered / 18) * 100)}%"></i></span><small>${r.entered}/18</small></div><div class="livePlayerState"><b>${esc(r.label)}</b><small>${esc(r.detail)}</small></div></div>`).join("") || '<p class="leaderEmpty">No players are assigned for this day.</p>'}</div><p class="liveControlNote">Progress follows each player's official marker card. Attention means a complete official card still has a player/marker discrepancy requiring review. <button class="testToolsLink" id="testEventTools">Testing Tools</button></p></section>`;
-    if (!scoringOpen) {
+    const cancelled = store.event.cancelledRounds?.["day" + day];
+    if (cancelled) {
+      host.querySelector(".liveControlHead p").textContent = "Round Cancelled";
+      host.querySelector(".liveControlActions").innerHTML = "";
+      const tabs = host.querySelector(".multiDayTabs");
+      (tabs || host.querySelector(".liveControlHead")).insertAdjacentHTML("afterend", cancelledRoundHistory(day));
+    } else if (!scoringOpen) {
       const actions = host.querySelector(".liveControlActions");
       actions?.insertAdjacentHTML("afterbegin", '<button class="emergencyRecoveryBtn" id="openScoringNow">Open Scoring Now</button>');
       host.querySelector(".liveControlHead p").textContent = `Scoring opens at ${scoringOpeningLabel(day)}, 15 minutes before the first tee time.`;
@@ -11143,6 +11836,17 @@ function estimateEventGa(handicap, rating, category, calculate) {
           renderLiveEventControl();
         }),
     );
+    if (cancelled) {
+      const history = host.querySelector(".cancelledRoundHistory");
+      if (history) while (history.nextElementSibling) history.nextElementSibling.remove();
+      return;
+    }
+    if (canCancelRound(day) && (!store.cloud?.eventId || store.cloud.role === "organiser")) {
+      host.querySelector(".liveControlActions")?.insertAdjacentHTML("beforeend",
+        '<button type="button" class="danger" id="cancelEventRound">Cancel Round</button>');
+      const button = $("#cancelEventRound");
+      if (button) button.onclick = () => cancelEventRound(day, button);
+    }
     $("#refreshLiveControl").onclick = async () => {
       await syncCloudNow();
       renderLiveEventControl();
@@ -11178,6 +11882,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
 
   function closeCloudConnection() {
+    awayMatchplayClient?.client?.stop();
+    awayMatchplayClient=null;
     cloudBusy = false;
     clearTimeout(cloudReloadTimer);
     cloudReloadTimer = null;
@@ -11569,6 +12275,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
 
   let developmentTestToolsPromise = null;
   async function openTestEventTools() {
+    if (window.AWAY_MATCHPLAY_RELEASE === true) return;
     try {
       if (!developmentTestToolsPromise) {
         developmentTestToolsPromise = new Promise((resolve, reject) => {
@@ -11777,7 +12484,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $('#printDrawDay').onclick=()=>launch([day]);$('#printDrawAll').onclick=()=>launch(eventDays());$('#closeDrawPrint').onclick=()=>$('#modalShade').classList.remove('open');
   }
   function renderTeamsPage() {
+    if(isMatchplay())return renderMpTeams();
     const host = $("#teamsAdmin");
+    if($(".teamsInstructions"))$(".teamsInstructions").textContent="Set the playing groups, 4BBB partners and starting positions.";
     if (!host) return;
     if (!store.event) {
       if ($("#teamsPageHeading")) $("#teamsPageHeading").textContent = "Groups and Teams";
@@ -11898,7 +12607,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if ($("#teamsPageHeading")) $("#teamsPageHeading").textContent = `Groups and Teams Day ${day} ${cname} · ${ids.length} positions · ${method === "shotgun" ? "Shotgun" : method === "two" ? "Two Tees" : "Single Tee"}${locked ? " · EVENT LOCKED" : ""}`;
     host.innerHTML = `<div class="teamsTop">
    <div><h3>${esc(store.event.name)}</h3></div>
-   <div class="teamsTopActions">${dayTabs("groupday", day)}<button type="button" class="primary" id="printDrawCopy">Print Copy</button>${locked ? "" : `<button class="soft backToPlan" id="backToEventSetup">← Back to Event Setup</button>`}</div>
+   <div class="teamsTopActions">${dayTabs("groupday", day)}<button type="button" class="primary" id="printDrawCopy">Print Copy</button><button type="button" class="soft" id="printEventCompetitions">Print Competitions</button>${locked ? "" : `<button class="soft backToPlan" id="backToEventSetup">← Back to Event Setup</button>`}</div>
  </div>
    ${(store.event.competitions || []).includes("capTeams") ? capTeamsHtml(store.event, capRoster(), capTeamsLocked()) : ""}
  ${locked ? `<div class="lockedBanner">🔒 Event Locked — players, competitions and teams are fixed. The playing tee and single-tee starting hole remain changeable until scoring begins.</div>` : teamsSaved ? `<div class="lockedBanner teamsSavedBanner">🔒 ${store.event.days === 1 ? "Teams are" : `Day ${day} teams are`} locked. They will remain unchanged while you move through Event Setup.</div>` : `<div class="teamsToolbar"><div class="drawMethods"><button class="${store.event.drawMode === "history" ? "primary" : "soft"}" id="historyBalanced">History Balanced</button><button class="${store.event.drawMode === "ga" ? "primary" : "soft"}" id="gaBalanced">GA Balanced</button><button class="${store.event.drawMode === "random" ? "primary" : "soft"}" id="randomiseGroups">Random</button><button class="${store.event.drawMode === "manual" ? "primary" : "soft"}" id="manualMode">Manual</button></div><div class="teamsStatus">${store.event.swapPlayer ? "First player selected — now click Swap beside the player to exchange with." : store.event.drawMode === "manual" ? "Manual mode active — click Swap beside any player to begin." : store.event.drawMode === "ga" ? (store.event.gaBalanceSearch === "exact" ? "GA Balanced minimises the difference between group GA totals while preserving 4BBB partner restrictions." : "GA Balanced — closest totals found for this larger field; review the group totals below.") : store.event.drawMode === "random" ? "Random draw selected." : store.event.drawMode === "mixing" ? "Maximum Player Mixing plans the whole event together." : store.event.days === 1 ? "History Balanced uses previous playing history to vary the groups and partnerships." : "History Balanced looks for new partners first and spaces unavoidable group repeats across playing days."}</div></div>`}
@@ -12094,6 +12803,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         renderPlayerExperience();
       };
     $("#printDrawCopy").onclick = () => printDrawCopy(day);
+    $("#printEventCompetitions").onclick = () => printCompetitions(store.event);
     if (locked) return;
     $("#backToEventSetup").onclick = reopenEventPlan;
     if ($("#unlockGroups"))
@@ -12411,6 +13121,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return counts;
   }
   function yellowBallIsOn(day, event = store.event) {
+    if (event?.cancelledRounds?.["day" + day]) return false;
     if (!(event?.competitions || []).includes("yellowBall")) return false;
     if ((event.days || 1) === 1) return +day === 1;
     return competitionDays("yellowBall", event).includes(+day);
@@ -13837,13 +14548,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
     });
     return rows;
   }
-  function leaderboardDefinitions() {
-    if(store.event?.awardedResults?.finishedAt && !store.event.awardedResults.legacy && !store.event.awardedResults.referenceOnly)return (store.event.awardedResults.competitions||[]).map(row=>JSON.parse(JSON.stringify(row.definition||{id:row.id,label:row.label,type:row.type,day:row.day,scope:row.day||"overall"})));
-    const selected = new Set(store.event.competitions || []),
-      days = store.event.days || 1,
+  function leaderboardDefinitions(event = store.event) {
+    if(event?.awardedResults?.finishedAt && !event.awardedResults.legacy && !event.awardedResults.referenceOnly)return (event.awardedResults.competitions||[]).map(row=>JSON.parse(JSON.stringify(row.definition||{id:row.id,label:row.label,type:row.type,day:row.day,scope:row.day||"overall"})));
+    const selected = new Set(event.competitions || []),
+      days = event.days || 1,
+      played = eventDays(event).filter(day => !event.cancelledRounds?.["day" + day]),
       defs = [],
       add = (id, label, type, day = 0, opts = {}) =>
-        defs.push({ id, label, type, day, scope: day || "overall", ...opts });
+        (day ? played.includes(day) : opts.days?.length) && defs.push({ id, label, type, day, scope: day || "overall", ...opts });
     if (
       days === 1 &&
       (selected.has("single") || selected.has("combined"))
@@ -13851,72 +14563,75 @@ function estimateEventGa(handicap, rating, category, calculate) {
       add("single-d1", "Single Stableford", "single", 1, { countback: true });
     if (days > 1 && (selected.has("combined") || selected.has("single"))) {
       const id = selected.has("combined") ? "combined" : "single",
-        format = id === "combined" ? store.event.singleStablefordFormat || "aggregate" : "daily",
-        selectedDays = competitionDays(id), aggregateOnly = format === "aggregate";
+        format = id === "combined" ? event.singleStablefordFormat || "aggregate" : "daily",
+        selectedDays = competitionDays(id, event), aggregateOnly = format === "aggregate";
       for (const day of selectedDays) add(`combined-leg-d${day}`, `Single Stableford — Day ${day}`, "single", day, {
         countback: true, awardable: !aggregateOnly, aggregateLeg: aggregateOnly,
       });
-      if (format !== "daily") add("combined", `Single Stableford — Best ${countingRounds()} of ${selectedDays.length}`, "combined", 0, {
+      if (format !== "daily") add("combined", `Single Stableford — Best ${countingRounds(event)} of ${selectedDays.length}`, "combined", 0, {
         countback: true, aggregateResult: true, days: selectedDays,
       });
     }
     for (let day = 1; day <= days; day++) {
       const suffix = days === 1 ? "" : ` — Day ${day}`;
-      if (competitionIsOn("stroke", day) && (typeof store.event.strokeDailyResults === "boolean" ? store.event.strokeDailyResults : (store.event.strokeCountingMode || "daily") === "daily")) {
-        const finalOnly = dayScoringMethod(day) === "finalGross";
+      if (competitionIsOn("stroke", day, event) && (typeof event.strokeDailyResults === "boolean" ? event.strokeDailyResults : (event.strokeCountingMode || "daily") === "daily")) {
+        const finalOnly = dayScoringMethod(day, event) === "finalGross";
         add(`stroke-net-d${day}`, `Stroke Net${suffix}`, "strokeNet", day, {lower:true,countback:!finalOnly});
       }
-      if (competitionIsOn("ambrose", day))
+      if (competitionIsOn("ambrose", day, event))
         add(`ambrose-d${day}`, `Ambrose${suffix}`, "ambrose", day, {
           lower: true,
           countback: true,
         });
-      if (competitionIsOn("fourball", day))
+      if (competitionIsOn("fourball", day, event))
         add(`fourball-d${day}`, `4BBB${suffix}`, "fourball", day, {
           countback: true,
         });
-      if (competitionIsOn("teamPutts", day))
+      if (competitionIsOn("teamPutts", day, event))
         add(
           `putts-d${day}`,
-          `${store.event.puttingFormat === "pairs" ? "Pairs" : "Team"} Putting${suffix}`,
+          `${event.puttingFormat === "pairs" ? "Pairs" : "Team"} Putting${suffix}`,
           "putts",
           day,
           { lower: true, countback: true },
         );
-      if (competitionIsOn("best3of4", day))
+      if (competitionIsOn("best3of4", day, event))
         add(`best3-d${day}`, `Best 3 of 4${suffix}`, "best3", day, { countback: true });
-      if (selected.has("yellowBall") && yellowBallIsOn(day))
+      if (selected.has("yellowBall") && yellowBallIsOn(day, event))
         add(`yellow-ball-d${day}`, `Yellow Ball${suffix}`, "yellowBall", day);
-      if (competitionIsOn("scratch", day) && !["aggregate", "bestAggregate"].includes(store.event.scratchFormat))
+      if (competitionIsOn("scratch", day, event) && !["aggregate", "bestAggregate"].includes(event.scratchFormat))
         add(`scratch-d${day}`, `Scratch${suffix}`, "scratch", day, {
           lower: true,
           countback: true,
         });
-      if (competitionIsOn("ntp", day))
+      if (competitionIsOn("ntp", day, event))
         add(`ntp-d${day}`, `Nearest the Pin${suffix}`, "ntp", day);
     }
-    if (selected.has("stroke") && (typeof store.event.strokeAggregateEnabled === "boolean" ? store.event.strokeAggregateEnabled : (store.event.strokeCountingMode || "daily") !== "daily")) {
-      const strokeDays = competitionDays("stroke"), best = (store.event.strokeAggregateMode || store.event.strokeCountingMode) === "bestAggregate",
+    if (selected.has("stroke") && (typeof event.strokeAggregateEnabled === "boolean" ? event.strokeAggregateEnabled : (event.strokeCountingMode || "daily") !== "daily")) {
+      const strokeDays = competitionDays("stroke", event), best = (event.strokeAggregateMode || event.strokeCountingMode) === "bestAggregate",
         count = best ? Math.max(1, strokeDays.length - 1) : strokeDays.length,
         label = best ? `Best ${count} of ${strokeDays.length}` : `All ${strokeDays.length} rounds`;
       add("stroke-net-agg", `Stroke Net — ${label}`, "strokeAggregateNet", 0, { lower: true, countback: true, days: strokeDays, count });
     }
-    if (selected.has("scratch") && ["aggregate", "bestAggregate"].includes(store.event.scratchFormat)) add("scratch-agg", store.event.scratchFormat === "bestAggregate" ? `Scratch — Best ${Math.max(1, days - 1)} of ${days} rounds` : "Scratch — Aggregate over all days", "scratchaggregate", 0, {lower:true, countback:true, days:eventDays()});
-    if (selected.has("capTeams")) add("cap-teams", "Black Cap – White Cap", "capTeams", 0, {days:eventDays()});
+    if (selected.has("scratch") && ["aggregate", "bestAggregate"].includes(event.scratchFormat)) add("scratch-agg", event.scratchFormat === "bestAggregate" ? `Scratch — Best ${Math.max(1, played.length - 1)} of ${played.length} rounds` : "Scratch — Aggregate over all days", "scratchaggregate", 0, {lower:true, countback:true, days:played});
+    if (selected.has("capTeams")) add("cap-teams", "Black Cap – White Cap", "capTeams", 0, {days:played});
     if (selected.has("par3")) {
-      const mode = par3Mode();
-      if (["overallPlayers", "overallPairs"].includes(mode)) add("par3-agg", mode === "overallPairs" ? `Par 3 Pairs — ${days} Days (Day ${days} partners)` : `Par 3 Individual — ${days} Days`, mode === "overallPairs" ? "par3aggregate" : "par3individualaggregate", 0, {countback:true, days:eventDays()});
-      else for (const day of competitionDays("par3")) add(`par3-d${day}`, `Par 3 ${mode === "dailyTeams" ? "Teams" : "Pairs"}${days === 1 ? "" : ` — Day ${day}`}`, mode === "dailyTeams" ? "par3team" : "par3", day, {countback:true});
+      const mode = par3Mode(event);
+      if (["overallPlayers", "overallPairs"].includes(mode)) add("par3-agg", mode === "overallPairs" ? `Par 3 Pairs — ${played.length} Days (Day ${played.at(-1)} partners)` : `Par 3 Individual — ${played.length} Days`, mode === "overallPairs" ? "par3aggregate" : "par3individualaggregate", 0, {countback:true, days:played});
+      else for (const day of competitionDays("par3", event)) add(`par3-d${day}`, `Par 3 ${mode === "dailyTeams" ? "Teams" : "Pairs"}${days === 1 ? "" : ` — Day ${day}`}`, mode === "dailyTeams" ? "par3team" : "par3", day, {countback:true});
     }
     if (selected.has("eclectic"))
-      selectedEclecticGroups(store.event).forEach((group) =>
-        add(`eclectic-${group.key.replace(/[^a-z0-9]+/gi, "-")}`, `Eclectic — ${group.courseName} · Days ${group.days.join(" and ")}`, "eclectic", 0, { countback: true, days: group.days, courseKey: group.key }),
-      );
+      selectedEclecticGroups(event).forEach((group) => {
+        const courseDays = group.days.filter(day => played.includes(day));
+        if (courseDays.length >= 2)
+          add(`eclectic-${group.key.replace(/[^a-z0-9]+/gi, "-")}`, `Eclectic — ${group.courseName} · Days ${courseDays.join(" and ")}`, "eclectic", 0, { countback: true, days: courseDays, courseKey: group.key });
+      });
     return defs;
   }
   function calculateLeaderboard(def) {
     const frozen=store.event?.awardedResults?.competitions?.find(row=>row.id===def.id);
     if(store.event?.awardedResults?.finishedAt && frozen)return JSON.parse(JSON.stringify(frozen.rows));
+    if (def.day && store.event?.cancelledRounds?.["day" + def.day]) return [];
     const field = (day) =>
         dayFieldIds(day)
           .filter((id) => String(id) !== NO_PARTNER_ID)
@@ -14260,10 +14975,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
       const ix = (d) => {
         return manualPar3Holes(d).map(h=>h-1);
       };
-      const units = def.type === "par3aggregate" ? leaderboardUnits(store.event.days, "pair", true) : [...new Set(eventDays().flatMap(field))].map(id => ({id, name:eventPlayerName(id, def.day || null), ids:[id]}));
+      const days = def.days || eventDays();
+      const units = def.type === "par3aggregate" ? leaderboardUnits(days.at(-1), "pair", true) : [...new Set(days.flatMap(field))].map(id => ({id, name:eventPlayerName(id, def.day || null), ids:[id]}));
       rows = units.map((u) => {
         const holes = [];
-        for (const d of eventDays()) {
+        for (const d of days) {
           const effectiveIds = u.ids.map((id) => effectivePlayer(d, id)),
             conflictingVirtualPair =
               new Set(effectiveIds).size !== effectiveIds.length;
@@ -14284,7 +15000,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         return leaderRow(
           u.id,
           u.name,
-          def.type === "par3aggregate" ? `Day ${store.event.days} partnership · all rounds` : "Individual · all rounds",
+          def.type === "par3aggregate" ? `Day ${days.at(-1)} partnership · all rounds` : "Individual · all rounds",
           holes,
           holes.length,
         );
@@ -14340,6 +15056,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return rankLeaderRows(rows, !def.lower, Boolean(def.countback));
   }
   function eventDayComplete(day) {
+    if (store.event?.cancelledRounds?.["day" + day]) return true;
     if (manualDayFinalised(day)) return true;
     const field = dayFieldIds(day).filter(
       (id) => String(id) !== NO_PARTNER_ID,
@@ -14572,7 +15289,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     if (!store.event) return;
     if (store.cloud?.eventId) {
-      const health = GolfSafeCloud.saveHealth(store.cloud.eventId);
+      const health = GolfSafeCloud.saveHealth(store.cloud.eventId, store.event.cancelledRounds);
       if (health.pending || health.conflicts || health.blocked) return alert("Sync or review saved copies before confirming final results.");
     }
     const requiredDays = Array.from(
@@ -14647,6 +15364,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const event=store.event;
     if(!event?.finalResults?.cloudAcceptedAt)throw Error("Confirm the final results online first.");
     const rounds=eventDays(event).map(day=>{
+      if (event.cancelledRounds?.["day" + day])
+        return {day,date:eventDate(day,event),eligible:false,reason:"Round cancelled",players:[]};
       const method=dayScoringMethod(day,event);let eligible=method!=="finalGross" && !ambroseIsOn(event,day);
       const rows=eligible?calculateLeaderboard({type:"single",day}):[];
       if(eligible && (!rows.length||rows.some(row=>row.thru!==18 || !Number.isFinite(row.total))))eligible=false;
@@ -14970,12 +15689,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
       if (!comp.rows?.length) return `<div class="summaryResult ${prize.awarded?"awarded":""}">${summary}</div>`;
       return `<details><summary class="summaryResult ${prize.awarded?"awarded":""}">${summary}<em>›</em></summary><div style="overflow:auto"><table><thead><tr><th>Place</th><th>Player / Team</th><th>Result</th></tr></thead><tbody>${comp.rows.map(row=>`<tr><td>${row.disqualified?'Ineligible':esc(row.rank??'')}</td><td>${esc(row.name||'')} ${row.cb?'(CB)':''}${row.detail?`<small> · ${esc(row.detail)}</small>`:''}</td><td>${esc(row.total??'')}</td></tr>`).join('')}</tbody></table></div></details>`;
     };
+    const cancelledHistory = (retained?.rounds || []).filter(round => round.cancelled)
+      .map(round => cancelledRoundHistory(round.day, round.scorecards || {}, event)).join("");
     const history = retained?.rounds?.length ? `<details class="card"><summary>Accepted Individual Stableford History</summary>${retained.rounds.map(round=>`<details><summary>${esc(australianDate(round.date))}${event.days>1?' · Day '+round.day:''}</summary>${round.eligible?round.players.map(p=>`<p>${esc(p.name)}: <b>${esc(p.points)}</b>${p.handicap!=null?' · Handicap '+esc(p.handicap):''}</p>`).join(''):`<p>${esc(round.reason||'Individual Stableford unavailable')}</p>`}</details>`).join('')}</details>` : "";
     host.innerHTML = `<div class="leaderHead"><div><h2>Results Summary</h2><p>${esc(retained?.name||event.name)} · ${esc(australianDate(retained?.date||event.date))}</p></div></div><p class="leaderNote">${legacy?"Original recorded awards. Full standings were not saved and are not recalculated.":"Saved prize-giving results. Open a competition to see its accepted standings."}</p><div class="summaryGroups">${sections.map(([day, comps])=>{
       const courseName = event.courseSnapshot?.find(card=>String(card.id)===String(event["course"+day]))?.name;
       const title = day==="overall" ? "Overall Event Results" : event.days===1 ? "Event Results" : `Day ${day} Results`;
       return `<section class="summaryCard"><h3>${esc(courseName?`${title} — ${courseName}`:title)}</h3>${comps.map(rows).join("")}</section>`;
-    }).join("") || "<p>No awards were recorded.</p>"}</div>${history}${legacy&&!retained?.finishedAt?'<button class="primary" id="preserveOriginalResults">Preserve Original Results and Remove Backups</button>':""}`;
+    }).join("") || "<p>No awards were recorded.</p>"}</div>${history}${cancelledHistory}${legacy&&!retained?.finishedAt?'<button class="primary" id="preserveOriginalResults">Preserve Original Results and Remove Backups</button>':""}`;
     const finish = $("#preserveOriginalResults");
     if (finish) finish.onclick = finishAwardedEvent;
   }
@@ -14989,6 +15710,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         '<div class="card"><h2>Leaderboard</h2><p>Create an event first.</p></div>';
       return;
     }
+    if(isMatchplay())return renderMpPlayerJourney(true);
     const historical=store.event.awardedResults?.legacy || store.event.pastEventReadOnly && store.event.finalResults?.confirmedAt && !store.event.finalResults.cloudAcceptedAt;
     const retained=store.event.awardedResults;
     if(historical || retained?.finishedAt&&!retained.referenceOnly){
@@ -14996,7 +15718,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return;
     }
     const defs = leaderboardDefinitions();
-    if (!defs.length) {
+    if (!defs.length && !Object.keys(store.event.cancelledRounds || {}).length) {
       host.innerHTML =
         '<div class="card"><h2>Leaderboard</h2><p>No scored competitions were selected for this event.</p></div>';
       return;
@@ -15011,8 +15733,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (days === 1 && view !== "summary") view = 1;
     store.event.leaderboardView = view;
     const viewTabs = `<div class="leaderViewTabs multiDayTabs">${eventDays().map(day=>`<button data-leaderview="${day}" class="${+view===day?"active":""}">${days===1?"Today":`Day ${day}`}</button>`).join("")}<button data-leaderview="summary" class="${view==="summary"?"active":""}">Summary</button></div>`;
-    if (view === "summary") {
-      renderLeaderboardSummary(host, defs, viewTabs);
+    const cancelled = store.event.cancelledRounds?.["day" + view];
+    if (view === "summary" || cancelled) {
+      if (cancelled) host.innerHTML = viewTabs + cancelledRoundHistory(+view);
+      else renderLeaderboardSummary(host, defs, viewTabs);
       $$("[data-leaderview]").forEach(
         (b) =>
           (b.onclick = () => {
@@ -15031,6 +15755,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
         d.scope === +view ||
         (d.scope === "overall"),
     );
+    if (!visible.length) {
+      store.event.leaderboardView = "summary";
+      return renderLeaderboard();
+    }
     let active = store.event.leaderboardTab || visible[0]?.id;
     if (!visible.some((d) => d.id === active)) active = visible[0]?.id;
     store.event.leaderboardTab = active;
@@ -15288,6 +16016,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
       renderPlayerExperience();
     };
   }
+  function eventMascots(day, maleImage = "away-golf-mascot-mini.png") {
+    const categories = eventPlayerCategories(day);
+    const man = '<img src="' + maleImage + '" alt="">';
+    const woman = '<img src="away-golf-woman-mascot.png" alt="">';
+    return categories.includes("women") ? (categories.includes("men") ? man + woman : woman) : man;
+  }
+
   function renderPlayerPreviewLayout(host, day, players, selected, phonePreview) {
     const header = host.firstElementChild,
       picker = header?.querySelector("#previewPlayer"),
@@ -15319,9 +16054,36 @@ function estimateEventGa(handicap, rating, category, calculate) {
       host.innerHTML = `<div class="card cancelledEventCard"><h2>Event Cancelled</h2><p><b>${esc(store.event.name || "This event")}</b> has been cancelled by the organiser. Scoring is closed.</p></div>`;
       return;
     }
+    if(isMatchplay())return renderMpPlayerJourney();
     initialiseGroups();
     const days = store.event.days || 1;
     let day = Math.min(store.event.playerPreviewDay || 1, days);
+    if (store.event.cancelledRounds?.["day" + day]) {
+      const next = isPlayerDevice() && eventDays().find(next => next > day &&
+        dayFieldIds(next).includes(String(store.cloud?.playerId)) && !eventDayComplete(next));
+      if (isPlayerDevice()) {
+        releaseRoundWakeLock();
+        endScorecardUpdateProtection();
+      }
+      if (!next) {
+        host.innerHTML = cancelledRoundHistory(day);
+        if (!isPlayerDevice()) {
+          host.insertAdjacentHTML("afterbegin", dayTabs("previewday", day));
+          host.querySelectorAll("[data-previewday]").forEach(button => {
+            button.onclick = () => {
+              store.event.playerPreviewDay = +button.dataset.previewday;
+              store.event.playerRoundMode = "preview";
+              renderPlayerExperience();
+            };
+          });
+        }
+        return;
+      }
+      day = store.event.playerPreviewDay = next;
+      store.event.playerRoundMode = "preview";
+      store.event.playerHolePos = 0;
+      writeLocalStore();
+    }
     if(store.event.locked && !course(store.event['course'+day])) {
       host.innerHTML='<div class="card"><h2>Published course card unavailable</h2><p>Reconnect and use Retry Sync to load this event’s saved course card. Scoring is paused so that another course or a newer master card cannot be used accidentally.</p></div>';
       return;
@@ -15353,7 +16115,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     if (isPlayerDevice() && store.event.finalResults?.confirmedAt) {
       const message = finalMessageForPlayer(selected);
-      host.innerHTML = `<div class="playerFinish"><img src="assets/away-golf-mascot-finish.png" alt="Away Golf golfer"><div><h1>${esc(message.heading)}</h1>${message.message ? `<h2>${esc(message.message)}</h2>` : ""}<p class="scoringCredit">${esc(message.scoringCredit)}</p></div></div>`;
+      host.innerHTML = `<div class="playerFinish"><figure class="playerFinishMascots" aria-hidden="true">${eventMascots(day, "assets/away-golf-mascot-finish.png")}</figure><div><h1>${esc(message.heading)}</h1>${message.message ? `<h2>${esc(message.message)}</h2>` : ""}<p class="scoringCredit">${esc(message.scoringCredit)}</p></div></div>`;
       return;
     }
     if (store.event.playerRoundMode === "ambrosePending") {
@@ -15382,7 +16144,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return;
     }
     if (isPlayerDevice() && !playerHasSeenWelcome(selected)) {
-      host.innerHTML = `<div class="playerWelcome"><div class="welcomeMascotWrap"><img src="away-golf-mascot-mini.png" alt="Away Golf golfer"></div><div class="welcomeWords"><small>AWAY GOLF</small><h1>Welcome, ${esc(playerFirstName(selected))}.</h1><h2>Glad you could join us!</h2><p>You’re playing in <b>${esc(store.event.name || "today’s Away Golf event")}</b>.</p><button class="startRoundBtn" id="continueFromWelcome">VIEW TODAY’S RULES</button></div></div>`;
+      host.innerHTML = `<div class="playerWelcome"><div class="welcomeMascotWrap" aria-hidden="true">${eventMascots(day)}</div><div class="welcomeWords"><small>AWAY GOLF</small><h1>Welcome, ${esc(playerFirstName(selected))}.</h1><h2>Glad you could join us!</h2><p>You’re playing in <b>${esc(store.event.name || "today’s Away Golf event")}</b>.</p><button class="startRoundBtn" id="continueFromWelcome">VIEW TODAY’S RULES</button></div></div>`;
       $("#continueFromWelcome").onclick = () =>
         openPlayerRulesFromWelcome(selected);
       return;
@@ -15449,7 +16211,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         store.event.locked && teeSelectionIsFinal(day) && ack && hcp != null && scoringOpen,
       ),
       rulesOpen = Boolean(store.event.playerRulesOpen);
-    const phonePreview = ` <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><img class="playerEventMascot" src="away-golf-mascot-mini.png" alt=""><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
+    const phonePreview = ` <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><span class="playerEventMascot" aria-hidden="true">${eventMascots(day)}</span><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
  <div class="eventUpdateBanner ${previewStage ? "preview" : "final"}"><b>${previewStage ? "Event Preview — details may change." : finalised ? "All Set ✓ — your scores are recorded. Time to play the 19th." : "All Set ✓ — Final event details received"}</b><span>${previewStage ? "Please check for and download the final event update the day before play." : `Updated ${esc(australianDateTime(store.event.finalUpdateAt || store.event.lockedAt || Date.now()))}`}</span></div>
  <div class="playerCard"><div class="playerCardTitle">YOUR GOLF</div><div class="playerFacts scheduleFacts"><div><small>Playing Tee</small><b>${previewStage ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : teeSelectionIsFinal(day) ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : "Awaiting"}</b></div><div><small>${handicapDisplay.label}</small><b>${esc(handicapDisplay.text)}</b></div><div><small>Starting Hole</small><b>${esc(startText)}</b></div><div><small>Tee Time</small><b>${esc(teeTime)}</b></div></div></div>
  <div class="playerCard"><div class="playerCardTitle"><strong>${esc(p.name)}</strong> — GROUP ${ctx.groupIndex + 1}</div><div class="phoneGroup">${groupNames.map((n) => `<div class="${n.name === "No Partner" ? "np" : ""} ${String(n.id) === selected ? "you" : ""} ${yellowBallOn && String(n.id) === String(openingYellowBallPlayer) ? "yellowBallTurn" : ""}">${esc(n.name)}</div>`).join("")}</div>${partner ? `<div class="phonePartner"><small>YOUR 4BBB PARTNER</small><b class="${isAffected ? "vpName" : ""}">${esc(partner.name)}${isAffected ? " (VP)" : ""}</b></div>` : ""}</div>
@@ -15572,7 +16334,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   window.addEventListener("online", () => { if (!$("#modalShade").classList.contains("open")) void syncMasterCourses(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("#modalShade").classList.contains("open")) void syncMasterCourses(); });
-  if ("serviceWorker" in navigator) {
+  if ("serviceWorker" in navigator && !window.AWAY_REVIEW_BUILD) {
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (reloadingForAppUpdate || !navigator.serviceWorker.controller) return;
       if (activeScorecardSession()) {
@@ -15590,5 +16352,729 @@ function estimateEventGa(handicap, rating, category, calculate) {
         return registration.update();
       })
       .catch(() => {});
+  }
+  function isMatchplay(event=store.event){return GolfMatchplayPlanning.isMatchplay(event);}
+  function mpTeeControls(day){
+    const event=W.event,together=GolfMatchplayPlanning.finalsTogether(event);
+    const select=(id,label,value)=>`<label>${label}<select id="${id}">${EVENT_TEES.map(tee=>
+      `<option value="${tee}" ${value===tee?'selected':''}>${EVENT_TEE_LABELS[tee]}</option>`).join('')}</select></label>`;
+    const tee=event.teeSelection?.['day'+day]||'back';
+    return select('mpTee'+day,together?'Men’s playing tee':'Playing tee',tee)+
+      (together?select('mpWomenTee'+day,'Women’s playing tee',event.teeSelectionByCategory?.['day'+day]?.women||tee):'');
+  }
+  function mpSetupFields(){
+    const p=GolfMatchplayPlanning.ensure(W.event);
+    const size=GolfMatchplayPlanning.fieldSize(W.event);
+    const fixed=Object.keys(p.connectedDraws||{}).length||Object.values(p.draws||{}).some(draw=>Object.values(draw.matches).some(GolfMatchplay.hasStarted));
+    const together=GolfMatchplayPlanning.finalsTogether(W.event);
+    const categories=p.categories==='both'?['men','women']:[p.categories];
+    const ungraded=GolfMatchplayPlanning.isUngraded(p);
+    return `<section class="card mpSetup"><h3>Match Play setup</h3>
+      <div class="mpSetupRow">
+        <label>Play with Handicaps<select id="mpFormat" ${fixed?'disabled':''}>
+          <option value="handicapped" ${p.format==='handicapped'?'selected':''}>Yes</option>
+          <option value="scratch" ${p.format==='scratch'?'selected':''}>No — play off scratch</option>
+        </select></label>
+        <label>Play in Grades<select id="mpPlayInGrades" ${fixed?'disabled':''}>
+          <option value="yes">Yes</option><option value="no" ${ungraded?'selected':''}>No</option>
+        </select></label>
+        <label>First playoff round<select id="mpFieldSize" ${fixed?'disabled':''}><option value="16" ${size===16?'selected':''}>Round of 16</option><option value="8" ${size===8?'selected':''}>Quarterfinals</option></select></label>
+        <label>Categories<select id="mpCategories" ${fixed?'disabled':''}>${[['men','Men'],['women','Ladies'],['both','Both Men and ladies']].map(([value,label])=>`<option value="${value}" ${p.categories===value?'selected':''}>${label}</option>`).join('')}</select></label>
+        <label>Hole Index<select id="mpIndex">
+          <option value="universal" ${p.indexSource==='universal'?'selected':''}>Use universal matchplay index</option>
+          <option value="club" ${p.indexSource==='club'?'selected':''}>Use club’s hole index</option>
+        </select></label>
+      </div>
+      ${!ungraded&&p.format==='scratch'&&p.categories==='both'? `<div class="mpSetupRow"><label>Club Championship finals<select id="mpFinalsMode" ${fixed?'disabled':''}><option value="separate">Played separately</option><option value="together" ${together?'selected':''}>Played together</option></select></label></div>`:''}
+      ${together?`<p class="hint">Women start in the quarterfinals with eight qualifiers per grade. On finals day tee times alternate by division, starting with the men’s and women’s 36-hole championship finals.</p>
+        <div class="mpSetupRow">${[[1,'Women’s quarterfinals'],[2,'Women’s semifinals']].map(([round,label])=>`<label>${label} date<input type="date" id="mpWomenDate${round}" value="${esc(p.womenRounds?.[round]?.date||'')}" ${fixed?'disabled':''}></label><label>${label} first tee time<input type="time" id="mpWomenTime${round}" value="${esc(p.womenRounds?.[round]?.time||'07:30')}" ${fixed?'disabled':''}></label>`).join('')}</div>`:''}
+      ${categories.map(category=>{
+        const count=ungraded?1:Number(p[category]);
+        const longCount=Math.min(count,GolfMatchplayPlanning.longGradeCount(p,category));
+        const label=category==='men'?'Men’s':'Ladies’';
+        const lengths=count===1?[[0,'18 holes'],[1,'36 holes']]:
+          Array.from({length:count+1},(_,n)=>[n,n]);
+        const shortCount=count-longCount;
+        const summary=longCount===0?'All play 18 holes':shortCount===0?'All play 36 holes':
+          shortCount===1?'1 grade plays 18 holes':`${shortCount} grades play 18 holes`;
+        return `<div class="mpSetupRow">
+          ${ungraded?'':`<label>${label} grades<select id="mpCount-${category}" ${fixed?'disabled':''}>${[1,2,3,4,5].map(n=>`<option value="${n}" ${count===n?'selected':''}>${n}</option>`).join('')}</select></label>`}
+          <div class="mpLengthField">
+            <label for="mpLength-${category}">${count===1?'Match Length':'How many grades play 36-hole matches?'}</label>
+            <div class="mpLengthChoice">
+              <select id="mpLength-${category}" ${count>1?`class="mpLengthCount" aria-describedby="mpLengthSummary-${category}"`:''}>${lengths.map(([n,option])=>`<option value="${n}" ${longCount===n?'selected':''}>${option}</option>`).join('')}</select>
+              ${count>1?`<span id="mpLengthSummary-${category}">${summary}</span>`:''}
+            </div>
+          </div>
+        </div>`;
+      }).join('')}
+      <p class="hint">${size} qualifiers${ungraded?'':` per ${together?'men’s ':''}grade`} plus up to five reserves. Set the playoff dates, courses and starting times below. Playoff Day 1 is ${size===16?"the Round of 16":"the quarterfinals"}.</p></section>`;}
+
+  function bindMpSetup(){
+    if(!isMatchplay(W.event))return;
+    const p=W.event.matchplay;
+    const update=change=>{
+      syncEventFields();
+      change();
+      syncMpInvites();
+      W.competitions=new Set(GolfMatchplayPlanning.enforce(W.event));
+      renderStep1();
+    };
+    for(const [id,key] of [['mpFormat','format'],['mpCategories','categories'],['mpIndex','indexSource']]){
+      const select=$('#'+id);
+      select.onchange=()=>update(()=>{p[key]=select.value;});
+    }
+    const grades=$('#mpPlayInGrades');
+    grades.onchange=()=>update(()=>{p.playInGrades=grades.value==='yes';delete p.draws;});
+    const finals=$('#mpFinalsMode');
+    if(finals)finals.onchange=()=>update(()=>{p.finalsMode=finals.value;delete p.draws;});
+    for(const round of [1,2]){
+      const date=$('#mpWomenDate'+round),time=$('#mpWomenTime'+round);
+      if(!date)continue;
+      date.onchange=time.onchange=()=>{
+        p.womenRounds??={};
+        p.womenRounds[round]={date:date.value,time:time.value};
+      };
+    }
+    const size=$('#mpFieldSize');
+    size.onchange=()=>update(()=>{
+      p.fieldSize=Number(size.value);
+      W.event.days=p.fieldSize===8?3:4;
+      delete p.draws;
+    });
+    const saveLongCounts=()=>{
+      p.longGrades??=Object.fromEntries(['men','women'].map(category=>[category,GolfMatchplayPlanning.longGradeCount(p,category)]));
+    };
+    for(const category of ['men','women']){
+      const count=$('#mpCount-'+category);
+      const length=$('#mpLength-'+category);
+      if(!length)continue;
+      if(count)count.onchange=()=>update(()=>{
+        saveLongCounts();
+        p[category]=Number(count.value);
+        p.longGrades[category]=GolfMatchplayPlanning.longGradeCount(p,category);
+      });
+      length.onchange=()=>update(()=>{
+        saveLongCounts();
+        p.longGrades[category]=Number(length.value);
+      });
+    }
+  }
+  function mpRecords(event){return GolfMatchplayPlanning.gradeList(event).flatMap(g=>event.matchplay.grades[g.id]?.players||[]);}
+  function syncMpInvites(){W.invites=new Map(mpRecords(W.event).filter(p=>!/^R/.test(String(p.seed))).map(p=>[p.id,'accepted']));W.event.fieldSize=GolfMatchplayPlanning.gradeList(W.event).reduce((total,g)=>total+GolfMatchplayPlanning.fieldSize(W.event,g.category),0);}
+  function renderMpPlayers(editSeed = '') {
+    const P = GolfMatchplayPlanning;
+    const plan = P.ensure(W.event);
+    const grades = P.gradeList(W.event);
+    let resized = false;
+    for (const entry of grades) {
+      const draft = plan.grades[entry.id];
+      if (!draft?.players || P.fieldSize(W.event,entry.category)!==8 || plan.connectedDraws?.[entry.id] ||
+          Object.values(plan.draws?.[entry.id]?.matches || {}).some(GolfMatchplay.hasStarted)) continue;
+      const selected = P.selectQuarterfinalQualifiers(draft.players);
+      if (selected===draft.players) continue;
+      draft.players=selected;
+      delete plan.draws?.[entry.id];
+      resized=true;
+    }
+    if (resized) syncMpInvites();
+    const g = grades.find(grade => grade.id === W.mpGrade) || grades[0];
+    W.mpGrade = g.id;
+    const grade = plan.grades[g.id] || {};
+    const size = P.fieldSize(W.event,g.category);
+    const hcp = plan.format === 'handicapped';
+    const gradeLocked = id => Boolean(plan.connectedDraws?.[id] ||
+      Object.values(plan.draws?.[id]?.matches || {}).some(GolfMatchplay.hasStarted));
+    const fixed = gradeLocked(g.id);
+    const records = grade.players || [];
+    const range = grade.range || GolfMatchplay.DEFAULT_GRADE_RANGES[g.number-1];
+    const slots = [...Array.from({length:size},(_,i)=>String(i+1)), ...['R1','R2','R3','R4','R5']];
+    const openSlots = slots.filter(seed=>!records.some(person=>person.seed===seed));
+    const editing = records.find(person=>person.seed===editSeed);
+    const recordLabel = ({name,registration}) => esc(registration ? `${name} (${registration})` : name);
+    const gradeLabel = entry => {
+      const entered = (plan.grades[entry.id]?.players || []).filter(person=>!person.seed.startsWith('R')).length;
+      const required = P.fieldSize(W.event,entry.category);
+      return `${entry.name}${entry.ungraded?' Event':''} - ${required} players required, ${entered} entered`;
+    };
+    const gradeSetting = plan.categories==='both'?'the number of grades for the relevant category':
+      plan.categories==='men'?'Men’s grades':'Ladies’ grades';
+    const qualifierColumns = hcp?['Seed','Name','Hcp','Qualifying score']:['Division','Seed','Name','Qualifying score'];
+
+    $('#wizardBody').innerHTML = `<h3>Club qualifiers and reserves</h3>
+      <p>Use the club’s approved qualifying leaderboard order for seeds and reserves.</p>
+      ${size===8?'<p class="hint">For a longer ranked list, seeds 1–8 qualify and the next three players become reserves.</p>':''}
+      ${grades.length>1?`<div class="mpGradeChoice" role="group" aria-label="Select a grade or field">
+        ${grades.map(entry=>`<button type="button" class="${entry.id===g.id?'primary':'soft'}" data-mp-grade="${entry.id}" aria-pressed="${entry.id===g.id}">${esc(gradeLabel(entry))}</button>`).join('')}
+      </div>`:`<p><b id="mpSingleGrade">${esc(gradeLabel(g))}</b></p>
+        ${g.ungraded||fixed?'':`<p class="hint">To add B Grade or more grades, go back to Event details and increase ${gradeSetting}.</p>`}`}
+      <label>Division name<input id="mpDivisionName" maxlength="80" value="${esc(g.ungraded?'Not Applicable':grade.name||g.name)}" ${g.ungraded||fixed?'disabled':''}></label>
+      <label>Handicap Range<select id="mpRange" ${!hcp||g.ungraded||fixed?'disabled':''}>${hcp&&!g.ungraded?
+        GolfMatchplay.DEFAULT_GRADE_RANGES.map((r,i)=>`<option value="${i}" ${range.min===r.min&&range.max===r.max?'selected':''}>${r.min==null?'Up to '+r.max+' (including scratch / plus)':r.min+'–'+r.max}</option>`).join(''):
+        '<option>Not Applicable</option>'}</select></label>
+      ${fixed?'<p>The playoff list is locked. Use the draw to manage replacements.</p>':`
+        <details id="mpDatabaseEntry" ${W.mpManualEntry||editSeed?'':'open'}>
+          <summary>Select from Player Database</summary>
+          ${openSlots.length?`<p class="hint">Select players in qualifying order. They fill the available seeds first then reserve places.</p>
+          <div class="mpDatabaseColumns">
+            <section class="mpDatabasePanel" aria-labelledby="mpSavedPlayersHeading">
+              <h4 id="mpSavedPlayersHeading">Available players</h4>
+              <label>Search (optional)<input type="search" id="mpDatabaseSearch" placeholder="Name or GolfLink"></label>
+              <div id="mpDatabaseList" role="group" aria-labelledby="mpSavedPlayersHeading"></div>
+            </section>
+            <form id="mpDatabaseForm" class="mpDatabasePanel" aria-labelledby="mpSelectedPlayersHeading">
+              <h4 id="mpSelectedPlayersHeading">Selected players</h4>
+              <div id="mpDatabaseSelection"><p class="hint">Choose Select beside a player to assign a seed.</p></div>
+              <button type="submit" class="primary" disabled>Add selected players</button>
+              <p id="mpDatabaseError" role="alert"></p>
+            </form>
+          </div>`:'<p>All seeds and reserve places are filled.</p>'}
+        </details>
+        <details ${!W.mpManualEntry?'open':''} id="mpPasteEntry">
+          <summary>Paste the club’s list</summary>
+          <p class="hint">Paste tab-separated Excel cells <b>${qualifierColumns.join(' · ')}</b>. ${hcp?'Use the playing handicap.':'Use the division names shown above to import one or more divisions.'} Qualifying score is optional. Include a column heading for any GolfLink / Registration No. Use R1–R5 for reserves.</p>
+          <label>Club qualifier list<textarea id="mpPaste" rows="5" placeholder="${qualifierColumns.join('&#9;')}">${esc(W.mpPendingPaste?.[g.id])}</textarea></label>
+          <button type="button" class="primary" id="mpImport">Import club list</button>
+          <p id="mpImportError" role="alert"></p>
+        </details>
+        <details ${W.mpManualEntry?'open':''} id="mpManualEntry">
+          <summary>Enter players manually</summary>
+          ${editing||openSlots.length?`<form id="mpManualPlayer">
+            <div class="mpSetupRow">
+              <label>Seed<select name="seed">${(editing?[editing.seed]:openSlots).map(seed=>`<option>${seed}</option>`).join('')}</select></label>
+              <label>Player name<input name="playerName" required value="${esc(editing?.name)}"></label>
+              ${hcp?`<label>Playing handicap<input name="handicap" required value="${editing?.handicap!=null?GolfMatchplay.formatHcp(editing.handicap):''}"></label>`:''}
+              <label>GolfLink / Registration No (optional)<input name="registration" value="${esc(editing?.registration)}"></label>
+              <label>Qualifying total (optional)<input name="score" value="${esc(editing?.score)}"></label>
+            </div>
+            <button class="primary" type="submit">${editing?'Save player':'Add player'}</button>
+            ${editing?'<button class="soft" type="button" id="mpCancelEdit">Cancel edit</button>':''}
+            <p id="mpManualError" role="alert"></p>
+          </form>`:'<p>All seeds and reserve places are filled. Use Edit in the list below to change a player.</p>'}
+        </details>`}
+      <p id="mpImportStatus" role="status"></p>
+      <div class="mpTableWrap"><table class="mpTable mpQualifierTable">
+        <thead><tr><th>Seed</th><th>Player</th>${hcp?'<th>Playing Hcp</th>':''}<th>Qualifying total</th><th>Status</th>${fixed?'':'<th>Actions</th>'}</tr></thead>
+        <tbody>${records.map(person=>`<tr><td>${esc(person.seed)}</td><td>${recordLabel(person)}</td>
+          ${hcp?`<td>${person.handicap==null?'—':GolfMatchplay.formatHcp(person.handicap)}</td>`:''}
+          <td>${esc(person.score)}</td><td>${person.seed.startsWith('R')?'Reserve':'Accepted'}</td>
+          ${fixed?'':`<td><button type="button" class="soft" data-mp-edit="${esc(person.seed)}" aria-label="Edit ${esc(person.name)}">Edit</button>
+          <button type="button" class="soft" data-mp-remove="${esc(person.seed)}" aria-label="Remove ${esc(person.name)}">Remove</button></td>`}</tr>`).join('')}</tbody>
+      </table></div><p id="mpRangeWarning" class="mpWarning"></p>`;
+
+    $$('[data-mp-grade]').forEach(button=>button.onclick=()=>{
+      W.mpGrade=button.dataset.mpGrade;
+      renderMpPlayers();
+      $(`[data-mp-grade="${W.mpGrade}"]`)?.focus();
+    });
+    $('#mpDivisionName').onchange = event=>{
+      (plan.grades[g.id] ||= {}).name=event.target.value.trim();
+      const renamed=P.gradeList(W.event).find(entry=>entry.id===g.id);
+      if(plan.draws?.[g.id])plan.draws[g.id].config.division=renamed.name;
+      const label=$(`[data-mp-grade="${g.id}"]`) || $('#mpSingleGrade');
+      label.textContent=gradeLabel(renamed);
+    };
+    $('#mpRange').onchange = event=>{
+      (plan.grades[g.id] ||= {}).range={...GolfMatchplay.DEFAULT_GRADE_RANGES[Number(event.target.value)]};
+      mpShowRangeWarning();
+    };
+    mpShowRangeWarning();
+    if(fixed)return;
+
+    const withPlayerId = (row,target=g) => {
+      const prefix = plan.importKey ||= uid();
+      const id = plan.grades[target.id]?.players?.find(person=>person.seed===row.seed)?.id || `mp-${prefix}-${target.id}-${row.seed}`;
+      return {...row,id,gender:target.category==='women'?'female':'male',gaCategory:target.category};
+    };
+    const saveGrades = entries => {
+      const seedPosition = seed => seed.startsWith('R')?100+Number(seed.slice(1)):Number(seed);
+      for(const {grade:target,players} of entries){
+        (plan.grades[target.id] ||= {}).players=players.sort((a,b)=>seedPosition(a.seed)-seedPosition(b.seed));
+        delete plan.draws?.[target.id];
+      }
+      syncMpInvites();
+      renderMpPlayers();
+    };
+    const save = players => saveGrades([{grade:g,players}]);
+    const databaseForm=$('#mpDatabaseForm');
+    if(databaseForm)bindMpDatabasePicker(databaseForm,openSlots,hcp,size,players=>save([...records,...players.map(row=>withPlayerId(row))]));
+    const paste=$('#mpPaste');
+    paste.oninput=()=>{(W.mpPendingPaste ||= {})[g.id]=paste.value;};
+    $('#mpImport').onclick = ()=>{
+      try{
+        const entries=P.parseClubQualifierList(paste.value,W.event,g);
+        const locked=entries.find(entry=>gradeLocked(entry.grade.id));
+        if(locked)throw Error(locked.grade.name+' is locked. Use the draw to manage replacements.');
+        if(W.mpPendingPaste)delete W.mpPendingPaste[g.id];
+        W.mpManualEntry=false;
+        if(!entries.some(entry=>entry.grade.id===g.id))W.mpGrade=entries[0].grade.id;
+        saveGrades(entries.map(entry=>({...entry,players:entry.players.map(row=>withPlayerId(row,entry.grade))})));
+        $('#mpImportStatus').textContent='Imported '+entries.map(({grade:target,players})=>
+          target.name+' ('+players.filter(person=>!person.seed.startsWith('R')).length+' qualifiers)').join(', ')+'.';
+      }catch(error){$('#mpImportError').textContent=error.message;}
+    };
+    const form=$('#mpManualPlayer');
+    if(form)form.onsubmit=event=>{
+      event.preventDefault();
+      const values=new FormData(form);
+      try{
+        const player=P.parseQualifier({seed:values.get('seed'),name:values.get('playerName'),
+          handicap:values.get('handicap'),registration:values.get('registration'),score:values.get('score')},hcp,size);
+        if(editing?.sourcePlayerId && player.name===editing.name && player.registration===editing.registration)
+          player.sourcePlayerId=editing.sourcePlayerId;
+        W.mpManualEntry=true;
+        save([...records.filter(person=>person.seed!==player.seed),withPlayerId(player)]);
+        $('#mpManualPlayer [name="playerName"]')?.focus();
+      }catch(error){$('#mpManualError').textContent=error.message;}
+    };
+    if($('#mpCancelEdit'))$('#mpCancelEdit').onclick=()=>renderMpPlayers();
+    $$('[data-mp-edit]').forEach(button=>button.onclick=()=>{
+      W.mpManualEntry=true;
+      renderMpPlayers(button.dataset.mpEdit);
+      $('#mpManualPlayer [name="playerName"]')?.focus();
+    });
+    $$('[data-mp-remove]').forEach(button=>button.onclick=()=>{
+      const player=records.find(person=>person.seed===button.dataset.mpRemove);
+      if(confirm('Remove '+player.name+' from the playoff list?'))
+        save(records.filter(person=>person!==player));
+    });
+  }
+  function mpShowRangeWarning(){const p=W.event.matchplay,g=GolfMatchplayPlanning.gradeList(W.event).find(g=>g.id===W.mpGrade),grade=p.grades[g.id]||{},range=grade.range||GolfMatchplay.DEFAULT_GRADE_RANGES[g.number-1],issues=p.format==='handicapped'&&!g.ungraded?(grade.players||[]).filter(p=>range.min!=null&&p.handicap<range.min||range.max!=null&&p.handicap>range.max):[];if($('#mpRangeWarning'))$('#mpRangeWarning').textContent=issues.length?'Outside this grade’s handicap range: '+issues.map(p=>p.name+' ('+GolfMatchplay.formatHcp(p.handicap)+')').join(', '):'';}
+  function bindMpDatabasePicker(form,openSlots,handicapped,size,save) {
+    const P=GolfMatchplayPlanning;
+    const entered=mpRecords(W.event);
+    const roster=activePlayers().filter(p=>!p.system && playerMatchesEventRoster(p,W.event))
+      .map(p=>({id:String(p.id),name:p.name,registration:p.noOfficialHandicap?'':String(p.golfLink||'').trim()}))
+      .filter(p=>p.name?.trim());
+    const players=new Map(roster.filter(p=>!entered.some(row=>P.sameSavedPlayer(p,row))).map(p=>[p.id,p]));
+    const selected=new Map();
+    const search=$('#mpDatabaseSearch'),list=$('#mpDatabaseList'),selection=$('#mpDatabaseSelection');
+    const error=$('#mpDatabaseError'),add=form.querySelector('button[type="submit"]');
+    const renderList=()=>{
+      const query=search.value.trim().toLowerCase();
+      const matches=[...players.values()].filter(p=>!selected.has(p.id) && `${p.name} ${p.registration}`.toLowerCase().includes(query));
+      const empty= !roster.length?'This browser has no saved players. Add players on the Players page or paste a qualifying list below.':
+        query?'No available players match your search.':'All available saved players have been selected or entered.';
+      list.innerHTML=matches.length?matches.map(p=>`<div class="mpDatabasePlayer">
+        <span>${esc(p.name)}${p.registration?` <small>(${esc(p.registration)})</small>`:''}</span>
+        <button type="button" class="soft" data-mp-select="${esc(p.id)}" aria-label="Select ${esc(p.name)}${p.registration?' ('+esc(p.registration)+')':''}">Select</button></div>`).join(''):
+        `<p class="hint">${empty}</p>`;
+    };
+    const renderSelection=()=>{
+      selection.innerHTML=selected.size?`<p class="mpDatabaseCount">${selected.size} selected</p>
+        <table aria-labelledby="mpSelectedPlayersHeading">
+          <thead><tr><th scope="col">Seed</th><th scope="col">Player</th>${handicapped?'<th scope="col">Playing Hcp</th>':''}<th scope="col">Actions</th></tr></thead>
+          <tbody>${[...selected].map(([id,handicap],index)=>{
+            const name=esc(players.get(id).name);
+            return `<tr><td>${esc(openSlots[index])}</td><th scope="row">${name}</th>
+              ${handicapped?`<td><input aria-label="Playing handicap for ${name}" data-mp-handicap="${esc(id)}" value="${esc(handicap)}" required></td>`:''}
+              <td><button type="button" class="soft" data-mp-unselect="${esc(id)}" aria-label="Remove ${name} from selection">Remove</button></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>`:'<p class="hint">Choose Select beside a player to assign a seed.</p>';
+      add.disabled=!selected.size;
+    };
+    search.oninput=renderList;
+    list.onclick=event=>{
+      const id=event.target.closest('[data-mp-select]')?.dataset.mpSelect;
+      if(!players.has(id)||selected.has(id))return;
+      error.textContent='';
+      if(selected.size===openSlots.length){
+        error.textContent='All available seed and reserve places are selected.';
+        return;
+      }
+      const registration=players.get(id).registration;
+      if(registration && [...selected.keys()].some(other=>players.get(other).registration===registration)){
+        error.textContent='A player with this GolfLink number is already selected.';
+        return;
+      }
+      const buttons=[...list.querySelectorAll('[data-mp-select]')];
+      const position=buttons.findIndex(button=>button.dataset.mpSelect===id);
+      selected.set(id,'');
+      renderList();
+      renderSelection();
+      const remaining=list.querySelectorAll('[data-mp-select]');
+      (remaining[Math.min(position,remaining.length-1)]||add).focus({preventScroll:true});
+    };
+    selection.onclick=event=>{
+      const id=event.target.closest('[data-mp-unselect]')?.dataset.mpUnselect;
+      if(!selected.delete(id))return;
+      error.textContent='';
+      renderList();
+      renderSelection();
+      ([...list.querySelectorAll('[data-mp-select]')].find(button=>button.dataset.mpSelect===id)||search).focus();
+    };
+    selection.oninput=event=>{
+      const id=event.target.dataset.mpHandicap;
+      if(id!==undefined)selected.set(id,event.target.value);
+    };
+    form.onsubmit=event=>{
+      event.preventDefault();
+      error.textContent='';
+      try{
+        if(!selected.size)return;
+        const additions=[...selected].map(([id,handicap],index)=>
+          ({...P.parseQualifier({...players.get(id),seed:openSlots[index],handicap},handicapped,size),sourcePlayerId:id}));
+        save(additions);
+        const nextDetails=$('#mpDatabaseEntry');
+        nextDetails.open=true;
+        nextDetails.querySelector('summary').focus();
+      }catch(reason){error.textContent=reason.message;}
+    };
+    renderList();
+  }
+  function renderMatchPlayMessages(){
+    const settings=W.event.matchplay.tvMessages||={};
+    const fields=[['opening','Opening Message'],['closing','Closing Message']];
+    $('#wizardBody').innerHTML=`<section class="mpOrganiserMessages">
+      <h3>Organiser’s Message</h3>
+      <p>These messages appear on the full-screen TV leaderboard.</p>
+      ${fields.map(([key,label])=>{
+        const value=settings[key]||{};
+        return `<fieldset><legend>${label}</legend>
+          <label><input type="radio" name="mp-message-${key}" value="yes" ${value.enabled?'checked':''}> Yes</label>
+          <label><input type="radio" name="mp-message-${key}" value="no" ${value.enabled?'':'checked'}> No</label>
+          <label for="mp-message-${key}">Message text</label>
+          <textarea id="mp-message-${key}" rows="5" maxlength="1200" ${value.enabled?'':'disabled'}>${esc(value.text||'')}</textarea>
+          <p class="hint">${key==='opening'?'Shows from 30 minutes before the first tee time on Day 1.':'Shows after the final winners have been displayed for 30 seconds.'}</p>
+        </fieldset>`;
+      }).join('')}
+    </section>`;
+    for(const [key] of fields){
+      const value=settings[key]||={enabled:false,text:''};
+      const input=$('#mp-message-'+key);
+      input.oninput=()=>{value.text=input.value;};
+      $$('input[name="mp-message-'+key+'"]').forEach(choice=>choice.onchange=()=>{
+        value.enabled=choice.value==='yes';
+        input.disabled=!value.enabled;
+        if(value.enabled)input.focus();
+      });
+    }
+  }
+
+  function matchPlayTvMessages(event){
+    const messages={};
+    for(const [key,label] of [['opening','Opening Message'],['closing','Closing Message']]){
+      const value=event.matchplay.tvMessages?.[key];
+      if(!value?.enabled)continue;
+      const text=value.text?.trim();
+      if(!text)throw Error('Enter your '+label+' on the NTP setup page or choose No.');
+      messages[key]=text.slice(0,1200);
+    }
+    return Object.keys(messages).length?messages:undefined;
+  }
+
+  async function openConnectedMatchPlayScoring(event){
+    const button=$('#mpOpenScoring'),status=$('#mpOpenScoringStatus');
+    button.disabled=true;
+    try{
+      const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'open_scoring',ids:Object.values(event.matchplay.connectedDraws||{})})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||'Scoring could not be opened.');
+      status.textContent='Opening-round scoring is open on connected devices.';
+    }catch(error){status.textContent=error.message;button.disabled=false;}
+  }
+
+  function renderMpCompetitions(){GolfMatchplayPlanning.enforce(W.event);W.competitions=new Set(['matchplay']);W.benefits={};$('#wizardBody').innerHTML=`<h3>Match Play</h3><p>${W.event.matchplay.format==='scratch'?'Scratch':'Handicapped'} knockout event.</p>`;}
+  function mpBuildDraws(event){GolfMatchplayPlanning.validate(event);matchPlayTvMessages(event);const p=event.matchplay;p.draws||={};for(const g of GolfMatchplayPlanning.gradeList(event)){const size=GolfMatchplayPlanning.fieldSize(event,g.category);const records=p.grades[g.id].players,old=p.draws[g.id];if(old&&(Object.values(old.matches).some(GolfMatchplay.hasStarted)||(p.localReview&&old.config.scheduled===g.scheduled&&old.seats.length===size)))continue;const state=GolfMatchplay.sampleDivision(g.scheduled,size);const schedule=Array.from({length:4},(_,r)=>{
+      const day=GolfMatchplayPlanning.roundDay(event,r);
+      return GolfMatchplayPlanning.roundSchedule(event,g,r,eventDate(day,event),startTimesFor(event,day)[0],teeIntervalsFor(event,day)[0]);
+    });if(GolfMatchplayPlanning.finalsTogether(event)&&g.category==='women'&&
+      (!p.womenRounds?.[1]?.date||!p.womenRounds?.[2]?.date||schedule[1].date>=schedule[2].date||schedule[2].date>=schedule[3].date))
+      throw Error('Set the women’s quarterfinal and semifinal dates in order before the shared final.');
+    state.config={...state.config,title:event.name,division:g.name,format:p.format,scheduled:g.scheduled,requireTurnConfirmation:true,indexSource:p.indexSource,universalIndex:[...GolfMatchplay.UNIVERSAL_INDEX],dates:schedule.map(round=>round.date),times:schedule.map(round=>round.time),intervals:Array.from({length:4},(_,r)=>teeIntervalsFor(event,GolfMatchplayPlanning.roundDay(event,r))[0]),tee:EVENT_TEE_LABELS[event.teeSelection?.day1||'back'],course:course(event.course1)?.name||'Course'};if(p.indexSource==='club')state.config.clubIndex=GolfMatchplay.primaryClubIndex(courseScorecard(course(event.course1),event.teeSelection?.day1||'back',false,g.category)?.index);state.config.roundSettings=Array.from({length:4},(_,r)=>{const {day,date,scheduled}=schedule[r],tee=event.teeSelectionByCategory?.['day'+day]?.[g.category]||event.teeSelection?.['day'+day]||'back',c=course(event['course'+day]||event.course1),card=courseScorecard(c,tee,false,g.category);return {day,courseId:c?.id,courseName:c?.name,tee,teeLabel:c?.teeDetails?.[tee]?.colour==='Black'?'Black Markers':tee==='back'?'Back Markers':EVENT_TEE_LABELS[tee]+' Markers',date,scheduled,startMethod:startMethodFor(event,day),startHoles:startHolesFor(event,day),startHole:startHolesFor(event,day)[0],par:[...(card?.par||[])],metres:[...(card?.metres||[])],clubIndex:p.indexSource==='club'?GolfMatchplay.primaryClubIndex(card?.index):null};});state.players=records.map(row=>({id:row.id,name:row.name,registrationNo:row.registration,playingHcp:row.handicap,gender:row.gender,total:row.score,seed:/^R/.test(row.seed)?null:Number(row.seed),status:/^R/.test(row.seed)?'standby':'accepted'}));state.seats=Array.from({length:size},(_,i)=>records.find(p=>p.seed===String(i+1)).id);state.reserveOrder=records.filter(p=>/^R/.test(p.seed)).sort((a,b)=>Number(a.seed.slice(1))-Number(b.seed.slice(1))).map(p=>p.id);state.published=old?.published??false;if(old){state.audit=old.audit||[];state.players.push(...old.players.filter(player=>player.status==='withdrawn'&&!state.players.some(current=>current.id===player.id)));}GolfMatchplay.freezeQualifyingHandicaps(state);p.draws[g.id]=state;}return p.draws;}
+  function renderMpReview(){try{GolfMatchplayPlanning.validate(W.event);}catch(error){$('#wizardBody').innerHTML=`<h3>Review Match Play</h3><p class="mpWarning">${esc(error.message)}</p><p>Return to Select players to complete qualifying.</p>`;return;}$('#wizardBody').innerHTML=`<h3>Match Play plan ready</h3><p><b>${esc(W.event.name)}</b> · ${W.event.matchplay.format==='scratch'?'Scratch':'Handicapped'}</p>${eventDays(W.event).map(day=>`<p>Day ${day} · ${esc(australianDate(eventDate(day,W.event)))} · ${esc(course(W.event['course'+day])?.name||'Course')} · ${startTimesFor(W.event,day)[0]}</p>`).join('')}<p>${GolfMatchplayPlanning.gradeList(W.event).map(g=>`${esc(g.name)} (${g.scheduled} holes)`).join(' · ')}</p><p>Save the event plan and fixed draw, then try player joining and scoring on this device. Publish the saved draw to the connected test for shared scoring.</p><button class="primary" id="mpSavePlan">Save Match Play plan and create draw</button>`;$('#mpSavePlan').onclick=()=>{try{mpBuildDraws(W.event);syncMpInvites();finishEvent();}catch(error){alert(error.message);}};}
+  function openMatchPlayReplacement(gradeId) {
+    const event = store.event;
+    const M = GolfMatchplay;
+    const P = GolfMatchplayPlanning;
+    const draw = event.matchplay.draws[gradeId];
+    const reserve = M.availableReserves(draw)[0];
+    const players = P.replaceablePlayers(draw,M);
+    $("#modalContent").innerHTML = `<h2>Replace Player</h2>
+      <p><b>${esc(draw.config.division)}</b> · Round of 16</p>
+      ${reserve && players.length ? `<label>Withdrawing player<select id="mpWithdrawal">
+        <option value="">Choose a player</option>${players.map(player=>`<option value="${esc(player.id)}">${player.seed}. ${esc(player.name)}</option>`).join("")}
+      </select></label>
+      <p>Next reserve <b>${esc(reserve.name)}</b> will take the withdrawn player’s place in the draw.</p>` :
+      `<p>${reserve ? "All Round of 16 matches have started." : "There are no available reserves in this grade."}</p>`}
+      <div class="rowBtns">${reserve && players.length ? '<button class="primary" id="mpConfirmReplacement" disabled>Confirm Replacement</button>':""}
+      <button class="soft" id="mpCloseReplacement">Close</button></div><p id="mpReplacementStatus" role="status"></p>`;
+    $("#modalShade").classList.add("open");
+    const close = () => $("#modalShade").classList.remove("open");
+    $("#mpCloseReplacement").onclick = close;
+    const select = $("#mpWithdrawal");
+    if (!select) return;
+    const confirm = $("#mpConfirmReplacement");
+    select.onchange = () => confirm.disabled = !select.value;
+    confirm.onclick = () => {
+      const nextEvent = structuredClone(event);
+      try {
+        P.replaceRoundOf16Player(nextEvent, gradeId, select.value, M);
+        store.event = nextEvent;
+        if (!persistStore()) {
+          store.event = event;
+          captureCurrentEvent();
+          throw Error("The replacement could not be saved. Please try again.");
+        }
+        close();
+        renderMpTeams();
+      } catch (error) {
+        $("#mpReplacementStatus").textContent = error.message;
+      }
+    };
+  }
+  function renderMpTeams(){const host=$('#teamsAdmin'),event=store.event,p=event.matchplay;if(event.pastEventReadOnly||awayMatchplayEnabled()&&store.cloud?.eventId){renderAwayMatchplayControls(host);return;}$('#teamsPageHeading').textContent='Match Play — Fixed Draw';if($('.teamsInstructions'))$('.teamsInstructions').textContent='Fixed knockout pairings, tee times and grade draws.';let draws;try{draws=mpBuildDraws(event);}catch(error){host.innerHTML=`<div class="card"><h3>Complete the qualifying list</h3><p>${esc(error.message)}</p><button id="mpEditPlan" class="primary">Edit event plan</button></div>`;$('#mpEditPlan').onclick=reopenEventPlan;return;}const grades=GolfMatchplayPlanning.gradeList(event);const id=grades.some(g=>g.id===p.activeGrade)?p.activeGrade:grades[0].id;p.activeGrade=id;const state=draws[id],opening=GolfMatchplay.firstRound(state),connected=Object.keys(p.connectedDraws||{}).length;host.innerHTML=`<div class="card"><h3>${esc(event.name)}</h3><p>Two matches per tee group. Position in the draw is fixed when tee times are assigned.</p>${window.AWAY_REVIEW_BUILD?'<p class="mpWarning">Development review: player joining and scoring save on this device. Use Publish to connected test for shared scoring.</p>':''}${connected?'<p class="hint">This draw has a published connected copy. To change the setup for a new test, duplicate the event in My Events.</p>':""}<label>Grade<select id="mpDrawGrade">${grades.map(g=>`<option value="${g.id}" ${g.id===id?'selected':''}>${esc(g.name)} · ${draws[g.id].config.scheduled} holes</option>`).join('')}</select></label><button class="soft" id="mpEditPlan" ${connected?"disabled":""}>← Back to event setup</button><button class="soft" id="mpReplacePlayer" ${p.connectedDraws?.[id]?"disabled":""}>Replace Player</button><button class="soft" id="mpEditPreferredLies" ${connected?"disabled":""}>Edit Preferred Lies</button>${window.AWAY_MATCHPLAY_RELEASE===true?'':'<button class="primary" id="mpTryJourney">Try player joining and scoring</button>'}${connected?'<button class="soft" id="mpOpenScoring">Open Scoring</button><p id="mpOpenScoringStatus" role="status"></p>':''}${window.AWAY_REVIEW_BUILD?`<button class="primary" id="mpPublishDraw">${p.connectedDraws?.[id]?'Show connected scoring links':'Publish to connected test'}</button><p id="mpPublishStatus" role="status"></p>`:''}</div><div class="mpDraw" style="grid-template-columns:repeat(${4-opening},minmax(200px,1fr))">${GolfMatchplay.ROUNDS.map((round,r)=>r<opening?"":`<section><h3>${round}</h3><p>${esc(state.config.dates[r])} · ${state.config.times[r]}</p><div class="mpDrawMatches" style="grid-template-rows:repeat(${state.seats.length},100px)">${Array.from({length:8/2**r},(_,m)=>`<div class="mpDrawSlot" style="grid-row:span ${2**(r+1-opening)}"><article class="card" data-mp-round="${r}"><small>Match ${m+1} · ${GolfMatchplay.teeTime(state,r,m)}</small>${GolfMatchplay.opponents(state,GolfMatchplay.keyFor(r,m)).map((pid,side)=>{const person=GolfMatchplay.getPlayer(state,pid);return `<p>${person?`<b>${person.seed}. ${esc(person.name)}</b>${p.format==='handicapped'?`<br>Hcp ${GolfMatchplay.formatHcp(person.playingHcp)}`:''}`:`Winner of ${r===1?'R16':r===2?'QF':'SF'} ${m*2+side+1}`}</p>`;}).join('')}</article></div>`).join('')}</div></section>`).join('')}</div><section class="card"><h3>${GolfMatchplay.ROUNDS[opening]} tee groups</h3>${GolfMatchplayPlanning.seededGroups(p.grades[id].players,state.seats.length).map((ids,i)=>`<p><b>Group ${i+1} · ${GolfMatchplay.teeTime(state,opening,i)}</b><br>${ids.map(pid=>esc(GolfMatchplay.getPlayer(state,pid).name)).join(' · ')}</p>`).join('')}</section>`;if(awayMatchplayEnabled()&&!store.cloud?.eventId){const publish=document.createElement('button');publish.className='primary';publish.textContent='Publish Match Play';publish.onclick=publishAwayMatchplay;host.querySelector('.card').append(publish);}$('#mpDrawGrade').onchange=()=>{p.activeGrade=$('#mpDrawGrade').value;renderMpTeams();};$('#mpEditPlan').onclick=()=>reopenEventPlan(true);$('#mpReplacePlayer').onclick=()=>openMatchPlayReplacement(id);$('#mpEditPreferredLies').onclick=openMatchPlayPreferredLies;if($('#mpOpenScoring'))$('#mpOpenScoring').onclick=()=>openConnectedMatchPlayScoring(event);if($('#mpPublishDraw'))$('#mpPublishDraw').onclick=()=>publishMatchPlayReview(event,id,state);if($('#mpTryJourney'))if($('#mpTryJourney'))$('#mpTryJourney').onclick=()=>{mpEnableLocalReview();nav('scorePage');};}
+
+
+  async function publishMatchPlayReview(event,gradeId){
+    const plan=event.matchplay,button=$('#mpPublishDraw'),status=$('#mpPublishStatus');
+    const grades=GolfMatchplayPlanning.gradeList(event);
+    const selected=grades.find(grade=>grade.id===gradeId);
+    const together=GolfMatchplayPlanning.finalsTogether(event);
+    const divisionGroup=plan.format==='scratch'
+      ? grades.filter(grade=>together||grade.category===selected.category) : [selected];
+    // Connected draws from earlier reviews have independent links and may already have scores.
+    const hasLegacyDraw=divisionGroup.some(grade=>plan.connectedDraws?.[grade.id]&&!plan.connectedChampionship?.[grade.id]);
+    const scope=hasLegacyDraw?[selected]:divisionGroup;
+    const ids=plan.connectedDraws||={};
+    button.disabled=true;
+    try {
+      const pending=scope.filter(grade=>!ids[grade.id]).map(grade=>{
+        const state=plan.draws[grade.id],config=state.config;
+        const draw={
+          title:event.name,tvMessages:matchPlayTvMessages(event),division:config.division,grade:{category:grade.category,number:grade.number},fieldSize:state.seats.length,format:config.format,
+          scheduled:config.scheduled,course:config.course,tee:config.tee,dates:config.dates,
+          times:config.times,intervals:config.intervals,indexSource:config.indexSource,playoff:config.playoff,
+          timeZone:event.timeZone||Intl.DateTimeFormat().resolvedOptions().timeZone,
+          qualifiers:state.seats.map(id=>{
+            const {name,playingHcp}=GolfMatchplay.getPlayer(state,id);
+            return {name,playingHcp};
+          }),
+          rounds:config.roundSettings.map((round,index)=>connectedReviewRound(event,round,index,grade.category)),
+        };
+        if(scope.length>1)draw.championship={
+          sourceId:workspaceIdFor(event),mode:together?'together':selected.category,
+          category:grade.category,number:grade.number,count:scope.length
+        };
+        return {grade,state,draw};
+      });
+      if(pending.length){
+        const courses=pending.map(({grade,state,draw})=>{
+          const opening=GolfMatchplay.firstRound(state);
+          return grade.name+'\n'+draw.rounds.slice(opening).map(({courseName,teeLabel},index)=>
+            `${GolfMatchplay.ROUNDS[index+opening]}: ${courseName} · ${teeLabel}`).join('\n');
+        }).join('\n\n');
+        if(!confirm(`Check selected course(s) and tees for ${event.name}\n\n${courses}\n\nPublish to the connected test?`))return;
+        status.textContent='Publishing the connected draw…';
+        for(const {grade,draw} of pending){
+          const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action:'publish_draw',sourceId:workspaceIdFor(event)+'-'+grade.id,draw})});
+          const result=await response.json();
+          if(!response.ok||!/^draw-[0-9a-f]{24}$/.test(result.drawId))throw Error(result.error||'The draw could not be published.');
+          ids[grade.id]=result.drawId;
+          if(draw.championship)(plan.connectedChampionship||={})[grade.id]=true;
+          if(store.event===event)persistStore();
+        }
+      }
+      const playerLinks=scope.map(grade=>`<a href="/connected-review?draw=${encodeURIComponent(ids[grade.id])}" target="_blank" rel="noopener">${esc(scope.length===1?'Open connected draw':grade.name+' player link')}</a>`).join(' · ');
+      const spectator=scope.length===1?`draw=${encodeURIComponent(ids[gradeId])}&amp;view=spectator`:
+        `championship=${encodeURIComponent(scope.map(grade=>ids[grade.id]).join(','))}`;
+      status.innerHTML=`${playerLinks}<br><a href="/connected-review?${spectator}" target="_blank" rel="noopener">Open spectator leaderboard</a><br>Open links on devices signed in to this ChatGPT account.`;
+      if(scope.length===1&&!plan.connectedChampionship?.[gradeId])
+        await showConnectedMatchPlayClosure(status,ids[gradeId]);
+      button.textContent='Show connected scoring links';
+      if(!$('#mpOpenScoring')){
+        const open=document.createElement('button'),notice=document.createElement('p');
+        open.id='mpOpenScoring';open.className='soft';open.textContent='Open Scoring';
+        notice.id='mpOpenScoringStatus';notice.setAttribute('role','status');
+        open.onclick=()=>openConnectedMatchPlayScoring(event);
+        button.after(open,notice);
+      }
+      for(const id of ['#mpEditPlan','#mpReplacePlayer','#mpEditPreferredLies']){
+        const control=$(id);
+        if(control&&store.event===event)control.disabled=true;
+      }
+    } catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  }
+
+  async function showConnectedMatchPlayClosure(host,drawId){
+    const section=document.createElement('section');
+    const message=document.createElement('p');
+    const button=document.createElement('button');
+    button.className='soft';
+    button.hidden=true;
+    button.textContent='Close and archive Match Play';
+    section.append(message,button);
+    host.append(section);
+    async function request(action){
+      const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action,drawId})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error);
+      return result;
+    }
+    function show({ready,archivedAt}){
+      button.hidden=!!archivedAt||!ready;
+      message.textContent=ready?'The final result is confirmed.':'Confirm the final before closing the event. Reopen these links to refresh.';
+      if(archivedAt){
+        message.textContent='Past Events';
+        const link=document.createElement('a');
+        link.href='/connected-review?'+new URLSearchParams({draw:drawId,view:'spectator'});
+        link.textContent='Open archived final results';
+        message.after(link);
+      }
+    }
+    button.onclick=async()=>{
+      if(!confirm('Close Match Play and save its final results to Past Events?'))return;
+      button.disabled=true;
+      try{show(await request('archive_draw'));}
+      catch(error){message.textContent=error.message;}
+      finally{button.disabled=false;}
+    };
+    try{show(await request('draw_closure'));}
+    catch(error){message.textContent=error.message;}
+  }
+
+  function connectedReviewRound(event,round,index,category){
+    const day=GolfMatchplayPlanning.roundDay(event,index);
+    const courseId=event['course'+day]||event.course1;
+    const tee=event.teeSelectionByCategory?.['day'+day]?.[category]||event.teeSelection?.['day'+day]||'back';
+    const label=GolfMatchplay.ROUNDS[Math.max(index,GolfMatchplayPlanning.firstRound(event))];
+    const courseName=course(courseId,true)?.name||round.courseName||'No course selected';
+    const teeLabel=round.teeLabel||tee;
+    const par=Array.from(round.par||[],Number);
+    if(!courseId||!round.courseName||String(round.courseId)!==String(courseId)||round.tee!==tee||
+       par.length!==18||par.some(value=>!Number.isInteger(value)||value<3||value>6)){
+      throw Error(`Check selected course(s) and tees. ${label}: ${courseName} (${teeLabel}). Return to event setup and confirm the intended course and tees with a complete scorecard.`);
+    }
+    if(round.startMethod&&round.startMethod!=='single')
+      throw Error('Choose Single Tee for Match Play before publishing.');
+    return {
+      courseName:round.courseName,teeLabel,par,startHole:round.startHole??round.startHoles?.[0]??1,
+      metres:(round.metres||[]).map(Number),
+      clubIndex:round.clubIndex,scheduled:round.scheduled,
+      preferredLie:GolfMatchplayPlanning.preferredLieText(GolfMatchplayPlanning.roundPreferredLie(event,index)),
+    };
+  }
+
+  function mpEnableLocalReview(){
+    const p=store.event.matchplay;
+    if(!p.localReview){mpBuildDraws(store.event);p.localReview=true;}
+    p.reviewCode||=window.AWAY_REVIEW_BUILD?'PLAY26':uid().slice(-6).toUpperCase();
+    for(const state of Object.values(p.draws)){state.published=true;}
+    writeLocalStore();
+  }
+  function mpFillHoleDistances(){
+    for(const [gradeId,state] of Object.entries(store.event.matchplay.draws||{})){
+      const category=gradeId.startsWith('women-')?'women':'men';
+      for(const setting of state.config.roundSettings||[]){
+        if(Array.isArray(setting.metres)&&setting.metres.some(n=>Number(n)>0))continue;
+        const c=course(setting.courseId);if(!c)continue;
+        const card=courseScorecard(c,setting.tee||'back',false,category);
+        setting.metres=[...(card?.metres||[])];
+        // Correct old review fixtures only. Accepted strokes and locked indexes are unchanged.
+        if(window.AWAY_REVIEW_BUILD&&c.masterSnapshotRevision)setting.par=[...(card?.par||setting.par||[])];
+      }
+    }
+  }
+  function renderMpPlayerJourney(leaderboard=false){
+    const host=$(leaderboard?'#leaderboardExperience':'#playerExperience');
+    if (store.event.pastEventReadOnly && store.event.archivedAt && store.event.matchplay.draws) {
+      const grades=store.event.matchplay.grades;
+      GolfMatchplayView.start({host,event:store.event,grades,connected:{role:"spectator"},liveAway:true,
+        leaderboard:true,championship:grades.length>1,initialRound:3,draw:()=>nav("home")});
+      return;
+    }
+    if((store.cloud?.matchplay || Array.isArray(store.event.matchplay.grades)) && store.cloud?.eventId)
+      return mountAwayMatchplay(host,leaderboard);
+    if(window.AWAY_MATCHPLAY_RELEASE===true){
+      renderAwayMatchplayControls(host);
+      return;
+    }
+    if(!store.event.matchplay.localReview){host.innerHTML='<div class="card"><h2>Match Play player review</h2><p>Try player joining, welcome and scoring using this event’s seeded draw. This review saves on this device.</p><button id="mpStartJourney" class="primary">Open player review</button></div>';$('#mpStartJourney').onclick=()=>{mpEnableLocalReview();renderMpPlayerJourney(leaderboard);};return;}
+    mpFillHoleDistances();
+    GolfMatchplayView.start({host,event:store.event,grades:GolfMatchplayPlanning.gradeList(store.event),save:persistStore,draw:()=>nav('teamsPage'),preferredLie:round=>GolfMatchplayPlanning.preferredLieText(GolfMatchplayPlanning.roundPreferredLie(store.event,round)),leaderboard,saveTVArtwork:saveMatchPlayTVArtwork});
+  }
+  function mountAwayMatchplay(host,leaderboard) {
+    const connection=store.cloud;
+    if (awayMatchplayClient?.connection !== connection) {
+      awayMatchplayClient?.client?.stop();
+      awayMatchplayClient={connection};
+    }
+    const panel=awayMatchplayClient;
+    if (!host.querySelector('[data-away-matchplay-host]')) {
+      host.innerHTML='<div class="card"><p data-away-matchplay-status role="status">Connecting to Match Play…</p><button type="button" class="soft" data-away-matchplay-compare hidden>Compare unsent entry</button></div><div data-away-matchplay-host></div>';
+      host.querySelector('[data-away-matchplay-compare]').onclick=()=>panel.client.compare(confirm).catch(error=>{
+        host.querySelector('[data-away-matchplay-status]').textContent=error.message;
+      });
+    }
+    panel.targets ??= new Map();
+    panel.targets.set(host,{host:host.querySelector('[data-away-matchplay-host]'),leaderboard,
+      status:host.querySelector('[data-away-matchplay-status]'),compare:host.querySelector('[data-away-matchplay-compare]')});
+    if (panel.client) {
+      panel.client.render();
+      void panel.client.refresh();
+      return;
+    }
+    if (panel.initialising) return;
+    panel.initialising=true;
+    Promise.all([import('./away-matchplay-client.mjs'),AwayCloud.ensureSignedIn()]).then(([module,session])=>{
+      if (store.cloud!==connection || panel!==awayMatchplayClient) return;
+      panel.client=module.createAwayMatchplayClient({
+        request:AwayCloud.matchplayRequest,userId:session.user.id,eventId:connection.eventId,storage:localStorage,
+        model:GolfMatchplay,view:GolfMatchplayView,
+        locate:()=>store.cloud===connection && [...panel.targets].find(([pageHost])=>pageHost.closest('.page.active'))?.[1],
+        leave:()=>nav(store.cloud.role==='organiser'?'teamsPage':'home')
+      });
+      return panel.client.refresh();
+    }).catch(error=>{
+      const message=host.querySelector('[data-away-matchplay-status]');
+      if (message) message.textContent=error.message;
+    }).finally(()=>{panel.initialising=false;});
+  }
+  function saveMatchPlayTVArtwork(artwork){
+    const plan=store.event.matchplay,previous=plan.tvArtwork;
+    plan.tvArtwork=artwork;
+    if(persistStore()) return true;
+    if(previous) plan.tvArtwork=previous;
+    else delete plan.tvArtwork;
+    captureCurrentEvent();
+    return false;
+  }
+  if(window.AWAY_REVIEW_BUILD){
+    for(const snapshot of window.AWAY_REVIEW_COURSES||[]){const c=store.courses.find(c=>c.id===snapshot.id);if(c)Object.assign(c,structuredClone(snapshot));else store.courses.push(structuredClone(snapshot));}
+    const killara=window.AWAY_REVIEW_COURSES?.find(snapshot=>snapshot.name==='Killara GC');
+    if(killara){
+      const legacyId='review-killara';
+      const savedEvents=[store.event,...(store.eventWorkspace||[]).map(record=>record.event)].filter(Boolean);
+      let keepLegacy=false;
+      for(const event of savedEvents){
+        const days=eventDays(event).filter(day=>event['course'+day]===legacyId);
+        if(!days.length)continue;
+        if(Object.keys(event.matchplay?.connectedDraws||{}).length||matchPlayHasScores(event)){
+          keepLegacy=true;
+          continue;
+        }
+        for(const day of days)event['course'+day]=killara.id;
+        if(event.matchplay?.draws)delete event.matchplay.draws;
+      }
+      if(!keepLegacy)store.courses=store.courses.filter(c=>c.id!==legacyId);
+      else{
+        const legacy=store.courses.find(c=>c.id===legacyId);
+        if(legacy)legacy.available=false;
+      }
+    }
+    // Exposed only in the isolated review build, never in the installed Away app.
+    window.AwayMatchplayReview={sample:(format='handicapped',scheduled=18)=>{
+      if(store.event?.matchplay?.localReview&&!confirm('Replace this review event and its local scores with a fresh sample?'))return;
+      const c=activeCourses().find(c=>/Oatlands/i.test(c.name))||activeCourses()[0];
+      const e={name:'TEST — Oatlands Club Matchplay',eventType:'matchplay',workspaceId:uid(),days:4,date:'2026-11-22',fieldSize:16,startMethod:'single',startMethods:{},startHoles:{},startTimes:{},teeIntervals:{},teeSelection:{},dayDates:{},competitions:['matchplay'],benefits:{},confirmed:[],invitationStatus:{},dayFields:{},status:'planned',locked:false,enabledTees:[...EVENT_TEES],matchplay:{format,categories:'men',men:1,women:1,scheduled,indexSource:'universal',grades:{},reviewCode:'PLAY26'}};
+      const sample=GolfMatchplay.sampleDivision(scheduled);e.matchplay.grades['men-1']={players:sample.players.slice(0,16).map((p,i)=>({id:'review-'+uid()+'-'+i,name:p.name,seed:String(i+1),handicap:i===0?-2:i===15?2:i%11,score:String(42-i),gender:'male'}))};
+      for(let d=1;d<=4;d++){e['course'+d]=c.id;e.dayDates['day'+d]=['2026-11-22','2026-11-29','2026-12-06','2026-12-13'][d-1];e.startMethods['day'+d]='single';e.startHoles['day'+d]=[1];e.startTimes['day'+d]=['07:00','07:00'];e.teeIntervals['day'+d]=[8,8];e.teeSelection['day'+d]='back';e.dayFields['day'+d]=e.matchplay.grades['men-1'].players.map(p=>p.id);}
+      e.confirmed=e.dayFields.day1;e.invitationStatus=Object.fromEntries(e.confirmed.map(id=>[id,'accepted']));store.event=e;delete store.cloud;mpBuildDraws(e);mpEnableLocalReview();save();$('#modalShade').classList.remove('open');$('#wizardShade').classList.remove('open');nav('scorePage');
+    }};
   }
 })();
