@@ -2646,6 +2646,15 @@ body.playerDevice .awakeIndicator.active {
   display: flex;
   flex-direction: column;
 }
+.ntpPlayCard .ntpResponse {
+  flex: 0 0 auto;
+  flex-direction: row;
+  gap: 6px;
+}
+.ntpResponse button { min-height: 44px; }
+@media (max-width: 460px) {
+  .ntpPlayCardTop:has(.ntpResponse) { flex-wrap: wrap; }
+}
 .ntpPlayCard span {
   font-size: 10px;
   color: #765b37;

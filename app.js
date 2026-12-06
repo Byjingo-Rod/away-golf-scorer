@@ -13760,6 +13760,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (own === "waiting" || marked === "waiting") return "waiting";
     return own === "equivalent" || marked === "equivalent" ? "equivalent" : "complete";
   }
+  const dismissedNtpPrompts = new Set();
+
   function renderHoleScoring(selected, day) {
     requestRoundWakeLock();
     const host = $("#playerExperience"),
@@ -13968,8 +13970,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
         })
       : "";
     const targetPossessive = eventGaCategory(targetId, store.event) === "women" ? "her" : "his";
-    const ntpAcknowledgement = ntp
-      ? `<div class="ntpPlayCard ntpPlayCardTop"><div><b>NTP — Did ${esc(target?.name || "your marker partner")} record ${targetPossessive} name on the NTP marker?</b>${isExtra ? "<span>You have the NTP extra shot today.</span>" : ""}</div>${rec.ntp?.locked ? `<button disabled>Entry locked</button>` : rec.ntp?.confirmedAt ? `<div class="ntpConfirmed"><span class="ntpTime">🔒 ${esc(timeText)}</span><button class="soft" id="undoNtp">Undo</button></div>` : `<button class="primary ${rec.ntp?.pending ? "confirming" : ""}" id="yesNtp">${rec.ntp?.pending ? "CONFIRM YES" : "YES"}</button>`}</div>`
+    const ntpPromptKey = JSON.stringify([
+      store.event.cloudEventId || store.cloud?.eventId || store.event.workspaceId || store.event.id || store.event.name,
+      day, hole, selected, targetId,
+    ]);
+    const ntpAcknowledgement = ntp && (
+      rec.ntp?.locked || rec.ntp?.confirmedAt || !dismissedNtpPrompts.has(ntpPromptKey)
+    )
+      ? `<div class="ntpPlayCard ntpPlayCardTop"><div><b>NTP — Did ${esc(target?.name || "your marker partner")} record ${targetPossessive} name on the NTP marker?</b>${isExtra ? "<span>You have the NTP extra shot today.</span>" : ""}</div>${rec.ntp?.locked ? `<button disabled>Entry locked</button>` : rec.ntp?.confirmedAt ? `<div class="ntpConfirmed"><span class="ntpTime">🔒 ${esc(timeText)}</span><button class="soft" id="undoNtp">Undo</button></div>` : `<div class="ntpResponse"><button type="button" class="primary ${rec.ntp?.pending ? "confirming" : ""}" id="yesNtp">${rec.ntp?.pending ? "CONFIRM YES" : "YES"}</button><button type="button" class="soft" id="noNtp">NO</button></div>`}</div>`
       : "";
     round._meta = round._meta || {};
     const furthestPos = Math.max(pos, +round._meta.furthestPos || 0);
@@ -14184,6 +14192,20 @@ function estimateEventGa(handicap, rating, category, calculate) {
             setField(id, +btn.dataset.base);
         }),
     );
+    if ($("#noNtp"))
+      $("#noNtp").onclick = () => {
+        if (rec.ntp?.confirmedAt || rec.ntp?.locked) return;
+        if (rec.ntp?.pending) {
+          rec.ntp.pending = false;
+          if (writeLocalStore() === false) {
+            rec.ntp.pending = true;
+            showScoreSaveFailure();
+            return;
+          }
+        }
+        dismissedNtpPrompts.add(ntpPromptKey);
+        renderHoleScoring(selected, day);
+      };
     if ($("#yesNtp"))
       $("#yesNtp").onclick = () => {
         if (!ntpScoreSupportsClaim(day, rec)) {
