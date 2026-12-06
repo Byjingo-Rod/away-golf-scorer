@@ -8166,3 +8166,8 @@ body.playerDevice .cloudHeader {
     animation: none;
   }
 }
+
+.holeTracker .holeTrack[hidden],
+.holeTracker .holeStatusSummary[hidden],
+.holeTracker .holeStatusSummary > [hidden] { display: none; }
+.holeTracker .holeStatusSummary button { grid-column: 2; }

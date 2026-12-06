@@ -13528,6 +13528,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
         renderRoundVerification(selected, day);
       };
   }
+  function holeTrackerWindow(states, position) {
+    const turn = 9;
+    if (position < turn) return [0, turn];
+    const firstNineAgreed = states.slice(0, turn).every(state => state === "complete");
+    return [firstNineAgreed ? turn : 0, states.length];
+  }
+
   function renderAmbroseScoring(selected, day) {
     requestRoundWakeLock();
     const host = $("#playerExperience"),
@@ -13567,14 +13574,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
       ).length;
     const statusFor = (h) => {
       const check = ambroseHoleAgreement(day, ctx.groupIndex, h);
-      return h === hole
-        ? "current"
-        : check.mismatch
-          ? "mismatch"
-          : check.complete
-            ? "complete"
-            : "upcoming";
+      if (check.mismatch) return "mismatch";
+      return check.complete ? "complete" : "upcoming";
     };
+    const trackerStates = sequence.map(statusFor);
+    const [trackerStart, trackerEnd] = holeTrackerWindow(trackerStates, position);
     const teamGross = Array.from({ length: 18 }, (_, i) => {
       const value = scorerStore(day, roles.scorerId)?.[String(i + 1)]?.self?.gross;
       return scoreEntered(value) ? +value : null;
@@ -13590,7 +13594,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         : "TEAM MARKER — CHECKING CARD";
     host.innerHTML = `<div class="scoringPhone ambrosePhone">
       <div class="ambroseRole"><div><small>AMBROSE · TEAM ${ctx.groupIndex + 1}</small><h2>${roleLabel}</h2></div><span>${completeCount}/18 agreed</span></div>
-      <div class="holeTracker" aria-label="Ambrose hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="mismatch">!</i> Check</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${sequence.map((h, i) => { const state = statusFor(h); return `<button type="button" class="holeTrack ${state}" data-ambrosehole="${i}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : state === "mismatch" ? "<small>!</small>" : ""}</button>`; }).join("")}</div></div>
+      <div class="holeTracker" aria-label="Ambrose hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="mismatch">!</i> Check</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${sequence.slice(trackerStart, trackerEnd).map((h, offset) => { const i = trackerStart + offset, state = trackerStates[i]; return `<button type="button" class="holeTrack ${state}${i === position ? " current" : ""}" data-ambrosehole="${i}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : state === "mismatch" ? "<small>!</small>" : ""}</button>`; }).join("")}</div></div>
       ${agreement.mismatch ? '<div class="mismatchHoleAlert"><div><strong>Score or selected drive does not agree</strong><span>The scorer and marker should check this hole.</span></div></div>' : ""}
       <div class="holeHero ${ntp ? "isNtp" : ""}"><div><small>HOLE</small><strong>${store.event.courseLayouts?.["day"+day] ? layoutHoleHeading(day,hole) : hole}</strong></div><div><small>PAR</small><b>${par}</b></div><div><small>INDEX</small><b>${esc(v.index?.[index] || "—")}</b></div><div><small>${courseDistanceUnit(v).toUpperCase()}</small><b>${metres}</b></div></div>
       <div class="scoreEntryCard ambroseScoreCard"><div class="scoreEntryHead"><div><small>TEAM SCORE</small><h3>${editable ? esc(eventPlayer(selected, day)?.name || "Player") : "Read only"}</h3></div><div class="scoreSummary"><div class="runningScore"><span><em>Gross</em><b>${grossTotal || "—"}</b></span><span><em>Team Handicap</em><b>${handicap == null ? "—" : handicap.toFixed(1)}</b></span><span title="Final net appears after all 18 holes"><em>Final Net</em><b>${teamGross.filter((x) => x != null).length === 18 && handicap != null ? (grossTotal - handicap).toFixed(1) : "—"}</b></span></div></div></div>
@@ -13995,7 +13999,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const statuses = () => seq.map((h, index) => scoringHoleStatus(
       day, selected, targetId, h, round[String(h)], puttingOn, index < furthestPos,
     ));
-    const holeTracker = `<div id="holeScoreStatus" class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="waiting">…</i> Pending</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span></div><div class="holeTrackerGrid">${seq.map((h, i) => `<button type="button" class="holeTrack" data-gotohole="${i}"><b>${h}</b><small></small></button>`).join("")}</div><div class="holeStatusSummary"><p class="holeStatusText" role="status"></p><button type="button" class="soft" id="firstHoleToCheck" disabled>Go to hole</button></div></div>`;
+    const holeTracker = `<div id="holeScoreStatus" class="holeTracker" aria-label="Round hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="waiting">…</i> Pending</span><span><i class="mismatch">!</i> Check</span><span><i class="missing">!</i> Missing</span></div><div class="holeTrackerGrid">${seq.map((h, i) => `<button type="button" class="holeTrack" data-gotohole="${i}"><b>${h}</b><small></small></button>`).join("")}</div><div class="holeStatusSummary" hidden><p class="holeStatusText" role="status"></p><button type="button" class="soft" id="firstHoleToCheck" disabled>Go to hole</button></div></div>`;
     const emergency = store.event.emergencyReplacements?.["day" + day],
       showVirtualGlance = emergency && +emergency.groupIndex === +ctx.groupIndex,
       virtualEntry = showVirtualGlance ? playerHoleEntry(day, emergency.virtualPlayerId, hole) : null,
@@ -14037,13 +14041,16 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const statusPanel = $("#holeScoreStatus");
     if (statusPanel) {
       const buttons = [...statusPanel.querySelectorAll("[data-gotohole]")];
+      const summary = statusPanel.querySelector(".holeStatusSummary");
       const message = statusPanel.querySelector(".holeStatusText");
       const jump = $("#firstHoleToCheck");
       let problemIndex = -1;
       statusPanel.refresh = () => {
         const states = statuses();
+        const [trackerStart, trackerEnd] = holeTrackerWindow(states, pos);
         buttons.forEach((button, index) => {
           const state = states[index];
+          button.hidden = index < trackerStart || index >= trackerEnd;
           button.className = `holeTrack ${state}${index === pos ? " current" : ""}`;
           button.setAttribute("aria-label", `Hole ${seq[index]}, ${holeLabels[state]}`);
           button.setAttribute("title", holeLabels[state]);
@@ -14052,9 +14059,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
               ["waiting", "uploading", "equivalent"].includes(state) ? "…" : "";
         });
         problemIndex = states.findIndex(state => ["mismatch", "missing", "invalid"].includes(state));
-        const text = `Hole ${hole} · ${holeLabels[states[pos]]}`;
+        const showMessage = !["complete", "upcoming"].includes(states[pos]);
+        const text = showMessage ? `Hole ${hole} · ${holeLabels[states[pos]]}` : "";
         if (message.textContent !== text) message.textContent = text;
-        jump.disabled = problemIndex === -1;
+        message.hidden = !showMessage;
+        jump.hidden = jump.disabled = problemIndex === -1;
+        summary.hidden = !showMessage && jump.hidden;
       };
       jump.onclick = () => buttons[problemIndex]?.click();
       statusPanel.refresh();
