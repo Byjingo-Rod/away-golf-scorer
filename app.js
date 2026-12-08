@@ -7126,7 +7126,7 @@ Count-back if tied
       <label>Event name<input id="weName" value="${esc(W.event.name)}" placeholder="${matchplay?'Name your Event':'Give Your Trip a Name to Remember'}"></label>
       <div class="grid3"><label>${matchplay?"First playoff date":"Start date"}<input id="weDate" type="date" value="${esc(W.event.date)}"></label>
       <label>Event length<select id="weDays">${Array.from({length:7}, (_, i) => `<option value="${i+1}" ${W.event.days===i+1?"selected":""}>${i+1} playing day${i?"s":""}</option>`).join("")}</select></label>
-      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus" ${isMatchplay(W.event)?"disabled":""}>−</button><input id="weField" type="number" min="3" max="${isMatchplay(W.event)?160:60}" value="${W.event.fieldSize}" ${isMatchplay(W.event)?"readonly":""}><button type="button" id="weFieldPlus" ${isMatchplay(W.event)?"disabled":""}>+</button></div></label></div>
+      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus" ${isMatchplay(W.event)?"disabled":""}>−</button><input id="weField" type="number" min="3" max="${isMatchplay(W.event)?160:144}" value="${W.event.fieldSize}" ${isMatchplay(W.event)?"readonly":""}><button type="button" id="weFieldPlus" ${isMatchplay(W.event)?"disabled":""}>+</button></div></label></div>
       ${matchplay?`<div class="mpVenueFields">${timeZoneField}
         <label>Playoff Venue<select id="mpVenue">
           <option value="single" ${venue==="single"?"selected":""}>All rounds on one course</option>
@@ -7141,7 +7141,7 @@ Count-back if tied
       ${dayStartControls(day)}${isMatchplay(W.event)?mpTeeControls(day):""}</div>`).join("")}
       <div class="rowBtns"><button class="soft" id="wizardAddCourse">+ Add Club / Course</button><button class="soft" id="wizardManageCourses">Manage Club / Course List</button></div>`;
     $("#weFieldMinus").onclick = () => { $("#weField").value=Math.max(3,+$("#weField").value-1); syncEventFields(); };
-    $("#weFieldPlus").onclick = () => { $("#weField").value=Math.min(60,+$("#weField").value+1); syncEventFields(); };
+    $("#weFieldPlus").onclick = () => { $("#weField").value=Math.min(144,+$("#weField").value+1); syncEventFields(); };
     $$("#wizardBody input, #wizardBody select").forEach(input => input.onchange = () => {
       if(input.name==='weEventType'){
         try{
@@ -9252,6 +9252,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     for(const id of ids){const value=groupGaTotal([id],day);if(value==null){alert(`Enter the GA handicap for ${eventPlayerName(id,day)} before using GA Balanced.`);return;}ga[id]=value;}
     const result=gaBalancedDrawResult(ids,day,ga);
     if(!result){alert('No GA Balanced draw was found without repeating a 4BBB partnership. The existing teams have been kept. Review the other days or use Manual.');return;}
+    delete setup.providedSlots;delete setup.providedTeams;
     setup.groups=result.groups;setup.starts=defaultStarts(setup.groups,startMethodFor(event,day),day);setup.saved=false;
     // New memberships need fresh short-team assignments.
     setup.shortTeams=Object.fromEntries((result.virtualPlayers||[]).flatMap((id,i)=>id?[[String(i),{virtualPlayer:id}]]:[]));setup.virtualPlayer=null;setup.ntpExtraPlayer=null;setup.ntpExtraPlayers={};
@@ -9451,6 +9452,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const draw=maximumMixingDraw(fields);
     for(const day of days) {
       const key='day'+day,setup=event.groupSetup[key];
+      delete setup.providedSlots;delete setup.providedTeams;
       setup.groups=draw[day];setup.starts=defaultStarts(setup.groups,startMethodFor(event,day),day);setup.saved=false;
       delete setup.shortTeams;delete setup.virtualPlayer;delete setup.ntpExtraPlayer;delete setup.ntpExtraPlayers;
       ensureShortTeamSelections(setup,day);
@@ -9839,7 +9841,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function repairLegacyShotgunStarts(setup, day) {
     const event=store.event;
-    if(startMethodFor(event,day)!=="shotgun" || event.locked || setup.saved || firstDayScoreEntry(day) || Object.keys(event.manualScorecards?.["day"+day]?.groups||{}).length)return;
+    if(setup.providedSlots || startMethodFor(event,day)!=="shotgun" || event.locked || setup.saved || firstDayScoreEntry(day) || Object.keys(event.manualScorecards?.["day"+day]?.groups||{}).length)return;
     const legacy=[1,3,5,7,9,10,12,14,16,18];
     const old=setup.groups.map((_,i)=>legacy[i]||((i*2)%18)+1);
     if(setup.groups.length>10 && setup.starts?.length===old.length && old.every((hole,i)=>+setup.starts[i]===hole))setup.starts=defaultStarts(setup.groups,"shotgun",day);
@@ -9968,6 +9970,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       if (a === undefined) delete map[second]; else map[second] = a;
     };
     exchange(setup.groups);
+    exchange(setup.providedTeams);
     exchange(setup.shortTeams);
     exchange(event.ambroseRoleAssignments?.['day' + day]);
     const emergency = event.emergencyReplacements?.['day' + day];
@@ -12460,6 +12463,81 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const checks=eventFinalChecks(event,dayFieldIds);
     return `<div class="finalCheck teamsFinalCheck"><h4>Final Check — Event Setup Record</h4><div class="checkList">${checks.map(check=>`<div class="${check.ok?"ok":"warn"}"><span>${check.ok?"✓":"!"}</span><div><strong>${esc(check.label)}</strong>${check.detail?`<p>${esc(check.detail)}</p>`:""}</div></div>`).join("")}</div></div>`;
   }
+  function openProvidedDraw(day) {
+    const event=store.event, key="day"+day, original=event.groupSetup[key];
+    const ready=()=>store.event===event&&event.activeGroupDay===day&&event.groupSetup[key]===original&&
+      startMethodFor(event,day)==="shotgun"&&!event.locked&&!event.pastEventReadOnly&&!original.saved&&
+      !firstDayScoreEntry(day)&&!Object.keys(event.manualScorecards?.[key]?.groups||{}).length;
+    if(!ready())return;
+    const parse=()=>GolfSpreadsheetImport.parseProvidedDraw($("#providedDrawList").value,
+      dayFieldIds(day).filter(id=>String(id)!==NO_PARTNER_ID).map(id=>{
+        const p=eventPlayer(id,day)||player(id);
+        return {id,name:p?.name||"",golfLink:p?.golfLink||""};
+      }));
+    $("#modalContent").innerHTML=`<h2>Using List Provided</h2><p>Paste one team per row from Excel or as CSV. Use these columns in this order. Team and Division can be blank. Division is a label for the draw.</p>
+      <p><b>Hole · Team · Division · Player 1 · Player 2 · Player 3 · Player 4</b></p>
+      <p>Use slots 1A to 18B. Include every player selected for this day once. For players with the same name, use Name [GolfLink].</p>
+      <label>Shotgun team list<textarea id="providedDrawList" rows="8" spellcheck="false" placeholder="Hole,Team,Division,Player 1,Player 2,Player 3,Player 4"></textarea></label>
+      <p id="providedDrawError" role="alert"></p><div id="providedDrawPreview" class="spreadsheetPreview"></div>
+      <div class="rowBtns"><button class="soft" id="previewProvidedDraw">Preview Draw</button><button class="primary" id="applyProvidedDraw" disabled>Use This Draw</button><button class="soft" id="cancelProvidedDraw">Cancel</button></div>`;
+    $("#modalShade").classList.add("open");
+    let preview;
+    const reset=()=>{
+      preview=null;
+      $("#applyProvidedDraw").disabled=true;
+      $("#providedDrawPreview").innerHTML="";
+      $("#providedDrawError").textContent="";
+    };
+    $("#providedDrawList").oninput=reset;
+    $("#cancelProvidedDraw").onclick=()=>$("#modalShade").classList.remove("open");
+    $("#previewProvidedDraw").onclick=()=>{
+      reset();
+      try{
+        if(!ready())throw Error("The teams changed. Reopen Using List Provided.");
+        const draw=parse();
+        preview=JSON.stringify(draw);
+        $("#providedDrawPreview").innerHTML=`<table><thead><tr><th>Hole</th><th>Team</th><th>Division</th><th>Players</th></tr></thead><tbody>${draw.map(row=>`<tr><td>${esc(row.slot)}</td><td>${esc(row.name)}</td><td>${esc(row.division)}</td><td>${row.ids.map(id=>esc(eventPlayerName(id,day))).join(" · ")}</td></tr>`).join("")}</tbody></table>`;
+        $("#applyProvidedDraw").disabled=false;
+      }catch(error){$("#providedDrawError").textContent=error.message;}
+    };
+    $("#applyProvidedDraw").onclick=()=>{
+      try{
+        if(!preview||!ready())throw Error("The teams changed. Reopen Using List Provided.");
+        const draw=parse();
+        if(JSON.stringify(draw)!==preview)throw Error("The list or players changed. Preview the draw again.");
+        if(!confirm("Replace the teams and starting holes for Day "+day+" with this draw?"))return;
+        const setup={
+          groups:draw.map(row=>row.ids),
+          starts:draw.map(row=>row.hole),
+          providedSlots:draw.map(row=>row.slot),
+          providedTeams:draw.map(({name,division})=>({name,division})),
+          saved:false,
+        };
+        const previousRoles=event.ambroseRoleAssignments?.[key];
+        const previousPlayer=event.swapPlayer,previousTeamSwap=event.teamOrderSwap;
+        event.swapPlayer=null;
+        delete event.teamOrderSwap;
+        if(event.ambroseRoleAssignments)delete event.ambroseRoleAssignments[key];
+        event.groupSetup[key]=setup;
+        try{
+          ensureShortTeamSelections(setup,day);
+          if(writeLocalStore()===false)throw Error("The draw could not be saved. Your previous teams are still in place.");
+        }catch(error){
+          event.groupSetup[key]=original;
+          event.swapPlayer=previousPlayer;
+          if(previousTeamSwap)event.teamOrderSwap=previousTeamSwap;
+          if(previousRoles)event.ambroseRoleAssignments[key]=previousRoles;
+          throw error;
+        }
+        $("#modalShade").classList.remove("open");
+        renderTeamsPage();
+      }catch(error){$("#providedDrawError").textContent=error.message;}
+    };
+  }
+  function providedSlotLabel(setup,index) {
+    const slot=setup.providedSlots?.[index],hole=setup.starts?.[index];
+    return slot&&Number(slot.slice(0,-1))===Number(hole)?slot:hole;
+  }
   function drawPrintModel(days) {
     const event=store.event;
     return {product:document.title.includes('Golf Event Scorer')?'Golf Event Scorer':'Away Golf Scorer',eventName:event.name||'Golf Event',days:days.map(day=>{
@@ -12473,7 +12551,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           if(short.ntpExtraPlayer)notes.push('NTP Extra Shot: '+(player(short.ntpExtraPlayer)?.name||'Player')+' — two shots on each NTP hole');
         }
         const pairName=id=>String(id)===NO_PARTNER_ID?(player(short.virtualPlayer)?.name||'Virtual Player')+' (VP)':preparedDrawPlayerName(eventPlayer(id,day));
-        return {number:gi+1,time:groupTeeTime(day,gi),hole:method==='single'?(startHolesFor(event,day)[0]||1):(setup.starts?.[gi]||startHolesFor(event,day)[gi%startHolesFor(event,day).length]||1),actualCount:g.filter(id=>String(id)!==NO_PARTNER_ID).length,gaLabel:groupGaLabel(g,day),players:g.map((id,i)=>{const p=eventPlayer(id,day)||player(id),missing=String(id)===NO_PARTNER_ID;return {slot:i+1,name:missing?'No Partner':preparedDrawPlayerName(p),golfLink:p?.golfLink||'',noOfficialHandicap:p?.noOfficialHandicap===true,missing,awaiting:event.invitationStatus?.[String(id)]==='awaiting'};}),pairs:competitionIsOn('fourball',day)?[g.slice(0,2).map(pairName).join(' & '),g.slice(2,4).map(pairName).join(' & ')]:[],notes};
+        return {number:gi+1,name:setup.providedTeams?.[gi]?.name,division:setup.providedTeams?.[gi]?.division,time:groupTeeTime(day,gi),hole:method==='single'?(startHolesFor(event,day)[0]||1):((method==="shotgun"?providedSlotLabel(setup,gi):setup.starts?.[gi])||startHolesFor(event,day)[gi%startHolesFor(event,day).length]||1),actualCount:g.filter(id=>String(id)!==NO_PARTNER_ID).length,gaLabel:groupGaLabel(g,day),players:g.map((id,i)=>{const p=eventPlayer(id,day)||player(id),missing=String(id)===NO_PARTNER_ID;return {slot:i+1,name:missing?'No Partner':preparedDrawPlayerName(p),golfLink:p?.golfLink||'',noOfficialHandicap:p?.noOfficialHandicap===true,missing,awaiting:event.invitationStatus?.[String(id)]==='awaiting'};}),pairs:competitionIsOn('fourball',day)?[g.slice(0,2).map(pairName).join(' & '),g.slice(2,4).map(pairName).join(' & ')]:[],notes};
       });
       const awaiting=groups.some(g=>g.players.some(p=>p.awaiting));
       return {label:event.days>1?'Day '+day:'',date:australianDate(eventDate(day,event)),courseName:course(event['course'+day])?.name||'Course not selected',tees:eventPlayerCategories(day,event).map(c=>(c==='women'?'Women':'Men')+': '+eventTeeMarkerColour(day,event,c)).join(' · '),startLabel:startingTeeLabel(event,day),status:!setup.saved&&!event.locked?'PROVISIONAL DRAW — teams are not locked':awaiting?'PROVISIONAL DRAW — awaiting player replies':teeSelectionIsFinal(day)?'Teams locked':'Teams locked · tee selection provisional',groups};
@@ -12521,6 +12599,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
       .map(([hole, id]) => ({ hole: +hole, name: eventPlayer(id, day)?.name || "Player" }))
       .sort((a, b) => a.hole - b.hole);
     const startControl = (gi) => {
+      if (method === "shotgun" && setup.providedSlots?.[gi])
+        return `<span class="startOrder">Starting Hole ${esc(providedSlotLabel(setup,gi))}</span>`;
       if (method === "shotgun")
         return `<label class="startPos">Starting Hole<select data-groupstart="${gi}" ${locked || teamsSaved ? "disabled" : ""}>${Array.from({ length: 18 }, (_, i) => `<option value="${i + 1}" ${+setup.starts[gi] === i + 1 ? "selected" : ""}>Hole ${i + 1}</option>`).join("")}</select></label>`;
       if (method === "two") {
@@ -12613,7 +12693,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
    <div class="teamsTopActions">${dayTabs("groupday", day)}<button type="button" class="primary" id="printDrawCopy">Print Copy</button><button type="button" class="soft" id="printEventCompetitions">Print Competitions</button>${locked ? "" : `<button class="soft backToPlan" id="backToEventSetup">← Back to Event Setup</button>`}</div>
  </div>
    ${(store.event.competitions || []).includes("capTeams") ? capTeamsHtml(store.event, capRoster(), capTeamsLocked()) : ""}
- ${locked ? `<div class="lockedBanner">🔒 Event Locked — players, competitions and teams are fixed. The playing tee and single-tee starting hole remain changeable until scoring begins.</div>` : teamsSaved ? `<div class="lockedBanner teamsSavedBanner">🔒 ${store.event.days === 1 ? "Teams are" : `Day ${day} teams are`} locked. They will remain unchanged while you move through Event Setup.</div>` : `<div class="teamsToolbar"><div class="drawMethods"><button class="${store.event.drawMode === "history" ? "primary" : "soft"}" id="historyBalanced">History Balanced</button><button class="${store.event.drawMode === "ga" ? "primary" : "soft"}" id="gaBalanced">GA Balanced</button><button class="${store.event.drawMode === "random" ? "primary" : "soft"}" id="randomiseGroups">Random</button><button class="${store.event.drawMode === "manual" ? "primary" : "soft"}" id="manualMode">Manual</button></div><div class="teamsStatus">${store.event.swapPlayer ? "First player selected — now click Swap beside the player to exchange with." : store.event.drawMode === "manual" ? "Manual mode active — click Swap beside any player to begin." : store.event.drawMode === "ga" ? (store.event.gaBalanceSearch === "exact" ? "GA Balanced minimises the difference between group GA totals while preserving 4BBB partner restrictions." : "GA Balanced — closest totals found for this larger field; review the group totals below.") : store.event.drawMode === "random" ? "Random draw selected." : store.event.drawMode === "mixing" ? "Maximum Player Mixing plans the whole event together." : store.event.days === 1 ? "History Balanced uses previous playing history to vary the groups and partnerships." : "History Balanced looks for new partners first and spaces unavoidable group repeats across playing days."}</div></div>`}
+ ${locked ? `<div class="lockedBanner">🔒 Event Locked — players, competitions and teams are fixed. The playing tee and single-tee starting hole remain changeable until scoring begins.</div>` : teamsSaved ? `<div class="lockedBanner teamsSavedBanner">🔒 ${store.event.days === 1 ? "Teams are" : `Day ${day} teams are`} locked. They will remain unchanged while you move through Event Setup.</div>` : `<div class="teamsToolbar"><div class="drawMethods"><button class="${store.event.drawMode === "history" ? "primary" : "soft"}" id="historyBalanced">History Balanced</button><button class="${store.event.drawMode === "ga" ? "primary" : "soft"}" id="gaBalanced">GA Balanced</button><button class="${store.event.drawMode === "random" ? "primary" : "soft"}" id="randomiseGroups">Random</button><button class="${store.event.drawMode === "manual" ? "primary" : "soft"}" id="manualMode">Manual</button>${method==="shotgun"?`<button type="button" class="${setup.providedSlots?"primary":"soft"}" id="usingListProvided" ${firstDayScoreEntry(day)||Object.keys(store.event.manualScorecards?.[key]?.groups||{}).length?"disabled":""}>Using List Provided</button>`:""}</div><div class="teamsStatus">${store.event.swapPlayer ? "First player selected — now click Swap beside the player to exchange with." : store.event.drawMode === "manual" ? "Manual mode active — click Swap beside any player to begin." : store.event.drawMode === "ga" ? (store.event.gaBalanceSearch === "exact" ? "GA Balanced minimises the difference between group GA totals while preserving 4BBB partner restrictions." : "GA Balanced — closest totals found for this larger field; review the group totals below.") : store.event.drawMode === "random" ? "Random draw selected." : store.event.drawMode === "mixing" ? "Maximum Player Mixing plans the whole event together." : store.event.days === 1 ? "History Balanced uses previous playing history to vary the groups and partnerships." : "History Balanced looks for new partners first and spaces unavoidable group repeats across playing days."}</div></div>`}
  ${!locked ? `<div class="ntpBox mixingChoice"><button type="button" class="${store.event.drawMode === "mixing" ? "primary" : "soft"}" id="maximumPlayerMixing" ${eventDays().some(d=>firstDayScoreEntry(d) || Object.keys(store.event.manualScorecards?.["day"+d]?.groups || {}).length)?"disabled":""}>Maximum Player Mixing</button> <button type="button" class="primary" id="lockAllEventTeams" ${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?"disabled":""}>Lock All Teams All Days</button>${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?'<p><b>All days’ teams are saved and locked.</b></p>':''}<p>Draw all days together to maximise different groupmates and avoid repeated 4BBB partners. Existing saved days are replaced only after confirmation.</p></div>` : ""}
  ${mixingSummaryHtml()}
  ${day > 1 && !locked && !teamsSaved ? `<div class="day2HistoryNote"><b>Day ${day} balancing:</b> today's draw treats earlier groups and 4BBB partnerships as fresh history and gives them strong repeat penalties.</div>` : ""}
@@ -12624,7 +12704,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
  <div class="groupGrid">${groups
    .map(
      (g, gi) => `<div class="playingGroup">
-   <div class="groupHead"><div><h4>Group ${gi + 1}</h4><small>${g.filter((x) => String(x) !== NO_PARTNER_ID).length} actual player${g.filter((x) => String(x) !== NO_PARTNER_ID).length === 1 ? "" : "s"}${g.some((x) => String(x) === NO_PARTNER_ID) ? " + No Partner" : ""} · Tee time ${groupTeeTime(day, gi)}</small><strong class="groupGaTotal">${esc(groupGaLabel(g, day))}</strong></div>${startControl(gi)}<button type="button" class="${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "primary" : "soft"}" data-swapteam="${gi}" aria-label="Swap whole team ${gi + 1}" ${locked || teamsSaved || teeScoringStarted ? "disabled" : ""}>${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "Selected · Cancel" : "Swap"}</button></div>
+   <div class="groupHead"><div><h4>${esc(setup.providedTeams?.[gi]?.name||"Group "+(gi+1))}</h4>${setup.providedTeams?.[gi]?.division?`<div>${esc(setup.providedTeams[gi].division)}</div>`:""}<small>${g.filter((x) => String(x) !== NO_PARTNER_ID).length} actual player${g.filter((x) => String(x) !== NO_PARTNER_ID).length === 1 ? "" : "s"}${g.some((x) => String(x) === NO_PARTNER_ID) ? " + No Partner" : ""} · Tee time ${groupTeeTime(day, gi)}</small><strong class="groupGaTotal">${esc(groupGaLabel(g, day))}</strong></div>${startControl(gi)}<button type="button" class="${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "primary" : "soft"}" data-swapteam="${gi}" aria-label="Swap whole team ${gi + 1}" ${locked || teamsSaved || teeScoringStarted ? "disabled" : ""}>${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "Selected · Cancel" : "Swap"}</button></div>
    <div class="groupPlayers">${g.map((pid, pi) => playerRow(pid, gi, pi)).join("")}</div>
    ${ambroseRoleBlock(g, gi)}
    ${setup.shortTeams?.[String(gi)] ? (()=>{const a=setup.shortTeams[String(gi)];return `<div class="vpAssignment"><b>${ambroseIsOn(store.event, day)?'Three-player Ambrose team':'Virtual Player: '+esc(eventPlayer(a.virtualPlayer, day)?.name||'Not selected')+' (VP)'}</b>${Object.entries(a.ntpExtraPlayers||{}).map(([hole,id])=>`<span class="ntpExtra"><b>Hole ${hole} NTP Extra Shot:</b> ${esc(eventPlayer(id, day)?.name||'Player')} — two shots</span>`).join('')}${a.ntpExtraPlayer?`<span class="ntpExtra">NTP Extra Shot: ${esc(eventPlayer(a.ntpExtraPlayer, day)?.name||'Player')} — two shots on each NTP hole</span>`:''}</div>`;})():''}
@@ -12824,12 +12904,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
       };
     if ($("#lockAllEventTeams")) $("#lockAllEventTeams").onclick = lockAllEventTeams;
     if ($("#maximumPlayerMixing")) $("#maximumPlayerMixing").onclick = applyMaximumPlayerMixing;
+    if ($("#usingListProvided")) $("#usingListProvided").onclick = () => openProvidedDraw(day);
     if ($("#gaBalanced")) $("#gaBalanced").onclick = () => applyGaBalancedDraw(day);
     if ($("#historyBalanced")) $("#historyBalanced").onclick = () => {
       delete store.event.teamOrderSwap;
       store.event.drawMode = "history";
       store.event.manualMode = false;
       store.event.swapPlayer = null;
+      delete setup.providedSlots;delete setup.providedTeams;
       setup.groups = historyBalancedGroups(ids, day);
       setup.starts = defaultStarts(setup.groups, method, day);
       setup.saved = false;
@@ -12842,6 +12924,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       store.event.drawMode = "random";
       store.event.manualMode = false;
       store.event.swapPlayer = null;
+      delete setup.providedSlots;delete setup.providedTeams;
       setup.groups = makeGroups(shuffleCopy(ids), day);
       setup.starts = defaultStarts(setup.groups, method, day);
       setup.saved = false;

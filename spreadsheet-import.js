@@ -90,5 +90,38 @@
     if(!changes.length)throw Error(skipped.length?'No official GAs to update. No Official Handicap players need an event handicap estimate; use the estimate controls in Handicaps.':'No GA values were found to update.');
     return {changes,byOrder:oneColumn,skipped};
   }
-  const api={cells,parseGa,parseRoster,planRoster,planGa};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.GolfSpreadsheetImport=api;
+  function parseProvidedDraw(paste, players) {
+    const input=rows(paste).filter(row=>row.cells.some(Boolean));
+    if (key(input[0]?.cells[0])==='hole') input.shift();
+    if (!input.length) throw Error('Paste at least one team.');
+    const names=new Map(), registrations=new Map(), slots=new Set(), used=new Set();
+    for (const player of players) {
+      const name=key(player.name), id=String(player.golfLink||'').trim();
+      names.set(name,[...(names.get(name)||[]),player]);
+      if(id) registrations.set(id,[...(registrations.get(id)||[]),player]);
+    }
+    const draw=input.map(({line,cells:fields})=>{
+      const [slotText,name,division,...members]=fields;
+      const slot=String(slotText).trim().replace(/^hole\s+/i,'').toUpperCase();
+      if (!/^(?:[1-9]|1[0-8])[AB]$/.test(slot)) throw Error('Row '+line+': enter a starting slot from 1A to 18B.');
+      if (slots.has(slot)) throw Error('Starting slot '+slot+' appears twice.');
+      slots.add(slot);
+      if (String(name||'').length>120 || String(division||'').length>60 || members.slice(4).some(Boolean)) throw Error(slot+': use Hole, Team, Division and up to four player columns.');
+      const ids=members.slice(0,4).filter(Boolean).map(member=>{
+        const tagged=member.match(/^(.*?)\s*\[(\d+)\]$/);
+        const matches=tagged ? (registrations.get(tagged[2])||[]).filter(player=>!tagged[1]||key(tagged[1])===key(player.name)) : names.get(key(member))||[];
+        if(matches.length!==1) throw Error(slot+': '+member+(matches.length?' matches multiple players. Add their GolfLink in square brackets.':' does not match a player selected for this day.'));
+        const id=String(matches[0].id);
+        if(used.has(id)) throw Error(slot+': '+member+' is already assigned to a team.');
+        used.add(id);
+        return id;
+      });
+      if(ids.length<3) throw Error(slot+': enter three or four players.');
+      return {slot,hole:Number(slot.slice(0,-1)),name:name||'',division:division||'',ids};
+    });
+    const missing=players.filter(player=>!used.has(String(player.id)));
+    if(missing.length) throw Error('Selected players missing from the list: '+missing.map(player=>player.name).join(', ')+'.');
+    return draw.sort((a,b)=>a.hole-b.hole || a.slot.localeCompare(b.slot));
+  }
+  const api={cells,parseGa,parseRoster,planRoster,planGa,parseProvidedDraw};if(typeof module!=='undefined'&&module.exports)module.exports=api;root.GolfSpreadsheetImport=api;
 })(typeof window!=='undefined'?window:globalThis);
