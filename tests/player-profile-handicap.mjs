@@ -12,7 +12,7 @@ function editor(record,choice,id){
  const store={players:record.pendingNewPlayer?[]:[record]},alerts=[];let saved=0;
  const context={store,W:{},player:()=>record,profileCourseHandicaps:()=>[],profileHistoryText:()=>'',esc:v=>String(v??''),$:q=>nodes[q]||(nodes[q]=makeNode('')),$$:q=>q==='[data-playeraddress]'?address:[],save:()=>saved++,playerInfo:()=>{},alert:s=>alerts.push(s),handicapMagnitude:v=>v,structuredClone};
  context.awayGolfEventsPlayedText=()=>'';
- vm.createContext(context);vm.runInContext(block,context);context.editPlayerProfile(id||record);
+ vm.createContext(context);vm.runInContext(app.slice(app.indexOf("  function playerIdentityIssue("),app.indexOf("  function readSubstitutePlayer("))+block,context);context.editPlayerProfile(id||record);
  return {context,nodes,store,alerts,save:()=>nodes['#savePlayerProfile'].onclick(),cancel:()=>nodes['#cancelPlayerProfile'].onclick(),saved:()=>saved};
 }
 // Email is optional, trimmed and validated before the profile is changed.
@@ -27,7 +27,8 @@ emailEdit.nodes['#epEmail'].reportValidity=()=>true;
 emailEdit.save();assert.equal(emailEdit.store.players[0].email,'');
 // Missing fields fail before modifying an existing player or saving.
 const old={id:'p1',name:'Jane Smith',golfLink:'0001234567',ga:12.4,gaUpdatedAt:'2026-10-01',eventsPlayed:7,lastEvent:'Federal',courseHandicaps:{c1:13}};
-let edit=editor(structuredClone(old),'');edit.save();assert.equal(edit.saved(),0);assert.equal(edit.store.players[0].name,old.name);assert.equal(edit.alerts.length,1);
+let edit=editor(structuredClone(old),'');edit.nodes['#epFirst'].value='';edit.save();assert.equal(edit.saved(),0);assert.equal(edit.store.players[0].name,old.name);assert.equal(edit.alerts.length,1);
+edit=editor({id:'no-number',name:'',pendingNewPlayer:true},'');edit.nodes['#epGaCategory'].value='men';edit.save();assert.equal(edit.store.players[0].golfLink,'');assert.equal(edit.store.players[0].noOfficialHandicap,false);
 edit=editor(structuredClone(old),'none');edit.save();const p=edit.store.players[0];assert.equal(p.noOfficialHandicap,true);assert.equal(p.golfLink,'');assert.equal(p.cellPhone,'0400123456');assert.equal(p.addressDetails.suburb,'Sydney');assert.equal(p.ga,12.4);assert.equal(p.eventsPlayed,7);assert.equal(p.lastEvent,'Federal');assert.equal(p.courseHandicaps.c1,13);
 edit=editor({id:'new',name:'',pendingNewPlayer:true},'insert');edit.cancel();assert.equal(edit.store.players.length,0);
 edit=editor({id:'new',name:'',pendingNewPlayer:true},'insert');edit.nodes['#epGaCategory'].value='men';edit.save();assert.equal(edit.store.players.length,1);assert.equal(edit.store.players[0].golfLink,'0001234567');assert.equal(edit.store.players[0].pendingNewPlayer,undefined);

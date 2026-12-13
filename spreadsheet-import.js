@@ -19,19 +19,22 @@
   function category(value){if(!String(value??'').trim())return '';if(/^(?:m|male|men|man)$/i.test(value))return 'men';if(/^(?:f|female|women|woman)$/i.test(value))return 'women';throw Error('Category must be Men or Women.');}
   function parseRoster(text){
     const input=rows(text).filter(r=>r.cells.some(v=>v!==''));if(!input.length)throw Error('Paste the player rows first.');if(input.length>2001)throw Error('Paste no more than 2,000 players.');
-    const columns=header(input[0].cells),hasHeader=columns.includes('golfLink')&&(columns.includes('name')||columns.includes('firstName'));
+    const columns=header(input[0].cells),hasHeader=(columns.includes('name')&&(input[0].cells.filter(Boolean).length===1||columns.filter(Boolean).length>1))||
+      (columns.includes('firstName')&&columns.includes('lastName'));
     const starts=hasHeader?columns.map((v,i)=>v==='category'?i:-1).filter(i=>i>=0):[];
     if(starts.length>1){return starts.flatMap((start,k)=>{const end=starts[k+1]??columns.length;const block=input.map(r=>r.cells.slice(start,end));return parseRoster(block.map(r=>r.map(v=>'\"'+v.replace(/\"/g,'\"\"')+'\"').join(',')).join('\n'));});}
     const list=input.slice(hasHeader?1:0).map(({cells:f,line})=>{
       try{
         let p={};if(hasHeader){if(f.length>columns.length)throw Error('More columns than the heading row.');columns.forEach((name,i)=>{if(name)p[name]=f[i]||'';});}
         else if(/^(?:m|f|male|female|men|women)$/i.test(f[0])&&f.length===4){p={category:f[0],firstName:f[1],lastName:f[2],golfLink:f[3]};}
-        else if(f.length>=3 && (/^\d+$/.test(f[1])||noOfficial(f[1]))){if(f.length>4)throw Error('Use Full Name, GolfLink, GA and optional Category.');p={name:f[0],golfLink:f[1],ga:f[2],category:f[3]};}
+        else if(f.length>=3 && (/^\d+$/.test(f[1])||noOfficial(f[1])||(!f[1]&&/\s/.test(f[0])))){if(f.length>4)throw Error('Use Full Name, GolfLink, GA and optional Category.');p={name:f[0],golfLink:f[1],ga:f[2],category:f[3]};}
         else if(f.length>=3){if(f.length>5)throw Error('Use First Name, Last Name, GolfLink, optional GA and Category.');p={firstName:f[0],lastName:f[1],golfLink:f[2],ga:f[3],category:f[4]};}
-        else if(f.length===2)p={name:f[0],golfLink:f[1]};else throw Error('Copy the name and GolfLink columns together.');
+        else if(f.length===2){
+          p=/^\d+$/.test(f[1])||noOfficial(f[1])||!f[1]||/\s/.test(f[0]) ? {name:f[0],golfLink:f[1]} : {firstName:f[0],lastName:f[1]};
+        }else p={name:f[0]};
         if(p.name){const parts=p.name.trim().split(/\s+/);p.firstName=parts.slice(0,-1).join(' ');p.lastName=parts.at(-1);}
         p.firstName=String(p.firstName||'').trim();p.lastName=String(p.lastName||'').trim();if(!p.firstName||!p.lastName||p.firstName.length+p.lastName.length>119)throw Error('Enter a first name and last name (up to 120 characters together).');
-        p.name=p.firstName+' '+p.lastName;p.noOfficialHandicap=noOfficial(p.golfLink);p.golfLink=p.noOfficialHandicap?'':String(p.golfLink||'').trim();if(!p.noOfficialHandicap&&!/^\d{1,80}$/.test(p.golfLink))throw Error('GolfLink must contain digits, or No Official Handicap. Keep the spreadsheet column as Text to preserve leading zeroes.');
+        p.name=p.firstName+' '+p.lastName;p.noOfficialHandicap=noOfficial(p.golfLink);p.golfLink=p.noOfficialHandicap?'':String(p.golfLink||'').trim();if(p.golfLink&&!/^\d{1,80}$/.test(p.golfLink))throw Error('GolfLink must contain digits, or No Official Handicap. Keep the spreadsheet column as Text to preserve leading zeroes.');
         p.ga=parseGa(p.ga);if(p.noOfficialHandicap&&p.ga!==null)throw Error('Leave GA blank for No Official Handicap; set the event estimate in Set GA & Tee Hcps.');p.gaCategory=category(p.category);return {...p,line};
       }catch(e){throw Error('Line '+line+': '+e.message);}
     });if(!list.length)throw Error('No player rows were found below the headings.');return list;
@@ -44,14 +47,15 @@
       let existing=byId[0];if(existing&&key(existing.name)!==key(row.name))throw Error('Line '+row.line+': GolfLink matches '+existing.name+', but the pasted name is '+row.name+'. Correct the spreadsheet or saved profile.');
       if(!existing&&byName.length>1)throw Error('Line '+row.line+': name matches more than one saved player. Use an existing GolfLink number or add a middle initial.');
       if(!existing&&byName.length){
-        const compatible=byName.filter(p=>row.golfLink?(!p.golfLink||p.noOfficialHandicap):(!p.golfLink||p.noOfficialHandicap));
-        if(compatible.length>1 || (!row.golfLink&&byName.length!==1))throw Error('Line '+row.line+': '+row.name+' is ambiguous. Add a middle initial or GolfLink number.');
-        if(!row.golfLink&&byName.some(p=>p.golfLink&&!p.noOfficialHandicap))throw Error('Line '+row.line+': the saved '+row.name+' has a GolfLink number. Include it to match this player.');
-        existing=compatible[0];
+        const saved=byName[0];
+        if(row.noOfficialHandicap&&saved.golfLink)throw Error('Line '+row.line+': '+row.name+' already has a GolfLink number. Update their profile if their status has changed.');
+        if(!row.golfLink||!saved.golfLink)existing=saved;
       }
       const token=existing?'id:'+existing.id:row.golfLink?'gl:'+row.golfLink:'name:'+key(row.name);if(seen.has(token))throw Error('Line '+row.line+': the same player appears twice.');seen.add(token);
       const prior=names.get(key(row.name))||[];if(prior.some(p=>!p.golfLink||!row.golfLink||p.golfLink===row.golfLink))throw Error('Line '+row.line+': repeated name without distinct GolfLink numbers. Add middle initials.');prior.push(row);names.set(key(row.name),prior);
-      return {...row,existingId:existing?.id||null,gaCategory:row.gaCategory||existing?.gaCategory||defaultCategory,action:existing?'Use saved player':'Add player'};
+      return {...row,golfLink:row.golfLink||existing?.golfLink||'',
+        noOfficialHandicap:row.noOfficialHandicap||(!row.golfLink&&row.ga===null&&existing?.noOfficialHandicap===true),
+        existingId:existing?.id||null,gaCategory:row.gaCategory||existing?.gaCategory||defaultCategory,action:existing?'Use saved player':'Add player'};
     });
   }
   function planGa(text,orderedPlayers){

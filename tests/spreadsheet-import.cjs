@@ -7,6 +7,14 @@ const plan=api.planRoster(rows,[real,demo]);assert.equal(plan[0].existingId,'rea
 assert.throws(()=>api.planRoster([rows[0],rows[0]],[real]),/twice/);assert.throws(()=>api.planRoster([{...rows[0],name:'Different Person'}],[real]),/pasted name/);assert.throws(()=>api.planRoster([rows[0]],[real,{...real,id:'second'}]),/more than one/);
 assert.throws(()=>api.parseRoster('Jane\tSmith\t2.0118E+09\t19.7'),/GolfLink/);assert.throws(()=>api.parseRoster('Jane\tSmith\t123\t55'),/plus 10/);assert.throws(()=>api.parseRoster('Jane\tSmith\tNo Official Handicap\t12'),/Leave GA blank/);assert.throws(()=>api.parseRoster('Jane\tSmith\t123\t19.75'),/one decimal/);
 assert.equal(api.parseRoster('"Smith, Jane",0012345,12.4')[0].name,'Smith, Jane');assert.equal(api.parseRoster('Jane Smith\t0012345\t12.4')[0].ga,12.4);assert.equal(api.parseRoster('Jane\tSmith\t0012345')[0].ga,null);
+const namesOnly=api.parseRoster('Full Name\nJane Smith\nNew Golfer');
+const namesPlan=api.planRoster(namesOnly,[real]);
+assert.equal(namesPlan[0].existingId,'real');
+assert.equal(namesPlan[0].golfLink,'0012345678');
+assert.equal(namesPlan[1].golfLink,'');
+assert.equal(namesPlan[1].noOfficialHandicap,false);
+assert.throws(()=>api.planRoster(namesOnly,[real,{...real,id:'same-name',golfLink:'002'}]),/more than one saved player/);
+assert.throws(()=>api.planRoster(api.parseRoster('Full Name\nJane Smith\nJane Smith'),[]),/same player appears twice/);
 const people=[real,{id:'b',name:'Alex Brown',golfLink:'',noOfficialHandicap:true}, {id:'ross1',name:'Ross Smith',golfLink:'0012345679',ga:4}, {id:'ross2',name:'Ross Smith',golfLink:'0012345680',ga:5}];
 let update=api.planGa('GolfLink\tGA\n0012345680\t-1.1\n0012345678\t19.7\n',people);assert.deepEqual(update.changes.map(r=>r.id),['ross2','real']);assert.equal(update.byOrder,false);
 update=api.planGa('19.7\n\n-1.1\n+2.4\n',people);assert.equal(update.byOrder,true);assert.deepEqual(update.changes.map(r=>r.id),['real','ross1','ross2']);assert.equal(update.changes[2].ga,-2.4);
