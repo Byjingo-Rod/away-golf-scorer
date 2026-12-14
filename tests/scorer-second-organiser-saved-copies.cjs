@@ -102,6 +102,29 @@ function organiserDevice(readPlan = () => ({ revision: 1, event_data: online }),
   assert.deepEqual(uploads, [{ revision: 2, data: afterWithdrawal }]);
   assert.equal(saveDevice.adapter.saveHealth('event').pendingPlans, 0);
   assert.deepEqual(await saveDevice.adapter.safeConflicts('event'), []);
+  const addingDevice = organiserDevice(() => serverPlan, async () => {
+    assert.fail('A save awaiting membership review must not report success');
+  });
+  await addingDevice.adapter.loadEvent('event');
+  const newPlayer = { id: 'player-y', name: 'New golfer', ga: null };
+  const newCourse = { id: 'course-y', name: 'New course', par: 71 };
+  const withAdditions = {
+    ...afterWithdrawal,
+    players: [...afterWithdrawal.players, newPlayer],
+    courses: [...afterWithdrawal.courses, newCourse],
+  };
+  await assert.rejects(
+    addingDevice.adapter.updateEvent('event', withAdditions, 'published'),
+    error => error.code === 'GOLF_CONFLICT',
+  );
+  const [additionReview] = await addingDevice.adapter.safeConflicts('event');
+  assert.deepEqual(additionReview.fields.map(field => field.path), [
+    ['players', 'player-y'],
+    ['courses', 'course-y'],
+  ]);
+  assert.deepEqual(additionReview.local.players.at(-1), newPlayer);
+  assert.deepEqual(additionReview.local.courses.at(-1), newCourse);
+  assert.equal(addingDevice.adapter.saveHealth('event').conflicts, 1);
   console.log('Second organiser saved copies: same-name roster agrees, genuine differences identify individual fields, and first sync keeps online membership.');
 })().catch(error => {
   console.error(error);

@@ -244,24 +244,34 @@ def build():
             # An unknown base is not a verified upload; preserve it indefinitely.
             safe = checked_replace(safe, '!s.reviewedFrom){delete records[k]', '!s.reviewedFrom&&s.acknowledged===true){delete records[k]', expected=1, label='protect unacknowledged copies')
             safe = checked_replace(safe, '    if(kind==="event"&&Array.isArray(data?.courses))', '    if(kind==="event"&&Array.isArray(data?.players))for(const player of data.players){\n      if(!object(player))continue;\n      const ga=player.ga;\n      const number=typeof ga==="number"||(typeof ga==="string"&&ga.trim())?Number(ga):NaN;\n      player.ga=Number.isFinite(number)?number:null;\n      delete player.identityLabel;\n    }\n    if(kind==="event"&&Array.isArray(data?.courses))', expected=1, label="normalise equivalent roster data before comparison")
-            # Without an acknowledged baseline, online membership wins. Shared
-            # records still merge by ID against empty lists, including on review.
-            safe = checked_replace(safe, '  function remember(k,data,revision,kind)', '''  function firstEventComparison(local,remote){
+            # Compare against the opening snapshot to distinguish an online
+            # withdrawal from an addition made on this device before first sync.
+            safe = checked_replace(safe, '  function remember(k,data,revision,kind)', '''  function firstEventComparison(local,remote,opened){
     const base={},incoming={...local};
     for(const field of ["players","courses"]){
       if(!Array.isArray(local?.[field])||!Array.isArray(remote?.[field]))continue;
-      base[field]=[];
+      const openingIds=new Set((opened?.[field]??[]).map(record=>String(record.id)));
       const byId=new Map(local[field].map(record=>[String(record.id),record]));
+      const onlineIds=new Set(remote[field].map(record=>String(record.id)));
       incoming[field]=remote[field].map(record=>byId.get(String(record.id))??record);
+      base[field]=[];
+      for(const [id,record] of byId){
+        if(onlineIds.has(id)||openingIds.has(id))continue;
+        incoming[field].push(record);
+        // An ID-only ancestor makes the online absence a record-level
+        // choice in both the browser and the existing server resolver.
+        const ancestor={id:record.id};
+        base[field].push(equal(ancestor,record)?{...ancestor,name:null}:ancestor);
+      }
     }
     return {base,incoming};
   }
   function remember(k,data,revision,kind)''', expected=1, label='empty merge baseline for newly opened event lists')
             safe = checked_replace(safe, 'const local=copy(s.pending===undefined?data:s.pending),base=s.virgin?undefined:copy(s.base);', 'const local=safeData(kind,s.pending===undefined?data:s.pending);', expected=1, label='compare canonical local snapshot')
-            safe = checked_replace(safe, '      const result=merge(base,local,remote.data);', '      const {base,incoming}=s.virgin&&kind==="event"?firstEventComparison(local,remote.data):{base:s.virgin?undefined:safeData(kind,s.base),incoming:local};\n      const result=merge(base,incoming,remote.data);', expected=1, label='merge unacknowledged event lists on upload')
-            safe = checked_replace(safe, '    const result=merge(s.virgin?undefined:s.base,s.pending?merge(s.base,local,s.pending).data:local,remote);', '    const staged=s.pending?merge(s.base,local,s.pending).data:local;\n    const {base,incoming}=s.virgin&&kind==="event"?firstEventComparison(staged,remote):{base:s.virgin?undefined:s.base,incoming:staged};\n    const result=merge(base,incoming,remote);', expected=1, label='merge unacknowledged event lists on refresh')
-            safe = checked_replace(safe, 'await retain(id,kind,day,player,s,remote,result,local,base);', 'await retain(id,kind,day,player,s,remote,result,incoming,base);', expected=1, label='retain online roster membership during upload review')
-            safe = checked_replace(safe, 'base:s.virgin?null:s.base,local,remote,revision,fields:result.conflicts', 'base:base??null,local:incoming,remote,revision,fields:result.conflicts', expected=1, label='retain the baseline and incoming copy used to detect conflicts')
+            safe = checked_replace(safe, '      const result=merge(base,local,remote.data);', '      const {base,incoming}=s.virgin&&kind==="event"?firstEventComparison(local,remote.data,s.base):{base:s.virgin?undefined:safeData(kind,s.base),incoming:local};\n      const result=merge(base,incoming,remote.data);', expected=1, label='merge unacknowledged event lists on upload')
+            safe = checked_replace(safe, '    const result=merge(s.virgin?undefined:s.base,s.pending?merge(s.base,local,s.pending).data:local,remote);', '    const staged=s.pending?merge(s.base,local,s.pending).data:local;\n    const {base,incoming}=s.virgin&&kind==="event"?firstEventComparison(staged,remote,s.base):{base:s.virgin?undefined:s.base,incoming:staged};\n    const result=merge(base,incoming,remote);', expected=1, label='merge unacknowledged event lists on refresh')
+            safe = checked_replace(safe, 'await retain(id,kind,day,player,s,remote,result,local,base);', '{\n        if(s.virgin&&kind==="event"&&equal(safeData(kind,s.pending),local))s.pending=copy(incoming);\n        await retain(id,kind,day,player,s,remote,result,incoming,base);\n      }', expected=1, label='retain online roster membership during upload review')
+            safe = checked_replace(safe, 's.pending=copy(local);s.conflict={event_id:id,kind,day,player_id:player,base:s.virgin?null:s.base,local,remote,revision,fields:result.conflicts}', 's.pending=copy(incoming);s.conflict={event_id:id,kind,day,player_id:player,base:base??null,local:incoming,remote,revision,fields:result.conflicts}', expected=1, label='retain the baseline and incoming copy used to detect conflicts')
             safe = checked_replace(safe, 'remote={data:row.event_data,revision:row.revision};', 'remote={data:safeData(kind,row.event_data),revision:row.revision};', expected=1, label='compare canonical fresh online event')
             safe = checked_replace(safe, 's.base=copy(acknowledged);s.revision=ackRevision;', 's.base=safeData(kind,acknowledged);s.revision=ackRevision;', expected=1, label='retain canonical save baseline')
             safe = checked_replace(safe, 'if(equal(s.pending,local))delete s.pending;', 'if(equal(safeData(kind,s.pending),local))delete s.pending;', expected=1, label='clear only the acknowledged pending upload')
