@@ -1,0 +1,3 @@
+[functions.matchplay]
+# The handler verifies either the organiser's Auth token or the event connection.
+verify_jwt = false

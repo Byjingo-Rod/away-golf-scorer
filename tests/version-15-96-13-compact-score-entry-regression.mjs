@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -23,5 +24,7 @@ assert.match(app, /Unavailable with the selected final-score method/);
 assert.match(app, /Grey days use a final-score method that cannot calculate this competition/);
 assert.match(styles, /\.scoringUseQuestion/);
 assert.match(styles, /\.methodUnavailableReason/);
+assertCurrentRelease('html', index);
+assertCurrentRelease('worker', sw);
 
 console.log("15.96.13 compact score-entry regression checks passed");

@@ -1,0 +1,24 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+let tick,clear=0,reads=0,resolvePending;const pending=()=>new Promise(r=>resolvePending=r);
+let data={event:{id:'A',revision:1},players:[],scores:[],spectatorCount:0},delay=false;
+const fake={auth:{getSession:async()=>({data:{session:null}})},rpc:async()=>{reads++;return {data:delay?await pending():data,error:null};}};
+const listeners=new Map();
+const events={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
+const window={...events,GES_ACCOUNT_CONFIG:{url:'https://example.supabase.co',publishableKey:'public'},supabase:{createClient:()=>fake}};
+vm.runInNewContext(fs.readFileSync('products/golf-event-scorer-assets/live-cloud.js','utf8'),{window,document:{hidden:false,...events},localStorage:{getItem:()=>null},setInterval:f=>(tick=f,1),clearInterval:()=>clear++});
+(async()=>{
+ let changes=0,unchanged=0,last;const c=window.AwayCloud,channel=c.subscribe('A',bundle=>{changes++;last=bundle;},{onUnchanged:()=>unchanged++});assert.equal(c.pollsEvents,true);
+ await tick();assert.equal(reads,1);assert.equal(changes,1);assert.equal(last.event.id,'A');
+ await tick();assert.equal(reads,2);assert.equal(changes,1);assert.equal(unchanged,1);
+ data={...data,event:{id:'A',revision:2}};delay=true;const first=tick();await tick();assert.equal(reads,3);resolvePending(data);await first;assert.equal(changes,2);
+ delay=false;
+ data={...data,event:{id:'A',revision:3}};
+ await listeners.get('focus')();
+ assert.equal(changes,3);assert.equal(reads,4);
+ await listeners.get('visibilitychange')();
+ assert.equal(changes,3);assert.equal(reads,5);
+ delay=true;
+ const unfinished=tick();await channel.unsubscribe();resolvePending(data);await unfinished;assert.equal(changes,3);assert.equal(clear,1);
+ assert.equal(listeners.size,0);
+ console.log('Passed: one read per poll, supplied bundle without a second read, unchanged updates ignored, no overlapping reads and no callback after unsubscribe.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
   <head>
-    <meta name="app-version" content="15.98.05" />
+    <meta name="app-version" content="15.97.18" />
     <meta charset="utf-8" />
     <meta
       name="viewport"
@@ -10,24 +10,21 @@
     <meta name="theme-color" content="#18543a" />
     <title>Away Golf Scorer</title>
     <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="stylesheet" href="styles.css?v=15.98.05" />
-      <style>#testEventTools{display:none}</style>
-    <script>window.AWAY_MATCHPLAY_RELEASE = true;</script>
+    <link rel="stylesheet" href="styles.css?v=15.97.18" />
   </head>
   <body>
     <header>
-      <div><b>Away Golf Scorer</b><small>Away Golf • Version 15.98.05</small></div>
+      <div><b>Away Golf Scorer</b><small>Away Golf • Version 15.97.18</small></div>
       <span id="cloudHeader" class="cloudHeader">Connecting…</span
       ><span id="wakeHeader" class="awakeIndicator"></span
-      ><span id="updateHeader" class="updateIndicator" hidden>Update ready</span
       ><span class="headerMascot" aria-hidden="true"></span>
     </header>
     <main id="app">
       <section id="home" class="page active">
         <div id="playerJoinLanding" class="playerJoinLanding">
           <div class="playerJoinMascots" aria-hidden="true">
-            <img src="away-golf-mascot-mini.png" alt="" width="76" height="128" />
-            <img src="away-golf-woman-mascot.png" alt="" width="64" height="128" />
+            <img src="away-golf-mascot-mini.png" alt="">
+            <img src="away-golf-woman-mascot.png" alt="">
           </div>
           <small>PLAYER ENTRY</small>
           <h1>Join an Away Golf Event</h1>
@@ -100,7 +97,7 @@
             </button>
           </div>
         </div>
-        <div style="margin:12px 0"><button class="soft" id="appStorage">App Storage</button><button class="soft" id="organiserInstructions" type="button" hidden>Organiser Instructions</button></div>
+        <div class="homeUtilityButtons"><button class="soft" id="appStorage">App Storage</button><button class="soft" id="annualStableford" type="button" hidden>Annual Single Stableford</button><button class="soft" id="continueCurrentSetup" type="button" hidden>Continue Event Setup</button><button class="soft" id="organiserInstructions" type="button" hidden>Organiser Instructions</button></div>
         <div class="dashboard">
           <div><small>Event</small><b id="homeEvent">Not set</b></div>
           <div><small>Players</small><b id="homePlayers">0</b></div>
@@ -120,6 +117,7 @@
         <input id="playerSearchMain" placeholder="Search players or GolfLink" />
         <div id="playerAdminList" class="card"></div>
       </section>
+      <section id="eventHandicapPlayersPage" class="page"></section>
       <section id="coursesPage" class="page">
         <div class="pageHead">
           <h2>Courses</h2>
@@ -134,8 +132,8 @@
         <div class="pageHead">
           <div>
             <h2 id="teamsPageHeading">Groups and Teams</h2>
-            <p class="hint teamsInstructions">
-              Set the playing groups, 4BBB partners and starting positions.
+            <p class="hint teamsInstructions" id="teamsPageInstructions">
+              Set the playing groups and starting positions.
             </p>
           </div>
         </div>
@@ -183,27 +181,24 @@
     <div id="modalShade" class="shade">
       <div class="modal" id="modalContent"></div>
     </div>
-    <script src="supabase.js?v=15.98.05"></script>
-    <script src="cloud-request.js?v=15.98.05"></script>
-    <script src="cloud.js?v=15.98.05"></script>
-    <script src="data.js?v=15.98.05"></script>
-    <script src="course-categories.js?v=15.98.05"></script>
-    <script src="course-locations.js?v=15.98.05"></script>
-    <script src="catalogue-review.js?v=15.98.05"></script>
-    <script src="course-library.js?v=15.98.05"></script>
-    <script src="safe-cloud.js?v=15.98.05"></script>
+    <script src="supabase.js?v=15.97.18"></script>
+    <script src="cloud-request.js?v=15.97.18"></script>
+    <script src="cloud.js?v=15.97.18"></script>
+    <script src="data.js?v=15.97.18"></script>
+    <script src="course-categories.js?v=15.97.18"></script>
+    <script src="course-locations.js?v=15.97.18"></script>
+    <script src="catalogue-review.js?v=15.97.18"></script>
+    <script src="course-library.js?v=15.97.18"></script>
+    <script src="safe-cloud.js?v=15.97.18"></script>
     <script>GolfSafeCloud.install(AwayCloud);</script>
-    <script src="shared-positions.js?v=15.98.05"></script>
-<script src="player-substitution.js?v=15.98.05"></script>
-<script src="spreadsheet-import.js?v=15.98.05"></script>
-<script src="organiser-guide.js?v=15.98.05"></script>
-    <script src="course-layout.js?v=15.98.05"></script>
-<script src="awarded-results.js"></script>
-<script src="draw-print.js"></script>
-<script src="test-event-purge.js?v=15.98.05"></script>
-<script src="matchplay-core.js?v=15.98.05"></script><script src="matchplay-planning.js?v=15.98.05"></script><script src="matchplay-session.js?v=15.98.05"></script><script src="matchplay-view.js?v=15.98.05"></script>
-<script src="app.js?v=15.98.05"></script>
+    <script src="shared-positions.js?v=15.97.18"></script>
+<script src="player-substitution.js?v=15.97.18"></script>
+<script src="spreadsheet-import.js?v=15.97.18"></script>
+<script src="organiser-guide.js?v=15.97.18"></script>
+    <script src="course-layout.js?v=15.97.18"></script>
+<script src="awarded-results.js?v=15.97.18"></script>
+<script src="draw-print.js?v=15.97.18"></script>
+<script src="app.js?v=15.97.18"></script>
   </body>
 </html>
-
 

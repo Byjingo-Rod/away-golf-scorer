@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
@@ -6,6 +7,9 @@ const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const sw = fs.readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 
+assertCurrentRelease('html', index);
+assertCurrentRelease('backup', app);
+assertCurrentRelease('worker', sw);
 
 // Saved teams still survive another pass through the event wizard.
 assert.match(app, /groupSetup: oldGroups \|\| \{\}/);
@@ -24,6 +28,7 @@ assert.match(app, /Official Course Scorecards:/);
 
 // Phone leaderboard removes redundant Single tables and adds useful context.
 assert.doesNotMatch(app, /showOnDay2: true/);
+assert.match(app, /d\.scope === "overall"/);
 assert.match(app, /Points Gained/);
 assert.match(app, /Total Par 3 Holes/);
 

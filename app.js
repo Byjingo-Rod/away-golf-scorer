@@ -89,70 +89,17 @@
       ),
     );
   }
+  let scorecardUpdateProtected = false, scorecardReloadPending = false;
+  function beginScorecardUpdateProtection() { scorecardUpdateProtected = true; }
+  function endScorecardUpdateProtection() {
+    scorecardUpdateProtected = false;
+    const health = AwayCloud.saveHealth?.(store.cloud?.eventId) || {};
+    if (scorecardReloadPending && !health.pending && !health.conflicts && !health.blocked) location.reload();
+  }
   let roundWakeLock = null,
     roundWakeLockActive = false,
     scoringOpenTimer = null,
     ownerAccountState = null;
-  let waitingAppWorker = null,
-    scorecardOpenedThisPage = false,
-    controllerChangedDuringScorecard = false,
-    reloadingForAppUpdate = false;
-  function activeScorecardSession() {
-    return scorecardOpenedThisPage &&
-      ["scoring", "verify", "fullCardEntry", "finalEntry", "ambrosePending"].includes(
-        store.event?.playerRoundMode,
-      );
-  }
-  function showPendingAppUpdate() {
-    const indicator = $("#updateHeader");
-    if (!indicator) return;
-    const organiser = !isPlayerDevice() && !isSpectatorDevice();
-    indicator.hidden = !organiser || (!waitingAppWorker && !controllerChangedDuringScorecard);
-  }
-  function activatePendingAppUpdate() {
-    if (activeScorecardSession()) {
-      showPendingAppUpdate();
-      return false;
-    }
-    if (controllerChangedDuringScorecard) {
-      controllerChangedDuringScorecard = false;
-      reloadingForAppUpdate = true;
-      location.reload();
-      return true;
-    }
-    if (!waitingAppWorker) return false;
-    const worker = waitingAppWorker;
-    waitingAppWorker = null;
-    worker.postMessage({ type: "ACTIVATE_UPDATE" });
-    showPendingAppUpdate();
-    return true;
-  }
-  function beginScorecardUpdateProtection() {
-    scorecardOpenedThisPage = true;
-    showPendingAppUpdate();
-  }
-  function endScorecardUpdateProtection() {
-    scorecardOpenedThisPage = false;
-    showPendingAppUpdate();
-    activatePendingAppUpdate();
-  }
-  function watchForAppUpdate(registration) {
-    const updateReady = (worker) => {
-      if (!worker || !navigator.serviceWorker.controller) return;
-      waitingAppWorker = worker;
-      showPendingAppUpdate();
-      activatePendingAppUpdate();
-    };
-    updateReady(registration.waiting);
-    registration.addEventListener("updatefound", () => {
-      const installing = registration.installing;
-      if (!installing) return;
-      installing.addEventListener("statechange", () => {
-        if (installing.state === "installed")
-          updateReady(registration.waiting || installing);
-      });
-    });
-  }
   function updateWakeIndicator() {
     const el = $("#wakeHeader");
     if (!el) return;
@@ -213,7 +160,6 @@
     passive: true,
   });
   const competitionNames = {
-    matchplay: "Match Play",
     single: "Single Stableford",
     combined: "Single Stableford",
     stroke: "Stroke",
@@ -280,6 +226,27 @@
       store.event.playerRoundMode = "preview";
       writeLocalStore(); renderPlayerExperience(); endScorecardUpdateProtection();
     };
+  }
+  function ambroseTeamAccepted(day, groupIndex) {
+    const roles = ambroseRoles(day, groupIndex);
+    return [roles.scorerId, roles.markerId].filter(Boolean).every(id =>
+      Boolean(scorerStore(day,id)._meta?.finalisedAt) && roundUploadAccepted(day,id));
+  }
+  function grossScoresAgree(day, playerId, hole, leftGross, rightGross, event = store.event) {
+    if (!scoreEntered(leftGross) || !scoreEntered(rightGross)) return false;
+    if (String(leftGross).toUpperCase() === String(rightGross).toUpperCase()) return true;
+    // Events needing an actual gross score must match exactly. For a
+    // Stableford-only result, a pick-up and a numeric zero-point score are
+    // equivalent outcomes for the hole.
+    if (["stroke", "scratch", "eclectic"].some((id) => competitionIsOn(id, day, event))) return false;
+    if (!["single", "combined", "fourball", "best3of4", "par3", "yellowBall", "capTeams"].some((id) => competitionIsOn(id, day, event))) return false;
+    const card = eventCourseScorecard(day, event, playerId),
+      index = +hole - 1,
+      par = +(card?.par?.[index] || 0),
+      strokeIndex = card?.index?.[index] ?? "",
+      handicap = playerDailyHandicap(playerId, day);
+    return stablefordPoints(leftGross, par, strokeIndex, handicap) === 0 &&
+      stablefordPoints(rightGross, par, strokeIndex, handicap) === 0;
   }
   function finalScoreCompetitionAllowed(id, method) {
     if (["holeByHole", "fullCardPlayer"].includes(method)) return true;
@@ -413,20 +380,19 @@
           const scores = leaderboardPlayerPoints(day,id);
           return scores.length === 18 && scores.every(x => x != null) ? leaderSum(scores) : null;
         });
-        const complete = count === 0 || rounds.every(x => x != null), pendingScores = rounds.filter(x => x == null).length, total = complete ? rounds.filter(x => x != null).sort((a,b) => b - a).slice(0,count).reduce((n,v) => n + v,0) : null;
+        const complete = count === 0 || rounds.every(x => x != null), pendingScores = rounds.filter(x => x == null).length,
+          total = complete ? rounds.filter(x => x != null).sort((a,b) => b - a).slice(0,count).reduce((n,v) => n + v,0) : null;
         return {day, count, playing:playing.length, size:members.length, pendingScores, total};
       });
-      const detail = daily.map(d => `Day ${d.day}: ${d.total == null ? "pending" : d.total + " pts"} (best ${d.count} of ${d.size}${d.playing < d.size ? ` · ${d.size - d.playing} resting` : ""})`).join(" · ") + (virtual?.side === side ? ` · Fixed VP: ${player(virtual.id)?.name || "Player"}` : "");
+      const detail = daily.map(d => `Day ${d.day}: ${d.total == null ? `pending · waiting for ${d.pendingScores} scorecard${d.pendingScores === 1 ? "" : "s"}` : d.total + " pts"} (best ${d.count} of ${d.size}${d.playing < d.size ? ` · ${d.size - d.playing} resting` : ""})`).join(" · ") + (virtual?.side === side ? ` · Fixed VP: ${player(virtual.id)?.name || "Player"}` : "");
       const row = leaderRow(side, side === "black" ? "Black Cap" : "White Cap", detail, daily.map(d => d.total), daily.length);
-      row.total = daily.every(day => day.total != null) ? leaderSum(daily.map(day => day.total)) : null;
-      row.pendingScores = daily.reduce((n,day) => n + day.pendingScores, 0);
+      row.total = daily.every(d => d.total != null) ? leaderSum(daily.map(d => d.total)) : null;
+      row.pendingScores = daily.reduce((n,d) => n + d.pendingScores, 0);
       row.daily = daily;
       return row;
     });
   }
   function eventDate(day, event = store.event) {
-    // Match Play uses the First playoff date field as the only editor for Day 1.
-    if (day === 1 && event?.date && isMatchplay(event)) return event.date;
     if (event?.dayDates?.["day" + day]) return event.dayDates["day" + day];
     if (!event?.date) return "";
     const date = new Date(event.date + "T12:00:00");
@@ -579,76 +545,29 @@
   function eventTeeMarkerColour(day, event = store.event, category = "men") {
     const tee = selectedEventTee(day, event, category),
       courseRecord = course(event?.["course" + day]);
-    return eventTeeDisplayName(day, tee, event, category, courseRecord);
+    return teeMarkerColour(tee, courseRecord, category);
   }
-  function captureEventTeeNames(event = store.event, day = 1, category = "men", courseRecord = null, replace = false) {
-    if (!event) return;
-    const key = "day" + day,
-      source = courseRecord || course(event?.["course" + day], Boolean(event.locked)),
-      positions = GolfCourseCategories.positions(GolfCourseCategories.data(source, category));
-    event.teeNamesByDayCategory ||= {};
-    event.teeNamesByDayCategory[key] ||= {};
-    event.teeNamesByDayCategory[key][category] ||= {};
-    positions.forEach(tee => {
-      const name = teeMarkerColour(tee, source, category);
-      if (replace || !event.teeNamesByDayCategory[key][category][tee])
-        event.teeNamesByDayCategory[key][category][tee] = name;
-    });
-  }
-  function eventTeeDisplayName(day, tee, event = store.event, category = "men", courseRecord = null) {
-    return event?.teeNamesByDayCategory?.["day" + day]?.[category]?.[tee]
-      || teeMarkerColour(tee, courseRecord || course(event?.["course" + day]), category);
-  }
-  function authoritativeMasterCourse(id) {
-    const key = String(id), state = store.courseLibrary || {};
-    return state.conflicts?.[key]?.data
-      || state.bases?.[key]?.data
-      || course(id, true);
-  }
-  function refreshEventCourseSnapshot(event = store.event) {
-    if (!event) return;
-    const ids = [...new Set(eventDays(event).map(day => String(event["course" + day] || "")).filter(Boolean))];
-    const retained = (event.courseSnapshot || []).filter(item => !ids.includes(String(item.id)));
-    event.courseSnapshot = [
-      ...retained,
-      ...ids.map(authoritativeMasterCourse).filter(Boolean).map(item => JSON.parse(JSON.stringify(item))),
-    ];
-  }
-  function courseEventTees(day, event = store.event, category = "men", courseRecord = null) {
-    const c = courseRecord || course(event?.["course" + day]), data = GolfCourseCategories.data(c, category);
+  function courseEventTees(day, event = store.event, category = "men") {
+    const c = course(event?.["course" + day]), data = GolfCourseCategories.data(c, category);
     return GolfCourseCategories.positions(data).filter(tee => {
       const detail = data?.teeDetails?.[tee] || {}, card = courseScorecard(c, tee, false, category);
       return Boolean(card && card.par?.some(value => String(value ?? "").trim()) && (detail.colour || detail.slope || detail.scratch || detail.par));
     });
   }
+  function deferredStrokeHandicaps(event) {
+    return ["mixed","statedMixed","unknown"].includes(event?.strokeIntakeMode);
+  }
   function enabledEventTeesForCategory(event = store.event, day = 1, category = "men") {
-    if(isMatchplay(event))return [...EVENT_TEES];
     if (!event) return [];
     const available = courseEventTees(day, event, category), key = "day" + day;
+    if (deferredStrokeHandicaps(event)) {
+      const chosen = event.strokePlayingTees?.[key]?.[category];
+      return available.includes(chosen) ? [chosen] : [];
+    }
     const saved = event.enabledTeesByDayCategory?.[key]?.[category];
     if (Array.isArray(saved)) {
-      const planned = saved.filter(tee => EVENT_TEES.includes(tee)).slice(0, 3);
-      // Once an event is locked, its saved tee plan is authoritative. A device
-      // may not yet have the same category-specific course-card copy, but that
-      // must not make the planned Men's or Women's tee choices disappear.
-      if (event.locked && planned.length) return planned;
       const valid = saved.filter(tee => available.includes(tee)).slice(0, 3);
       if (valid.length) return valid;
-    }
-    if (event.locked) {
-      const categoryIds = (event.confirmed?.length ? event.confirmed : Object.keys(event.gaCategories || {}))
-        .filter(id => String(id) !== NO_PARTNER_ID)
-        .filter(id => GolfCourseCategories.category(event, id, day, eventPlayer) === category);
-      const inferred = EVENT_TEES.filter(tee => {
-        const handicaps = event.teeHandicaps?.[key]?.[tee] || {};
-        return categoryIds.length && categoryIds.every(id => {
-          const value = handicaps[String(id)];
-          return value !== "" && value != null && Number.isFinite(+value);
-        });
-      }).slice(0, 3);
-      if (inferred.length) return inferred;
-      const selected = event.teeSelectionByCategory?.[key]?.[category];
-      if (EVENT_TEES.includes(selected)) return [selected];
     }
     const legacy = event.enabledTeesByDay?.[key];
     if (category === "men" && Array.isArray(legacy)) {
@@ -714,20 +633,9 @@
         : enabled.includes("middle") ? "middle" : enabled[0];
       if (event.teeSelectionFinalised[key] == null)
         event.teeSelectionFinalised[key] = Boolean(event.locked);
-      // Daily handicaps must follow the saved tee for each player's category.
-      // Copying the whole Men's selected-tee map here used to reintroduce
-      // declined men and remove women merely by displaying a locked event.
-      const field = Array.isArray(event.dayFields?.[key]) && event.dayFields[key].length
-        ? event.dayFields[key]
-        : (event.confirmed || []).filter(id => event.dayAvailability?.[String(id)]?.[String(day)] !== false);
-      event.dailyHandicaps[key] = Object.fromEntries(
-        field.filter(id => String(id) !== NO_PARTNER_ID).map(id => {
-          const category = event.gaCategories?.[String(id)] === "women" ? "women" : "men",
-            selected = event.teeSelectionByCategory[key][category] || event.teeSelection[key],
-            value = event.teeHandicaps[key]?.[selected]?.[String(id)];
-          return [String(id), value];
-        }),
-      );
+      event.dailyHandicaps[key] = {
+        ...event.teeHandicaps[key][event.teeSelection[key]],
+      };
     }
     event.teePlanningVersion = 1;
   }
@@ -759,10 +667,11 @@
   function eventGaHandicap(id, event = store.event) {
     ensureEventGaHandicaps(event);
     const key = String(id);
+    if (event?.proposedHandicaps?.[key]) return "";
     if (Object.prototype.hasOwnProperty.call(event?.gaHandicaps || {}, key))
       return event.gaHandicaps[key];
     const p = player(id);
-    return p?.gaUpdatedAt && Number.isFinite(+p.ga) ? +p.ga : "";
+    return !p?.noOfficialHandicap && p?.gaUpdatedAt && p.ga != null && p.ga !== "" && Number.isFinite(+p.ga) ? +p.ga : "";
   }
   function eventGaCategory(id, event = store.event) {
     ensureEventGaHandicaps(event);
@@ -776,7 +685,7 @@
         p = store.players.find(p=>String(p.id)===String(current?.profileId || id)),
         ga = eventGaHandicap(id, event);
       if (!p || ga === "" || ga == null || !Number.isFinite(+ga)) return;
-      if((isTestEvent(event)&&!p.demoBatch)||p.noOfficialHandicap)return;
+      if((isTestEvent(event)&&!p.demoBatch)||p.noOfficialHandicap||event.proposedHandicaps?.[id])return;
       p.ga = +ga;
       p.gaCategory = eventGaCategory(id, event);
       p.gaUpdatedAt = updatedAt;
@@ -819,7 +728,23 @@
         0.93 * consistency,
     );
   }
-  function applyCalculatedEventHandicaps(event = W.event, categoryFilter = null) {
+  function setGenericHandicapChoice(event, enabled) {
+    if (Boolean(event.genericHandicap18)===enabled) return;
+    event.genericHandicap18=enabled;
+    if (!enabled) {
+      for (const [day, tees] of Object.entries(event.teeHandicapSources||{})) {
+        for (const [tee, sources] of Object.entries(tees)) {
+          for (const [id, source] of Object.entries(sources)) {
+            if (source!=="generic") continue;
+            if (event.teeHandicaps?.[day]?.[tee]) delete event.teeHandicaps[day][tee][id];
+            delete sources[id];
+          }
+        }
+      }
+    }
+    applyCalculatedEventHandicaps(event);
+  }
+  function applyCalculatedEventHandicaps(event = W.event, categoryFilter = null, playerFilter = null) {
     ensureEventTeePlanning(event);
     ensureEventGaHandicaps(event);
     const issues = [];
@@ -829,11 +754,33 @@
       const dayCategories = categoryFilter ? [categoryFilter] : eventPlayerCategories(day,event);
       for (const category of dayCategories) for (const tee of enabledEventTeesForCategory(event, day, category)) {
         const map=teeHandicapsFor(day,tee,event), sources=event.teeHandicapSources[key][tee];
-        for(const id of ids.filter(id=>eventGaCategory(id,event)===category)){
+        for(const id of ids.filter(id=>eventGaCategory(id,event)===category&&(!playerFilter||playerFilter.has(String(id))))){
           if (sources[String(id)] === "club-confirmed") continue;
-          const rating=teeRatingForDailyHandicap(day,tee,event,category),ga=eventGaHandicap(id,event),name=player(id)?.name||"Player";
+          const ga=eventGaHandicap(id,event),name=player(id)?.name||"Player";
+          if(ga===""||ga==null||!Number.isFinite(+ga)){
+            if(sources[id]==="late-stated")continue;
+            const anchor=event.proposedHandicaps?.[id];
+            const claimed=anchor?.day===day && anchor.tee===tee && anchor.category===category &&
+              String(anchor.courseId)===String(event["course"+day]) ? anchor.handicap : null;
+            const stated=claimed ?? event.strokeSuppliedHandicaps?.[id];
+            if(Number.isFinite(stated)){
+              map[id]=stated;
+              sources[id]=Number.isFinite(claimed)?"deemed":"manual";
+            }else{
+              if(sources[id]==="deemed" || (anchor && sources[id]==="calculated")){
+                delete map[id];
+                delete sources[id];
+              }
+              if(event.genericHandicap18===true && (map[id]==null||map[id]==="")) {
+                map[id]=18;
+                sources[id]="generic";
+              }
+              if(!deferredStrokeHandicaps(event)&&!Number.isFinite(map[id])) issues.push(`${name}: enter a GA or a playing handicap.`);
+            }
+            continue;
+          }
+          const rating=teeRatingForDailyHandicap(day,tee,event,category);
           if(!rating.valid){issues.push(`${rating.courseName} — ${rating.teeColour}: enter Slope, Scratch Rating and Par in Course Details.`);continue;}
-          if(ga===""||ga==null||!Number.isFinite(+ga)){issues.push(`${name}: enter a GA Handicap.`);continue;}
           map[String(id)]=calculateDailyHandicap(ga,rating,category);sources[String(id)]="calculated";
         }
       }
@@ -877,13 +824,16 @@
     return `<label>Reward choice<select data-breward="capTeams"><option value="" ${!choice ? "selected" : ""}>Not Yet Set</option>${[["balls","Balls"],["prize","Prize"],["both","Both"]].map(([value,label]) => `<option value="${value}" ${choice === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>${balls ? prizeFields("capTeams",benefit,true) : ""}${prize ? `<label class="prizeLabel"><span>Specify Prize</span><input data-bextra="capTeams" value="${esc(benefit.extra || "")}" placeholder="Describe the prize"></label>` : ""}`;
   }
   function stablefordBenefit(id, benefits = {}) {
-    if (id === "capTeams") return capRewardBenefit(benefits.capTeams);
+    if (id === "capTeams" && !Object.hasOwn(benefits.capTeams || {},"prizeType")) return capRewardBenefit(benefits.capTeams);
     if (id === "dailyStableford") {
       const saved = benefits.dailyStableford || benefits.single || benefits.combined || {};
-      return {balls:saved.balls || ""};
+      return Object.hasOwn(saved, "prizeType") ? {...saved} : {balls:saved.balls || ""};
     }
     if (id === "overallStableford") return {...(benefits.overallStableford || benefits.combined || benefits.single || {})};
-    return benefits[id] || {};
+    const saved = benefits[id] || {};
+    if (["best3of4","yellowBall"].includes(id) && Object.hasOwn(saved,"prizeType") && saved.mode !== "prize")
+      return saved.mode === "lottery" ? {mode:saved.mode,contribution:saved.contribution} : {};
+    return saved;
   }
   function normaliseStablefordBenefits(benefits) {
     benefits.dailyStableford = stablefordBenefit("dailyStableford",benefits);
@@ -895,9 +845,11 @@
   }
   function stablefordBenefitsHtml() {
     const formats = stablefordPrizeFormats(W.event);
-    return `<div class="stablefordBenefitColumns">${[["dailyStableford","Daily Stableford",formats.daily],["overallStableford","Overall Event Stableford",formats.overall]].map(([id,label,enabled]) => {
+    const scorer = Boolean(globalThis.window?.GES_ACCOUNT_CONFIG);
+    const aggregateLabel = scorer ? "Multi Day Agg Stableford" : "Overall Event Stableford";
+    return `<div class="stablefordBenefitColumns">${[["dailyStableford","Daily Stableford",formats.daily],["overallStableford",aggregateLabel,formats.overall]].map(([id,label,enabled]) => {
       const summary = enabled ? benefitSummary(id) : "Not Applicable", open = enabled && W.benefitOpen.has(id);
-      return `<section class="stablefordBenefitCell ${enabled ? "" : "notApplicable"}"><div class="benefitCurrent ${enabled && summary === "Not Yet Set" ? "notSet" : ""}" role="status">${esc(summary)}</div><button type="button" class="soft benefitBtn" data-benefit="${id}" ${enabled ? "" : "disabled"}>Set/Change Win Benefit ${label}</button>${enabled ? `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid">${prizeFields(id,stablefordBenefit(id,W.benefits))}</div></div>` : ""}</section>`;
+      return `<section class="stablefordBenefitCell ${enabled ? "" : "notApplicable"}"><div class="benefitCurrent ${enabled && summary === "Not Yet Set" ? "notSet" : ""}" role="status">${esc(summary)}</div><button type="button" class="soft benefitBtn" data-benefit="${id}" ${enabled ? "" : "disabled"}>Set/Change Win Benefit ${label}</button>${enabled ? `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid">${scorer ? competitionPrizeFields(id,stablefordBenefit(id,W.benefits)) : prizeFields(id,stablefordBenefit(id,W.benefits))}</div></div>` : ""}</section>`;
     }).join("")}</div>`;
   }
   function stablefordPlayerPrizesHtml(event) {
@@ -906,6 +858,15 @@
   }
   function competitionBenefitText(id, benefits) {
     const b = stablefordBenefit(id,benefits || {});
+    if (b.prizeType === "trophy") return "Trophy";
+    if (b.prizeType === "other") return b.prizeValue?.trim() || "Prize not set";
+    if (b.prizeType === "cash") {
+      const amount = String(b.prizeValue || "").trim();
+      const dollars = Number(amount);
+      if (/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount) && Number.isFinite(dollars) && dollars > 0)
+        return dollars.toLocaleString("en-AU", {style:"currency",currency:"AUD",minimumFractionDigits:Number.isInteger(dollars) ? 0 : 2,maximumFractionDigits:2});
+      return "Prize not set";
+    }
     if (["best3of4", "yellowBall"].includes(id) && b.mode === "lottery")
       return b.contribution
         ? `This is the only team that DOES NOT contribute $${b.contribution} to the Lottery Pool`
@@ -983,21 +944,7 @@
   localStorage.setItem(AWAY_GOLF_WRITER_LEASE_KEY, appTabId);
   let appTabSuperseded = false;
   let workspaceShrinkAuthorised = false;
-  const localSaveDiagnostics = [];
   let store;
-
-  function recordLocalSaveFailure(area, error) {
-    const detail = {
-      at: new Date().toISOString(),
-      area,
-      message: String(error?.message || error || "Browser storage write failed"),
-    };
-    localSaveDiagnostics.push(detail);
-    if (localSaveDiagnostics.length > 20) localSaveDiagnostics.shift();
-    console.error("Away Golf local save failure", detail);
-  }
-  window.AwayGolfLocalSaveDiagnostics = () =>
-    JSON.parse(JSON.stringify(localSaveDiagnostics));
 
   function savedWorkspaceCount(value) {
     return Array.isArray(value?.eventWorkspace)
@@ -1023,12 +970,7 @@
     if (!saved || workspaceShrinkAuthorised) return false;
     const current = store.eventWorkspace || [];
     const ids = new Set(current.map(record => String(record.id)));
-    // Only unpublished planning records belong in this recovery journal.
-    // Published events reopen from the cloud and must never be resurrected
-    // from an older local plan after a device refresh.
-    const missing = (saved.eventWorkspace || []).filter(
-      record => record?.event && !ids.has(String(record.id)),
-    );
+    const missing = (saved.eventWorkspace || []).filter(record => !ids.has(String(record.id)));
     if (!missing.length) return false;
     // Restore missing identities without replacing newer plans or the active draft.
     store.eventWorkspace = current.concat(JSON.parse(JSON.stringify(missing)));
@@ -1037,37 +979,18 @@
   }
 
   function writeWorkspaceJournal() {
-    const unpublished = (store.eventWorkspace || []).filter(
-      record => record?.event && !["Published", "Completed", "Cancelled"].includes(eventWorkspaceStatus(record.event)),
-    );
-    const identities = (store.eventWorkspace || [])
-      .filter(record => record?.event && ["Published", "Completed"].includes(eventWorkspaceStatus(record.event)))
-      .map(record => ({
-        id: record.id,
-        updatedAt: record.updatedAt || null,
-        name: record.event?.name || "",
-        date: record.event?.date || "",
-        eventId: record.cloud?.eventId || record.event?.id || null,
-        joinCode: record.cloud?.joinCode || record.event?.joinCode || null,
-        status: eventWorkspaceStatus(record.event),
-      }));
-    const currentIsUnpublished = store.event &&
-      !["Published", "Completed", "Cancelled"].includes(eventWorkspaceStatus(store.event));
     GolfSafeCloud.storageWrite(
       AWAY_GOLF_WORKSPACE_JOURNAL_KEY,
       JSON.stringify({
         savedAt: new Date().toISOString(),
         data: {
-          event: currentIsUnpublished ? JSON.parse(JSON.stringify(store.event)) : null,
-          eventWorkspace: JSON.parse(JSON.stringify(unpublished)),
-          publishedIdentities: JSON.parse(JSON.stringify(identities)),
+          event: store.event ? JSON.parse(JSON.stringify(store.event)) : null,
+          eventWorkspace: JSON.parse(
+            JSON.stringify(store.eventWorkspace || []),
+          ),
           activeEventId: store.activeEventId || null,
-          cloud: store.cloud ? {
-            role: store.cloud.role || null,
-            eventId: store.cloud.eventId || null,
-            joinCode: store.cloud.joinCode || null,
-          } : null,
-          cloudPlayers: [],
+          cloud: store.cloud ? JSON.parse(JSON.stringify(store.cloud)) : null,
+          cloudPlayers: JSON.parse(JSON.stringify(store.cloudPlayers || [])),
         },
       }),
     );
@@ -1087,64 +1010,15 @@
   function writeLocalStore() {
     if (localStorage.getItem(AWAY_GOLF_WRITER_LEASE_KEY) !== appTabId) {
       markSupersededTab();
-      recordLocalSaveFailure("writer lease", "This App tab is no longer the active writer");
       return false;
     }
-    const playerOnly = ["player", "spectator"].includes(store.cloud?.role);
-    if (!playerOnly) restoreWorkspaceFromJournalIfShrunk();
+    restoreWorkspaceFromJournalIfShrunk();
     try {
-      // A player phone only needs the published event, its participants and
-      // the courses used by that event. Persisting the organiser's complete
-      // course library and event workspace on every hole duplicated several
-      // megabytes and could exhaust a mobile browser's storage quota mid-round.
-      // Keep the in-memory store intact; only the durable player copy is slim.
-      let durableStore = store;
-      if(store.event?.awardedResults?.finishedAt){
-        durableStore={...store,event:null,activeEventId:null,cloudPlayers:[],lastFinishedEvent:{eventId:store.event.awardedResults.eventId||store.event.pastCloudEventId,name:store.event.name,date:store.event.date}};
-        delete durableStore.cloud;
-      }
-      if (playerOnly && store.event && !store.event.awardedResults?.finishedAt) {
-        durableStore = JSON.parse(JSON.stringify(store));
-        const participantIds = new Set(
-          eventDays(store.event)
-            .flatMap((day) => store.event.dayFields?.["day" + day] || store.event.confirmed || [])
-            .map(String),
-        );
-        const courseIds = new Set(
-          eventDays(store.event)
-            .map((day) => String(store.event["course" + day] || ""))
-            .filter(Boolean),
-        );
-        durableStore.players = (durableStore.players || []).filter(
-          (record) => participantIds.has(String(record.id)) || record.system,
-        );
-        durableStore.courses = (durableStore.courses || []).filter((record) =>
-          courseIds.has(String(record.id)),
-        );
-        durableStore.eventWorkspace = [];
-        durableStore.activeEventId = null;
-      }
+      const durableStore=store.event?.awardedResults?.finishedAt?{...store,event:null,activeEventId:null,cloudPlayers:[],lastFinishedEvent:{eventId:store.event.awardedResults.eventId||store.event.pastCloudEventId,name:store.event.name,date:store.event.date}}:store;
+      if(store.event?.awardedResults?.finishedAt)delete durableStore.cloud;
       GolfSafeCloud.storageWrite("awayGolf13", JSON.stringify(durableStore));
-      // The primary player copy and Safe Cloud score copy already provide two
-      // independent protections. The organiser workspace journal is both
-      // irrelevant and dangerously large on a player phone.
-      if(store.event?.awardedResults?.finishedAt){/* Matching event copies were scrubbed after the cloud receipt; preserve unrelated journal data. */}
-      else if (!playerOnly) {
-        // The workspace journal is a secondary organiser safeguard. Once the
-        // primary store is durable, a journal failure must not make a valid
-        // score appear unsaved or cause the in-memory card to be rolled back.
-        try { writeWorkspaceJournal(); }
-        catch (error) { recordLocalSaveFailure("organiser workspace journal", error); }
-      }
-      else {
-        const journal = readWorkspaceJournal();
-        if (["player", "spectator"].includes(journal?.data?.cloud?.role))
-          localStorage.removeItem(AWAY_GOLF_WORKSPACE_JOURNAL_KEY);
-      }
-    } catch (error) {
-      recordLocalSaveFailure("primary App store", error);
-      return false;
-    }
+      if(!store.event?.awardedResults?.finishedAt)writeWorkspaceJournal();
+    } catch (_) { return false; }
     return true;
   }
 
@@ -1299,10 +1173,6 @@
       id = String(record.id);
       store.event.workspaceId = id;
     }
-    // Older Match Play clients stored the code on the connection only.
-    if (store.event.eventType === "matchplay" && Array.isArray(store.event.matchplay?.grades) &&
-        store.cloud?.eventId && store.cloud.joinCode && !store.event.pastEventReadOnly)
-      store.event.joinCode ||= store.cloud.joinCode;
     record.event = JSON.parse(JSON.stringify(store.event));
     const eventIsPublished = Boolean(
       store.event.publishedAt ||
@@ -1487,7 +1357,7 @@
         ? NO_PARTNER
         : eventPlayer(id);
   function eventPlayer(id, day = null) {
-    const base=(store.event?.pastEventReadOnly?store.event.playerSnapshot?.find(p=>String(p.id)===String(id)):null)||store.event?.matchplay&&mpRecords(store.event).find(p=>String(p.id)===String(id))||store.players.find(p=>String(p.id)===String(id))||store.deletedPlayerHistory?.[String(id)];
+    const base=(store.event?.pastEventReadOnly?store.event.playerSnapshot?.find(p=>String(p.id)===String(id)):null)||store.players.find(p=>String(p.id)===String(id));
     return GolfPlayerSubstitution.occupant(store.event,id,base,day);
   }
   function sharedPositionId(id, event = store.event) { return GolfSharedPositions.position(event,id); }
@@ -1539,8 +1409,8 @@
     return Math.max(4,Math.ceil(teams/2));
   }
   function eventPlayerName(id, day = null) {
-    if(day!=null)return demoPlayerLabel(eventPlayer(sharedActualId(id,day),day));
-    return GolfSharedPositions.label(store.event,id,person=>GolfPlayerSubstitution.aggregateName(store.event,person,demoPlayerLabel(player(person))));
+    if(day!=null)return playerIdentityLabel(eventPlayer(sharedActualId(id,day),day));
+    return GolfSharedPositions.label(store.event,id,person=>GolfPlayerSubstitution.aggregateName(store.event,person,playerIdentityLabel(player(person))));
   }
   function substitutionOptions(day, slot) {
     return {
@@ -1548,7 +1418,8 @@
       scorecardsOpened:scoringIsOpen(1) || dayHasScoreEntries(1),
       field:dayFieldIds, complete:eventDayComplete, started:d=>dayHasScoreEntries(d) || Boolean(Object.keys(store.event.manualScorecards?.["day"+d]?.groups || {}).length),
       usedProfile:id=>cloudPlayerIds().map(String).includes(id) || Object.values(store.event.playerSubstitutions || {}).flat().some(r=>[r.previous.id,r.replacement.id].map(String).includes(id)),
-      tees:d=>enabledEventTees(store.event,d),
+      tees:(d,category)=>enabledEventTeesForCategory(store.event,d,category),
+      selectedTee:(d,category)=>selectedEventTee(d,store.event,category),
       calculate:(d,tee,ga,category)=>calculateDailyHandicap(ga,teeRatingForDailyHandicap(d,tee,store.event,category),category),
     };
   }
@@ -1573,15 +1444,6 @@
     await syncCloudNow();
     return true;
   }
-  function playerIdentityIssue(person) {
-    const golfLink=String(person.golfLink||"").trim();
-    if(golfLink&&!/^\d{1,80}$/.test(golfLink))return "Enter a GolfLink number using digits, or leave it blank.";
-    const key=name=>String(name||"").trim().replace(/\s+/g," ").toLowerCase();
-    const others=store.players.filter(p=>!p.system&&!p.deleted&&(p.demoBatch||"")===(person.demoBatch||"")&&String(p.id)!==String(person.id));
-    if(golfLink&&others.some(p=>String(p.golfLink||"").trim()===golfLink))return "This GolfLink number belongs to another saved player.";
-    if(others.some(p=>key(p.name)===key(person.name)&&(!golfLink||!p.golfLink)))return "This name matches a saved player. Select the existing profile, enter distinct GolfLink numbers, or distinguish the names with a middle initial.";
-    return "";
-  }
   function readSubstitutePlayer() {
     const selected=$("#subProfile").value, existing=store.players.find(p=>String(p.id)===selected),
       raw=$("#subGa").value, magnitude=Number(raw), plus=$("#subGaPlus").checked;
@@ -1589,8 +1451,7 @@
     const replacement={...(existing || {}),id:selected || uid(),name:existing ? existing.name : $("#subName").value.trim(),ga:plus ? -magnitude : magnitude,gaCategory:$("#subCategory").value,golfLink:$("#subNoOfficial").checked ? "" : $("#subGolfId").value.trim(),noOfficialHandicap:$("#subNoOfficial").checked,rosterActive:true};
     delete replacement.handicapEstimate;
     if(!replacement.name)throw Error("Choose a substitute from the existing Player List or enter the Name of a New Player.");
-    const identityIssue=existing?"":playerIdentityIssue(replacement);
-    if(identityIssue)throw Error(identityIssue);
+    if(!replacement.noOfficialHandicap && !replacement.golfLink)throw Error("Insert a GolfLink / ID No or tick No Golf ID / GolfLink Number.");
     return {replacement,existing};
   }
   function bindSubstituteForm(day) {
@@ -1635,7 +1496,7 @@
     if (!await syncCloudNow()) return alert("Refresh did not complete. Retry when connected before making a substitution.");
     if(Object.keys(store.event.sharedPositions || {}).length)return alert("This event has planned shared positions. Contact the event owner before changing those assignments after publication.");
     const ids=dayFieldIds(day).filter(id=>String(id)!==NO_PARTNER_ID), eligible=activePlayers().filter(p=>playerMatchesEventRoster(p,store.event)).filter(p=>!substitutionOptions(day,ids[0]).usedProfile(String(p.id)));
-    $("#modalContent").innerHTML=`<div class="substituteForm"><h2>Replace Player — Day ${day} onward</h2><p>The substitute takes the same groups, partnerships, tees and starting positions. Earlier cards stay unchanged. Both golfers’ scores count together for aggregate competitions.</p><label class="substituteField"><strong>Player being replaced</strong><select id="subSlot">${ids.map(id=>`<option value="${esc(id)}">${esc(eventPlayerName(id,day))}</option>`).join("")}</select></label><label class="substituteField"><strong>Substitute from the existing Player List</strong><small>Open this list to choose a saved player. Leave it blank to add a new player below.</small><select id="subProfile"><option value="">Choose a player from this list - or insert the name of new player in the cell below</option>${eligible.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label><label class="substituteField"><strong>Name of a New Player</strong><input id="subName" autocomplete="name" placeholder="Enter a new player’s name"></label><fieldset class="substituteSection"><legend><strong>Golf ID / GolfLink Number (optional)</strong></legend><div class="substituteColumns"><label class="substituteField"><strong>Insert GolfLink / ID No</strong><input id="subGolfId" inputmode="numeric" aria-label="Golf ID or GolfLink number"></label><label class="substituteChoice"><input type="checkbox" id="subNoOfficial"><span><strong>Mark as No Official Handicap if applicable</strong><small>Leave both blank if the player’s GolfLink status is unknown.</small></span></label></div></fieldset><label class="substituteField"><strong>Handicap category</strong><select id="subCategory"><option value="men">Men</option><option value="women">Women</option></select></label><div class="substituteColumns substituteHandicaps"><section class="substituteSection"><div class="substituteField"><label for="subGa"><strong>GA Handicap</strong></label><div class="substituteSigned"><input id="subGa" type="number" inputmode="decimal" min="0" max="54" step="0.1" placeholder="GA"><label class="substitutePlus"><input type="checkbox" id="subGaPlus"> Plus</label></div></div><small>Enter the number normally. Tick Plus for a plus handicap.</small></section><section class="substituteSection"><div class="substituteField"><label for="subEstimate"><strong>Insert Substitute Player’s Estimated Handicap</strong></label><div class="substituteSigned"><input id="subEstimate" type="number" inputmode="numeric" min="0" max="54" step="1" placeholder="Playing handicap"><label class="substitutePlus"><input type="checkbox" id="subEstimatePlus"> Plus</label></div></div><label class="substituteField"><strong>Estimate for this course</strong><select id="subEstimateDay">${eventDays().filter(d=>d>=day).map(d=>`<option value="${d}">Day ${d} — ${esc(course(store.event['course'+d])?.name || "Course")}</option>`).join("")}</select></label><label class="substituteField"><strong>Tee used for the estimate</strong><select id="subEstimateTee"></select></label></section></div><p id="subEstimateStatus" class="substituteEstimateStatus" role="status"></p><p id="subPreview" role="status"></p><div class="substituteActions"><button class="primary" id="applyRealSubstitute">Review and Send Substitution</button><button class="soft" id="cancelRealSubstitute">Close</button></div></div>`;
+    $("#modalContent").innerHTML=`<div class="substituteForm"><h2>Replace Player — Day ${day} onward</h2><p>${ambroseIsOn(store.event,day)?"The substitute takes the same team position and inherits any scorer or checking marker role assigned to it. Their playing handicap is calculated for their category and used in the team handicap. Earlier cards stay unchanged.":"The substitute takes the same groups, partnerships, tees and starting positions. Earlier cards stay unchanged. Both golfers’ scores count together for aggregate competitions."}</p><label class="substituteField"><strong>Player being replaced</strong><select id="subSlot">${ids.map(id=>`<option value="${esc(id)}">${esc(eventPlayerName(id,day))}</option>`).join("")}</select></label><label class="substituteField"><strong>Substitute from the existing Player List</strong><small>Open this list to choose a saved player. Leave it blank to add a new player below.</small><select id="subProfile"><option value="">Choose a player from this list - or insert the name of new player in the cell below</option>${eligible.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label><label class="substituteField"><strong>Name of a New Player</strong><input id="subName" autocomplete="name" placeholder="Enter a new player’s name"></label><fieldset class="substituteSection"><legend><strong>Golf ID / GolfLink Number</strong></legend><div class="substituteColumns"><label class="substituteField"><strong>Insert GolfLink / ID No</strong><input id="subGolfId" inputmode="numeric" aria-label="Golf ID or GolfLink number"></label><label class="substituteChoice"><input type="checkbox" id="subNoOfficial"><span><strong>Or click here if the replacement player doesn’t have a GolfLink / ID No</strong><small>No Golf ID / GolfLink Number — recorded as No Official Handicap.</small></span></label></div></fieldset><label class="substituteField"><strong>Handicap category</strong><select id="subCategory"><option value="men">Men</option><option value="women">Women</option></select></label><div class="substituteColumns substituteHandicaps"><section class="substituteSection"><div class="substituteField"><label for="subGa"><strong>GA Handicap</strong></label><div class="substituteSigned"><input id="subGa" type="number" inputmode="decimal" min="0" max="54" step="0.1" placeholder="GA"><label class="substitutePlus"><input type="checkbox" id="subGaPlus"> Plus</label></div></div><small>Enter the number normally. Tick Plus for a plus handicap.</small></section><section class="substituteSection"><div class="substituteField"><label for="subEstimate"><strong>Insert Substitute Player’s Estimated Handicap</strong></label><div class="substituteSigned"><input id="subEstimate" type="number" inputmode="numeric" min="0" max="54" step="1" placeholder="Playing handicap"><label class="substitutePlus"><input type="checkbox" id="subEstimatePlus"> Plus</label></div></div><label class="substituteField"><strong>Estimate for this course</strong><select id="subEstimateDay">${eventDays().filter(d=>d>=day).map(d=>`<option value="${d}">Day ${d} — ${esc(course(store.event['course'+d])?.name || "Course")}</option>`).join("")}</select></label><label class="substituteField"><strong>Tee used for the estimate</strong><select id="subEstimateTee"></select></label></section></div><p id="subEstimateStatus" class="substituteEstimateStatus" role="status"></p><p id="subPreview" role="status"></p><div class="substituteActions"><button class="primary" id="applyRealSubstitute">Review and Send Substitution</button><button class="soft" id="cancelRealSubstitute">Close</button></div></div>`;
     $("#modalShade").classList.add("open");
     const form=bindSubstituteForm(day);
     $("#cancelRealSubstitute").onclick=()=>$("#modalShade").classList.remove("open");
@@ -1764,7 +1625,6 @@
     return cards[tee] || null;
   }
   function eventCourseCategory(day,event=store.event,id=null){
-    if(!event?.courseCategoryVersion)return "men";
     if(id!=null)return GolfCourseCategories.category(event,id,day,eventPlayer);
     const ids=(event.confirmed?.length?event.confirmed:Object.keys(event.gaCategories||{})).filter(id=>String(id)!==NO_PARTNER_ID);
     return ids.length&&ids.every(id=>GolfCourseCategories.category(event,id,day,eventPlayer)==="women")?"women":"men";
@@ -1851,7 +1711,8 @@
     return event;
   }
   function openCourseLayout(day) {
-    if(isPlayerDevice() || isSpectatorDevice() || store.cloud?.role!=='organiser')return;
+    if(isPlayerDevice() || isSpectatorDevice())return;
+    if(store.cloud?.role!=='organiser' || !store.cloud.eventId)return alert("Publish and connect the event before changing the round’s course layout.");
     if(firstDayScoreEntry(day) || Object.values(scoringDayStore(day)).some(layoutHasEntries) || Object.keys(store.event.manualScorecards?.['day'+day]?.groups||{}).length)return alert('Scoring has begun for this day. Its course layout is locked.');
     const key='day'+day,old=store.event.courseLayouts?.[key],sequence=GolfCourseLayout.sequence(old),keys=layoutCardKeys(day),draftKey=(store.cloud.eventId||store.event.workspaceId)+':'+day;
     const target={role:String(store.cloud?.role||''),eventId:String(store.cloud?.eventId||''),workspaceId:String(store.event.workspaceId||''),courseId:String(store.event['course'+day]||''),day,layoutRevision:String(old?.revision||'')};
@@ -1914,7 +1775,9 @@
     return event.courseLayouts?.["day"+day] ? eventTeeCard(day,selectedEventTee(day,event,category),event,category) : courseScorecard(course(event["course"+day]),selectedEventTee(day,event,category),false,category)||{};
   }
   function eventCardChecks(day,event=store.event){
-    const c=course(event["course"+day]),ids=(event.confirmed?.length?event.confirmed:Object.keys(event.gaCategories||{})).filter(id=>String(id)!==NO_PARTNER_ID),categories=[...new Set(ids.map(id=>eventCourseCategory(day,event,id)))];
+    const c=course(event["course"+day]),ids=(event.confirmed?.length?event.confirmed:Object.keys(event.gaCategories||{})).filter(id=>String(id)!==NO_PARTNER_ID);
+    const reserved=Object.entries(event.strokePlayingTees?.["day"+day]||{}).filter(([,tee])=>tee).map(([category])=>category);
+    const categories=[...new Set([...ids.map(id=>eventCourseCategory(day,event,id)),...reserved])];
     if(!categories.length)categories.push(eventCourseCategory(day,event));
     return categories.map(category=>({category,...validateCourseScorecard(c,selectedEventTee(day,event,category),category)}));
   }
@@ -2361,7 +2224,7 @@
     document.body.classList.toggle("playerDevice", isPlayerDevice());
     document.body.classList.toggle("spectatorDevice", isSpectatorDevice());
     document.body.classList.toggle("guestOrganiserDevice", isGuestOrganiser());
-    document.body.classList.toggle("joinOnlyDevice", isFreshMobileDevice());
+    document.body.classList.toggle("joinOnlyDevice", isFreshMobileDevice() || window.GES_PARTICIPANT_ROUTE&&!isPlayerDevice()&&!isSpectatorDevice());
     if (
       (isPlayerDevice() || isSpectatorDevice()) &&
       !["home", "scorePage", "leaderboardPage"].includes(
@@ -2382,6 +2245,11 @@
     }
     updateWakeIndicator();
   }
+  function withdrawnFromEvent(id,event=store.event) {
+    const days=eventDays(event);
+    const withdrew=day=>event.starterRegistration?.["day"+day]?.[id]?.withdrew;
+    return days.some(withdrew)&&!days.some(day=>!withdrew(day)&&dayFieldIds(day,event).includes(String(id)));
+  }
   function cloudPlayerIds() {
     const ids = new Set((store.event?.confirmed || []).map(String));
     Object.values(store.event?.groupSetup || {}).forEach((s) =>
@@ -2390,7 +2258,7 @@
       }),
     );
     Object.values(store.event?.sharedPositions || {}).forEach(days=>Object.values(days).forEach(id=>ids.add(String(id))));
-    return [...ids].filter((id) => player(id));
+    return [...ids].filter((id) => player(id)&&String(id)!==NO_PARTNER_ID&&!withdrawnFromEvent(id));
   }
   function normaliseTwoDaySingleStableford(event) {
     if (!event || +event.days < 2 || !Array.isArray(event.competitions)) return;
@@ -2409,17 +2277,23 @@
     delete event.awardedResults;
     delete event.finalResults;
     delete event.cancelledRounds;
-    delete event.lastFinalResults;
-    if (event.eventType !== "matchplay") delete event.publicationId;
     delete event.roundClosedAt;
     delete event.organiserCorrections;
     delete event.emergencyRecoveryLog;
   }
   function cloudPayload(sourceEvent = store.event) {
     const event = JSON.parse(JSON.stringify(sourceEvent || {}));
-    event.timeZone ||= Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if(typeof window!=="undefined"&&window.GES_PLANNER_CONTEXT)event.joiningProtocol="role-codes";
     normaliseTwoDaySingleStableford(event);
     synchroniseSingleTeeGroupStarts(event);
+    if(event.ambroseRoleOrder==="last"){
+      for(const day of eventDays(event))materialiseAmbroseRoles(event,day);
+    }
+    delete event.organiserInformation;
+    delete event.eventRoster;
+    delete event.strokeCustomerDraw;
+    delete event.deemedHandicapDraft;
+    for(const id of Object.keys(event.proposedHandicaps||{}))delete event.gaHandicaps?.[id];
     delete event.courseSnapshot;
     delete event.scoring;
     delete event.playerRoundMode;
@@ -2427,6 +2301,7 @@
     delete event.playerPreviewId;
     delete event.playerPreviewDay;
     delete event.playerPreviewAck;
+    delete event.playerTeamNoticeAcks;
     delete event.playerRulesOpen;
     delete event.playerLayoutAck;
     delete event.playerVerificationStage;
@@ -2437,23 +2312,13 @@
     delete event.activeGroupDay;
     delete event.leaderboardScrollLeft;
     delete event.workspaceId;
-    // The join code identifies the cloud connection on this device. It is not
-    // an editable part of the published event plan and must not make an opened
-    // event appear to be waiting for upload.
-    delete event.joinCode;
-    // This is a receipt recorded by the organiser device after the cloud has
-    // accepted the final update. It is not part of the shared event plan and
-    // must not create a perpetual "waiting to upload" safe-copy record.
-    delete event.finalUpdateCloudSentAt;
     const players = cloudPlayerIds().map((id) => {
       const p = player(id);
       return {
         id: String(p.id),
         name: p.name,
         identityLabel: playerIdentityLabel(p),
-        ...(p.demoBatch ? {demoBatch:p.demoBatch,demoCode:p.demoCode} : {}),
-        gaCategory: p.gaCategory === "women" ? "women" : "men",
-        ga: sourceEvent?.gaHandicaps?.[String(id)] ?? p.ga ?? "",
+        ga: sourceEvent?.proposedHandicaps?.[id] ? "" : (sourceEvent?.gaHandicaps?.[id] ?? (p.noOfficialHandicap ? "" : p.ga ?? "")),
         rosterActive: true,
         golfLink: "",
         homeClub: "",
@@ -2473,7 +2338,7 @@
       const p = player(id);
       return {
         id: String(id),
-        name: demoPlayerLabel(p),
+        name: playerIdentityLabel(p),
         dailyHandicaps: Object.fromEntries(eventDays().map(day => ["day" + day, playerDailyHandicap(id, day)])),
       };
     });
@@ -2518,6 +2383,19 @@
     return true;
   }
 
+  function connectJoinedPlayer(eventId, joinCode, playerId) {
+    const current = store.cloud;
+    if (current?.role === "player" && String(current.eventId) === String(eventId) &&
+        String(current.playerId) === String(playerId)) {
+      // The active poll and any in-flight score saves belong to this object.
+      current.joinCode = joinCode;
+      return;
+    }
+    closeCloudConnection();
+    preparePhoneForJoinedEvent(eventId);
+    store.cloud = { role: "player", eventId, joinCode, playerId: String(playerId) };
+  }
+
   function cleanPreviousPhoneEvents(eventId, previousEventId = "") {
     const currentId = String(eventId || "");
     if (!currentId || !["player", "spectator"].includes(store.cloud?.role) ||
@@ -2548,6 +2426,7 @@
   }
 
   function resetDuplicatedEventRuntime(event) {
+    for (const key of ["lastFinalResults","historyRecordedAt","publicationId","cloudEventId","pastCloudEventId","manualScorecards","finalScores","fullCardDrafts","handicapHistoryRecordedAt","playerSubstitutions"]) delete event[key];
     delete event.courseSnapshot;
     delete event.courseLayouts;delete event.layoutHistory;delete event.playerLayoutAck;
     event.scoring = { day1: {}, day2: {} };
@@ -2567,6 +2446,11 @@
     delete event.cancelledRounds;
     delete event.roundClosedAt;
     delete event.scoringOpenedEarly;
+    delete event.starterRegistration;
+    delete event.starterReady;
+    delete event.starterDraw;
+    delete event.starterTeamNotices;
+    delete event.playerTeamNoticeAcks;
     delete event.playerStartingHoleNotice;
     delete event.playerVerificationStage;
     delete event.returnToMarkedVerification;
@@ -2599,7 +2483,7 @@
       return;
     }
     const holeStatus = document.querySelector("#holeScoreStatus");
-    if (!cancelledRound && (holeStatus ||
+    if (!cancelledRound && !pendingStarterNotice(store.event.playerPreviewDay||1) && (holeStatus ||
         (store.cloud?.role === "player" && store.event?.playerRoundMode === "scoring") ||
         document.querySelector("#confirmFullPlayerCard, #saveFinalScore"))) {
       holeStatus?.refresh?.();
@@ -2625,7 +2509,6 @@
     requestAnimationFrame(restoreScrollPositions);
   }
   function safeCloudBundle(bundle) {
-    if (bundle?.event?.event_data?.event?.eventType === 'matchplay') return bundle;
     if(!AwayCloud.reconcile || !store.cloud?.eventId || !store.event)return bundle;
     const id=store.cloud.eventId,clone=JSON.parse(JSON.stringify(bundle));
     if(store.cloud.role==="organiser" && !store.cloud.restorePublished && !store.cloud.secondaryOrganiser) {
@@ -2651,7 +2534,7 @@
       const scoring=store.event.scoring,courseSnapshot=store.event.courseSnapshot,
         finalUpdateCloudSentAt=store.event.finalUpdateCloudSentAt;
       const ui=Object.fromEntries(Object.entries(store.event).filter(([k])=>k!=="playerSubstitutions" && /^(player|leaderboard|liveControlDay|activeGroupDay|workspaceId|fullCardDrafts)/.test(k)));
-      store.event={...merged.event,...ui,scoring,courseSnapshot};
+      store.event={...merged.event,...ui,scoring,courseSnapshot,organiserInformation:store.event.organiserInformation};
       const verifiedFinalReceipt = finalUpdateCloudSentAt ||
         (merged.event?.locked &&
           (merged.event?.finalUpdateAt || merged.event?.lockedAt));
@@ -2687,59 +2570,44 @@
   }
   async function reviewSafeCloudConflicts(requestedEventId = null) {
     if(typeof requestedEventId!=="string")requestedEventId=null;
-    if(!requestedEventId && store.cloud?.role!=="organiser")return;
+    if(!requestedEventId&&store.cloud?.role!=="organiser")return;
     const connection=store.cloud, reviewEventId=requestedEventId||connection.eventId;
-    const relevant=()=>String(store.cloud?.eventId||store.event?.pastCloudEventId||"")===String(reviewEventId);
     try {
       const rows=await AwayCloud.safeConflicts(reviewEventId);
-      if(store.cloud!==connection)return;
+      if(store.cloud!==connection||(requestedEventId&&String(store.event?.pastCloudEventId)!==String(reviewEventId)))return;
       if(!rows.length)return alert("There are no conflicting saved copies to review.");
       const row=rows[0],comparison=GolfSafeCloud.merge(row.base_data,row.local_data,row.remote_data);
       const fieldName=key=>{const text=String(key);if(/^(?:[1-9]|1[0-8])$/.test(text))return "Hole "+text;const words=text.replace(/([a-z0-9])([A-Z])/g,"$1 $2").replace(/[_-]+/g," ").trim();return words?words[0].toUpperCase()+words.slice(1):"Field";};
       const label=path=>path.map((key,i)=>i===0&&/^(?:[1-9]|1[0-8])$/.test(String(key))?"Hole "+key:fieldName(key)).join(" · ");
-      const value=v=>{if(v===undefined)return "This value was removed";if(v===null)return "No value recorded";if(typeof v==="boolean")return v?"Yes":"No";if(typeof v==="string")return v||"Blank";if(typeof v==="number")return String(v);if(Array.isArray(v))return v.length?v.map((item,index)=>`Hole ${index+1}: ${value(item)}`).join(" · "):"No entries";if(typeof v==="object"){const entries=Object.entries(v);return entries.length?entries.slice(0,12).map(([key,item])=>`${fieldName(key)}: ${value(item)}`).join(" · "):"No details";}return String(v);};
-      $("#modalContent").innerHTML=`<h2>Review Saved Copies</h2><p>${row.kind==="score"?esc(player(row.player_id)?.name||row.player_id)+" · Day "+row.day:"Event plan"} · ${rows.length} review${rows.length===1?"":"s"} outstanding</p><p>Changes that do not conflict are combined automatically. For each difference, choose which saved value is correct. Both original copies remain in the audit record.</p><div class="rowBtns"><button class="primary" id="keepIncomingSafeReviews">Keep Incoming Device Copy for All ${rows.length===1?"Differences":"Reviews"}</button><button class="soft" id="keepOnlineSafeReviews">Keep Online Copy for All ${rows.length===1?"Differences":"Reviews"}</button></div><p class="hint"><b>Incoming device</b> means the copy on the phone or tablet with the unsent changes. <b>Already saved online</b> means the version the organiser can currently see. Use the buttons above to keep one source for every review, or choose separately below.</p><div style="overflow:auto;max-height:45vh"><table><thead><tr><th>Field</th><th>Incoming device</th><th>Already saved online</th><th>Value to keep</th></tr></thead><tbody>${comparison.conflicts.map((field,index)=>{const name=label(field.path);return `<tr><td>${esc(name)}</td><td>${esc(value(field.local))}</td><td>${esc(value(field.remote))}</td><td><label class="safeChoiceLabel" for="safeChoice${index}">For ${esc(name)}, keep:</label><select id="safeChoice${index}" data-safechoice="${index}" aria-label="For ${esc(name)}, choose which saved value to keep"><option value="">Choose a value</option><option value="local">Incoming device value</option><option value="remote">Value already saved online</option></select></td></tr>`;}).join("")}</tbody></table></div><p id="safeReviewStatus" role="status"></p><button class="primary" id="saveSafeReview">Save Reviewed Copy</button><button class="soft" id="closeSafeReview">Close</button>`;
-            $("#modalShade").classList.add("open");
+      const value=(v,arrayIndex=null)=>{if(v===undefined)return "This value was removed";if(v===null)return "No value recorded";if(typeof v==="boolean")return v?"Yes":"No";if(typeof v==="string")return v||"Blank";if(typeof v==="number")return String(v);if(Array.isArray(v))return v.length?v.map((item,i)=>`${arrayIndex===null?"Hole "+(i+1):"Item "+(i+1)}: ${value(item,i)}`).join(" · "):"No entries";if(typeof v==="object"){const entries=Object.entries(v);return entries.length?entries.slice(0,12).map(([key,item])=>`${fieldName(key)}: ${value(item)}`).join(" · "):"No details";}return String(v);};
+      $("#modalContent").innerHTML=`<h2>Review Saved Copies</h2><p>${row.kind==="score"?esc(player(row.player_id)?.name||row.player_id)+" · Day "+row.day:"Event plan"} · ${rows.length} review${rows.length===1?"":"s"} outstanding</p><p>Changes that do not conflict are combined automatically. For each difference below, choose which saved value is correct. The original copies remain in the audit record.</p><div style="overflow:auto"><table><thead><tr><th>Field</th><th>Incoming device</th><th>Already saved online</th><th>Value to keep</th></tr></thead><tbody>${comparison.conflicts.map((field,i)=>{const name=label(field.path);return `<tr><td>${esc(name)}</td><td>${esc(value(field.local))}</td><td>${esc(value(field.remote))}</td><td><label class="safeChoiceLabel" for="safeChoice${i}">For ${esc(name)}, keep:</label><select id="safeChoice${i}" data-safechoice="${i}" aria-label="For ${esc(name)}, choose which saved value to keep"><option value="">Choose a value</option><option value="local">Incoming device value</option><option value="remote">Value already saved online</option></select></td></tr>`;}).join("")}</tbody></table></div><p id="safeReviewStatus" role="status"></p><button class="primary" id="saveSafeReview">Save Reviewed Copy</button><button class="soft" id="closeSafeReview">Close</button>`;
+      $("#modalShade").classList.add("open");
       $("#closeSafeReview").onclick=()=>$("#modalShade").classList.remove("open");
-      const resolveAllSafeReviews=async(choice)=>{
-        const incoming=choice==="local";
-        if(!confirm(`${incoming?"Keep the incoming device copy":"Keep the published online copy"} for all ${rows.length} outstanding review${rows.length===1?"":"s"}?\n\n${incoming?"Use this when the phone or tablet contains the complete, correct scorecard.":"Use this when the published online event has already been verified as correct."}`))return;
-        const incomingButton=$("#keepIncomingSafeReviews"),onlineButton=$("#keepOnlineSafeReviews");
-        incomingButton.disabled=true;onlineButton.disabled=true;$("#saveSafeReview").disabled=true;
-        try {
-          let result=null;
-          for(const saved of rows){
-            const merged=GolfSafeCloud.merge(saved.base_data,saved.local_data,saved.remote_data);
-            result=await AwayCloud.resolveSafeConflict(saved.id,merged.conflicts.map(field=>({path:field.path,choice})));
-            if(result?.kind==="score"&&relevant())scoringDayStore(result.day)[result.player_id]=result.data;
-          }
-          if(store.cloud!==connection)return;
-          if(result?.kind==="event"&&relevant()){
-            const scoring=store.event.scoring,courseSnapshot=store.event.courseSnapshot;
-            store.event={...store.event,...result.data.event,scoring,courseSnapshot};
-          }
-          $("#modalShade").classList.remove("open");if(relevant()){writeLocalStore();await syncCloudNow();renderLeaderboard();}
-          alert(incoming?"The complete incoming device copy was saved online and all outstanding reviews were closed.":"The verified online event was kept and all outstanding reviews were closed.");
-        }catch(error){$("#safeReviewStatus").textContent=error.message||String(error);incomingButton.disabled=false;onlineButton.disabled=false;$("#saveSafeReview").disabled=false;}
-      };
-      $("#keepIncomingSafeReviews").onclick=()=>resolveAllSafeReviews("local");
-      $("#keepOnlineSafeReviews").onclick=async()=>{
-        await resolveAllSafeReviews("remote");
-      };
       $("#saveSafeReview").onclick=async()=>{
         const choices=comparison.conflicts.map((field,i)=>({path:field.path,choice:$(`[data-safechoice="${i}"]`).value}));
         if(choices.some(c=>!c.choice))return $("#safeReviewStatus").textContent="Choose a value for each difference.";
         $("#saveSafeReview").disabled=true;
         try {
           const result=await AwayCloud.resolveSafeConflict(row.id,choices);
-          if(store.cloud!==connection)return;
-          if(result.kind==="score"&&relevant())scoringDayStore(result.day)[result.player_id]=result.data;
-          else if(relevant()) {const scoring=store.event.scoring,courseSnapshot=store.event.courseSnapshot;store.event={...store.event,...result.data.event,scoring,courseSnapshot};}
-          $("#modalShade").classList.remove("open");if(relevant()){writeLocalStore();await syncCloudNow();renderLeaderboard();}
+          if(store.cloud!==connection||(requestedEventId&&String(store.event?.pastCloudEventId)!==String(reviewEventId)))return;
+          if(result.kind==="score")scoringDayStore(result.day)[result.player_id]=result.data;
+          else {const scoring=store.event.scoring,courseSnapshot=store.event.courseSnapshot;store.event={...store.event,...result.data.event,scoring,courseSnapshot};}
+          writeLocalStore();$("#modalShade").classList.remove("open");if(requestedEventId)await refreshArchivedReview(reviewEventId);else await syncCloudNow();
           alert("Reviewed copy saved. Both original copies remain in the audit record.");
         }catch(error){$("#safeReviewStatus").textContent=error.message||String(error);$("#saveSafeReview").disabled=false;}
       };
     }catch(error){alert("Saved-copy review could not open. "+(error.message||error));}
+  }
+  async function refreshArchivedReview(id) {
+    const bundle=await AwayCloud.loadEvent(id);
+    if(String(store.event?.pastCloudEventId)!==String(id))return;
+    const payload=bundle.event.event_data;
+    Object.assign(store.event,payload.event);
+    if(!payload.event.finalResults)delete store.event.finalResults;
+    store.event.scoring={};
+    for(const row of bundle.scores||[])(store.event.scoring["day"+row.day]||={})[row.scorer_player_id]=row.score_data;
+    if(writeLocalStore()===false)alert("Reviewed results are online, but this device could not save the refreshed copy. Keep it open and reload Past Events.");
+    renderLeaderboard();
   }
   function shouldApplyOrganiserScore(row) {
     const day = +row.day, playerId = String(row.scorer_player_id);
@@ -2755,31 +2623,9 @@
       store.event?.scoring?.["day" + day]?.[playerId]);
   }
   function applyRemoteCloud(bundle) {
-    const matchplayEvent=bundle?.event?.event_data?.event;
-    if(matchplayEvent?.eventType==='matchplay'&&Array.isArray(matchplayEvent.matchplay?.grades)){
-      const connection = store.cloud;
-      const organiser = connection?.role === "organiser";
-      const workspaceId = organiser ? store.event?.workspaceId : null;
-      const joinCode = String(bundle.event.join_code || connection?.joinCode || "").toUpperCase();
-      const signature = JSON.stringify([connection?.eventId, connection?.role, bundle.event.revision, joinCode,
-        organiser ? bundle.players : null]);
-      if (!connection?.restorePublished && signature === lastCloudBundleSignature) return false;
-      lastCloudBundleSignature = signature;
-      if (connection) {
-        connection.matchplay = true;
-        connection.joinCode = joinCode;
-        delete connection.restorePublished;
-      }
-      store.event = {...matchplayEvent, joinCode, ...(workspaceId ? {workspaceId} : {})};
-      if (organiser) {
-        store.cloudPlayers = publishedPlayerConnections(bundle);
-        persistStore();
-      } else writeLocalStore();
-      renderHome();
-      return true;
-    }
     const localLayoutAck=store.event?.playerLayoutAck||{};
     const connection = store.cloud;
+    const localPaperCards = connection?.role === "organiser" ? store.event?.manualScorecards : null;
     const previousCancellations = store.event?.cancelledRounds;
     if (connection && bundle?.scores) {
       const revisions = cloudScoreRevisions.get(connection) || new Map();
@@ -2794,7 +2640,12 @@
     }
     bundle=safeCloudBundle(bundle);
     const signature = JSON.stringify([store.cloud?.eventId, store.cloud?.role, bundle]);
-    if (!store.cloud?.restorePublished && signature === lastCloudBundleSignature) return false;
+    if (!store.cloud?.restorePublished && signature === lastCloudBundleSignature) {
+      if (localPaperCards && store.event) {
+        store.event.manualScorecards = retainManualCardDrafts(store.event.manualScorecards, localPaperCards);
+      }
+      return false;
+    }
     const payload = bundle?.event?.event_data || {};
     if (store.cloud && payload.courses) store.cloud.courseCards = JSON.parse(JSON.stringify(payload.courses));
     normaliseTwoDaySingleStableford(payload.event);
@@ -2847,7 +2698,10 @@
       const localUi =
         store.cloud?.role === "player"
           ? {
-              playerRoundMode: store.event?.playerRoundMode || "preview",
+              playerRoundMode: starterNoticeForPlayer(payload.event,playerDay)&&
+                starterNoticeForPlayer(payload.event,playerDay).stamp!==store.event?.playerTeamNoticeAcks?.["day"+playerDay]
+                  ?"preview":store.event?.playerRoundMode || "preview",
+              playerTeamNoticeAcks: store.event?.playerTeamNoticeAcks || {},
               playerVerificationStage: store.event?.playerVerificationStage || "mine",
               returnToMarkedVerification: Boolean(store.event?.returnToMarkedVerification),
               playerHolePos: startingHoleChanged
@@ -2930,7 +2784,6 @@
       if (restoreOrganiser && localWorkspaceId)
         store.event.workspaceId = localWorkspaceId;
       (payload.players || []).forEach((incoming) => {
-        if(store.deletedPlayerHistory?.[String(incoming.id)])return;
         const original=GolfPlayerSubstitution.history(payload.event,incoming.id)[0]?.previous;
         const remote=original ? {...incoming,...original,id:incoming.id} : incoming;
         const i = store.players.findIndex(
@@ -2950,8 +2803,10 @@
       enforceAuthoritativeOatlandsCard();
       if (store.cloud?.role === "player")
         store.event.playerPreviewId = String(store.cloud.playerId);
-      if (restoreOrganiser) refreshOpenWizardFromCloud();
       if (restoreOrganiser) delete store.cloud.restorePublished;
+    }
+    if (localPaperCards && store.event) {
+      store.event.manualScorecards = retainManualCardDrafts(store.event.manualScorecards, localPaperCards);
     }
     if (store.event && (previousCancellations || payload.event?.cancelledRounds)) {
       // Cancellation is permanent. A delayed poll must not reopen the day.
@@ -2981,13 +2836,20 @@
       try{clearFinishedEventCopies(String(bundle.event.id),payload.event.awardedResults.retentionReceipt);}catch(error){console.warn("Finished-event cleanup will retry",error);}
     }
     const closeReceipt = payload.event?.finalResults;
-    if (store.cloud?.role === "organiser" && closeReceipt?.cloudAcceptedAt &&
-        store.pendingEventClose?.eventId === String(bundle.event?.id) &&
-        store.pendingEventClose.confirmedAt === closeReceipt.confirmedAt) {
-      store.event.finalResults = closeReceipt;store.event.status = "complete";
-      recordCompletedEventHistory(store.event,!store.pendingEventClose.historyWasRecorded);delete store.pendingEventClose;
+    if (store.event && store.cloud?.eventId) {
+      store.event.cloudEventId = String(store.cloud.eventId);
+      if (closeReceipt?.cloudAcceptedAt) {
+        store.event.finalResults = closeReceipt;store.event.status = "complete";
+        if (store.cloud.role === "organiser") {
+          const pending = store.pendingEventClose;
+          recordCompletedEventHistory(store.event, pending?.eventId === String(store.cloud.eventId) && !pending.historyWasRecorded);
+          if (pending?.confirmedAt === closeReceipt.confirmedAt) delete store.pendingEventClose;
+        }
+      } else if (payload.event?.lastFinalResults) {
+        store.event.lastFinalResults = payload.event.lastFinalResults;
+        delete store.event.finalResults;store.event.status = payload.event.status || "locked";
+      }
     }
-
     store.cloudPlayers = (bundle?.players || []).map((row) => ({
       playerId: String(row.player_id),
       name: row.display_name || "",
@@ -2997,10 +2859,6 @@
     store.cloudSpectatorCount = +(
       bundle?.spectatorCount ?? bundle?.spectator_count ?? 0
     ) || 0;
-    // A preview can temporarily own a round object while the organiser edits.
-    // Reapply the latest snapshot on the first poll after that editor closes.
-    lastCloudBundleSignature = document.querySelector("#scorePage.active #holeScoreStatus") &&
-      store.cloud?.role === "organiser" ? "" : signature;
     if(AwayCloud.pendingSafeSaves?.(store.cloud?.eventId)||bundle.pendingConflictCount)cloudMessage="Saved copies need organiser review";
     writeLocalStore();
     for(const pending of AwayCloud.pendingRounds?.(store.cloud?.eventId)||[]) {
@@ -3011,10 +2869,13 @@
     renderHome();
     renderPlayerExperienceAfterCloudRefresh();
     if (document.querySelector("#leaderboardPage.active")) renderLeaderboard();
+    // A preview can temporarily own a round object while the organiser edits.
+    // Reapply the latest snapshot on the first poll after that editor closes.
+    lastCloudBundleSignature = document.querySelector("#scorePage.active #holeScoreStatus") &&
+      store.cloud?.role === "organiser" ? "" : signature;
   }
   async function releaseCloudPlayer(playerId) {
-    const connection = store.cloud;
-    if (connection?.role !== "organiser" || !connection.eventId || cloudBusy) return false;
+    if (store.cloud?.role !== "organiser" || !store.cloud?.eventId) return;
     const row = (store.cloudPlayers || []).find(
       (x) => String(x.playerId) === String(playerId),
     );
@@ -3023,71 +2884,44 @@
         `Release ${row?.name || "this player"}'s phone connection? They can then join again on another phone.`,
       )
     )
-      return false;
+      return;
     setCloudMessage("Releasing player connection…", true);
     try {
-      await AwayCloud.releasePlayer(connection.eventId, playerId);
-      if (store.cloud !== connection) return false;
+      await AwayCloud.releasePlayer(store.cloud.eventId, playerId);
       cloudBusy = false;
-      const bundle = await syncCloudNow();
-      if (store.cloud !== connection) return false;
-      if (connection.matchplay) {
-        const refreshed = bundle && (store.cloudPlayers || []).find(
-          (player) => String(player.playerId) === String(playerId),
-        );
-        if (!refreshed || refreshed.joined) {
-          setCloudMessage("Refresh Match Play players to check the phone connection");
-          return true;
-        }
-      }
+      await syncCloudNow();
       setCloudMessage(`${row?.name || "Player"} can join again`);
-      return true;
     } catch (error) {
-      if (store.cloud !== connection) return false;
       setCloudMessage("Release did not complete");
       alert(
         "The player connection was not released. " + (error.message || error),
       );
-      return false;
     }
   }
   async function resetCloudPlayers() {
-    const connection = store.cloud;
-    if (connection?.role !== "organiser" || !connection.eventId || cloudBusy) return false;
+    if (store.cloud?.role !== "organiser" || !store.cloud?.eventId) return;
     const joined = (store.cloudPlayers || []).filter((row) => row.joined);
-    if (!joined.length) return false;
+    if (!joined.length) return alert("No player phone connections need resetting.");
     if (
       !confirm(
         `Release all ${joined.length} player phone connections?\n\nScores will not be deleted. Every player will be able to join again with the same event code.`,
       )
     )
-      return false;
+      return;
     setCloudMessage("Releasing all phone connections…", true);
-    let releaseError;
     try {
-      for (const row of joined) {
-        if (store.cloud !== connection) return false;
-        await AwayCloud.releasePlayer(connection.eventId, row.playerId);
-      }
+      for (const row of joined)
+        await AwayCloud.releasePlayer(store.cloud.eventId, row.playerId);
+      cloudBusy = false;
+      await syncCloudNow();
+      setCloudMessage("All phones released · ready to join");
     } catch (error) {
-      releaseError = error;
-    }
-    if (store.cloud !== connection) return false;
-    cloudBusy = false;
-    const bundle = await syncCloudNow();
-    if (store.cloud !== connection) return false;
-    if (releaseError) {
-      setCloudMessage("Phone release did not complete. Check who is still joined.");
+      setCloudMessage("Phone release did not complete");
       alert(
         "The player connections could not all be reset. " +
-          (releaseError.message || releaseError),
+          (error.message || error),
       );
-    } else if (connection.matchplay && (!bundle || (store.cloudPlayers || []).some(row => row.joined))) {
-      setCloudMessage("Refresh Match Play players to check who is still joined");
-    } else {
-      setCloudMessage("All phones released · ready to join");
     }
-    return true;
   }
   function leaveOrganiserMode() {
     if (isGuestOrganiser()) {
@@ -3191,43 +3025,11 @@
     requestAnimationFrame(() => quickCode?.focus());
     endScorecardUpdateProtection();
   }
-  const verifiedCloudAuthority = new Set();
-  async function correctStoredCloudRole() {
-    if (!store.cloud?.eventId || verifiedCloudAuthority.has(String(store.cloud.eventId))) return true;
-    if (isGuestOrganiser() && (await AwayCloud.guestOrganiserActive(store.cloud.eventId))) {
-      verifiedCloudAuthority.add(String(store.cloud.eventId));
-      return true;
-    }
-    const access = await AwayCloud.eventAccess(store.cloud.eventId);
-    verifiedCloudAuthority.add(String(store.cloud.eventId));
-    if (access.role === "organiser") {
-      store.cloud.role = "organiser";
-      delete store.cloud.playerId;
-      return true;
-    }
-    if (access.role === "player") {
-      store.cloud.role = "player";
-      store.cloud.playerId = access.playerId;
-      if (store.event) store.event.playerPreviewId = access.playerId;
-      writeLocalStore();
-      applyDeviceRole();
-      return true;
-    }
-    if (store.cloud.joinCode) {
-      store.cloud.role = "spectator";
-      delete store.cloud.playerId;
-      writeLocalStore();
-      applyDeviceRole();
-      return true;
-    }
-    return false;
-  }
   async function syncCloudNow() {
     if (!store.cloud?.eventId || cloudBusy) return false;
     const connection = store.cloud;
     setCloudMessage("Synchronising…", true);
     try {
-      await correctStoredCloudRole();
       const bundle = await cloudTimeout(
         isSpectatorDevice()
           ? AwayCloud.spectateEvent(store.cloud.joinCode)
@@ -3249,29 +3051,31 @@
       return bundle;
     } catch (error) {
       if (store.cloud !== connection) return false;
-      if(await retireDeletedTestConnection())return true;
+      if(retireDeletedTestConnection(error))return true;
       if (isGuestOrganiser() && !(await verifyGuestOrganiserAccess())) return false;
       setCloudMessage(
-        navigator.onLine
-          ? "Sync delayed — use Retry Sync"
-          : "Offline — scores remain saved on this phone",
+        !navigator.onLine
+          ? "Offline — scores remain saved on this phone"
+          : AwayCloud.isOrganiserAccessError?.(error)
+            ? "Organiser access needed — sign in through Groups & Organiser Accounts, then retry"
+            : "Sync delayed — use Retry Sync",
       );
       return false;
     }
   }
-  async function retireDeletedTestConnection() {
-    if(!window.AwayTestPurge?.isTest(store.event?.name)||!store.cloud?.eventId||!navigator.onLine)return false;
-    const connection=store.cloud;
-    try{if(!await AwayCloud.isEventDeleted(connection.eventId)||store.cloud!==connection)return false;}catch(_){return false;}
+  function retireDeletedTestConnection(error) {
+    if(error?.code!=="PT410"||!window.GES_STORAGE?.isPurgeTestName(store.event?.name))return false;
+    const target={name:store.event.name,workspaceId:store.event.workspaceId||store.event.id,liveId:store.cloud?.eventId};
     closeCloudConnection();
-    const result=window.AwayTestPurge.purge({name:store.event.name,liveId:connection.eventId,workspaceId:store.event.workspaceId||store.event.id,publicationId:store.event.publicationId});
+    const result=window.GES_STORAGE.purgeDeletedTestEvent(target);
     if(result.protected)return false;
+    // Reload from the purged store; never persist the stale in-memory event.
     location.reload();return true;
   }
   function watchCloudEvent() {
     if (!store.cloud?.eventId || cloudChannel || isSpectatorDevice() && !AwayCloud.pollsEvents) return;
     const connection = store.cloud;
-    cloudChannel = AwayCloud.subscribe(connection.eventId, (bundle) => {
+    cloudChannel = AwayCloud.subscribe(connection.eventId, (bundle, error) => {
       if (store.cloud !== connection) return false;
       if (bundle) {
         if (cloudBusy) return false;
@@ -3280,9 +3084,20 @@
         setCloudMessage(`Live · updated ${new Date().toLocaleTimeString("en-AU", {hour:"numeric",minute:"2-digit"})}`);
         return true;
       }
+      if(retireDeletedTestConnection(error))return true;
       clearTimeout(cloudReloadTimer);
+      if(AwayCloud.isOrganiserAccessError?.(error)){
+        setCloudMessage("Organiser access needed — sign in through Groups & Organiser Accounts, then retry");
+        return false;
+      }
       cloudReloadTimer = setTimeout(syncCloudNow, 450);
-    }, {spectator:isSpectatorDevice()});
+    }, {
+      spectator:isSpectatorDevice(),
+      onUnchanged:() => {
+        if (store.cloud === connection)
+          document.querySelector("#scorePage.active #holeScoreStatus")?.refresh?.();
+      },
+    });
   }
   async function pollCloudConnection(roles) {
     if (document.hidden || cloudBusy || cloudPollInFlight ||
@@ -3297,7 +3112,6 @@
       if (retirePhoneFromArchivedEvent(bundle)) return;
       applyRemoteCloud(bundle);
     } catch (_) {
-      if(store.cloud===connection&&await retireDeletedTestConnection())return;
       if (store.cloud === connection && isGuestOrganiser()) await verifyGuestOrganiserAccess();
       // A delayed background refresh must never interrupt the organiser or scorer.
     } finally { cloudPollInFlight = false; }
@@ -3314,6 +3128,7 @@
     });
     const differs = rounds.some(row => !GolfSafeCloud.equal(row.data,(bundle.scores||[]).find(remote=>+remote.day===row.day&&String(remote.scorer_player_id)===playerId)?.score_data||{}));
     const protect = !permanentlyFinished && Boolean(health.pending || health.conflicts || health.blocked || differs);
+    const shrinkWasAuthorised=workspaceShrinkAuthorised;
     const previous = {event:store.event,cloud:store.cloud,cloudPlayers:store.cloudPlayers,eventWorkspace:store.eventWorkspace,activeEventId:store.activeEventId,closedEventRecoveries:store.closedEventRecoveries};
     if(protect){
       store.closedEventRecoveries={...(store.closedEventRecoveries||{}),[retiredEventId]:{
@@ -3327,7 +3142,7 @@
     delete store.cloud;
     store.cloudPlayers = [];
     if(writeLocalStore()===false){
-      Object.assign(store,previous);
+      Object.assign(store,previous);workspaceShrinkAuthorised=shrinkWasAuthorised;
       setCloudMessage("Event closed · keep this phone open until its saved card can be protected");
       return true;
     }
@@ -3364,141 +3179,20 @@
     setInterval(pollPlayerEvent, 10000);
   }
   let publicationFlight = false;
-  let awayMatchplayClient;
-  function awayMatchplayEnabled() {
-    return window.AWAY_MATCHPLAY_RELEASE === true || window.AWAY_STAGING_CONFIG?.matchplay === true;
-  }
-  async function publishAwayMatchplay() {
-    if (publicationFlight) return false;
-    const event = store.event;
-    if (!event || !awayMatchplayEnabled() || store.cloud?.eventId) return false;
-    publicationFlight = true;
-    renderCloudPanel();
-    try {
-      const states = mpBuildDraws(event);
-      const timeZone = event.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const draws = GolfMatchplayPlanning.gradeList(event).map(grade=>{
-        const state=states[grade.id], config=state.config;
-        return {division:grade.name,grade:{category:grade.category,number:grade.number},
-          fieldSize:state.seats.length,format:config.format,scheduled:config.scheduled,course:config.course,
-          tee:config.tee,dates:config.dates,times:config.times,intervals:config.intervals,playoff:config.playoff,
-          indexSource:config.indexSource,timeZone,tvMessages:matchPlayTvMessages(event),
-          qualifiers:state.seats.map(id=>{
-            const {name,playingHcp}=GolfMatchplay.getPlayer(state,id);
-            return {name,playingHcp};
-          }),
-          rounds:config.roundSettings.map((round,index)=>connectedReviewRound(event,round,index,grade.category))};
-      });
-      event.publicationId ||= uid();
-      if (persistStore() === false) throw Error('The publication identity could not be saved on this device.');
-      const result=await AwayCloud.matchplayRequest({action:'publish',publicationId:event.publicationId,
-        title:event.name,finalsMode:GolfMatchplayPlanning.finalsTogether(event)?'together':'separate',draws});
-      if (store.event!==event) throw Error('Reopen the draft to retrieve its published draw.');
-      store.cloud={role:'organiser',eventId:result.eventId,joinCode:result.joinCode,matchplay:true};
-      event.joinCode = result.joinCode;
-      event.locked=true;
-      event.status='locked';
-      store.cloudPlayers = [];
-      rememberPublishedEvent({eventId:result.eventId,joinCode:result.joinCode,name:event.name});
-      if (persistStore() === false) throw Error('The published draw is online. Reopen the saved draft to recover it.');
-      rememberOrganiserEvent(result.eventId, result.joinCode);
-      watchCloudEvent();
-      void syncCloudNow();
-      renderHome();
-      if ($('#teamsPage')?.classList.contains('active')) renderTeamsPage();
-      return true;
-    } catch (error) {
-      alert('Match Play publishing did not complete. ' + error.message);
-      return false;
-    } finally {
-      publicationFlight=false;
-      renderCloudPanel();
-    }
-  }
-
-  function renderAwayMatchplayControls(host) {
-    const connection=store.cloud;
-    if (store.event.pastEventReadOnly) {
-      host.innerHTML='<div class="card"><p>Match Play is closed. The confirmed results are saved in Past Events.</p><button id="showAwayMatchplay" class="soft">Open results</button></div>';
-      host.querySelector('#showAwayMatchplay').onclick=()=>nav('leaderboardPage');
-      return;
-    }
-    if (!connection?.eventId) {
-      const publishedCopy=Array.isArray(store.event.matchplay?.grades);
-      host.innerHTML=`<div class="card">
-        ${publishedCopy?'<p>Reconnect to the published Match Play event using its event code.</p>':
-          `<button id="publishAwayMatchplay" class="primary" ${publicationFlight?'disabled':''}>Publish Match Play</button>`}
-        <form class="joinEventRow" id="joinMatchplayEvent">
-          <input id="matchplayJoinCode" maxlength="6" autocapitalize="characters" aria-label="Six-character event code" placeholder="6-character event code">
-          <button type="submit" class="soft" ${cloudBusy?'disabled':''}>Join an Event</button>
-        </form>
-      </div>`;
-      const publish=host.querySelector('#publishAwayMatchplay');
-      if (publish) publish.onclick=publishAwayMatchplay;
-      host.querySelector('#joinMatchplayEvent').onsubmit=event=>{
-        event.preventDefault();
-        const code=host.querySelector('#matchplayJoinCode').value.trim();
-        if (!/^[a-z0-9]{6}$/i.test(code)) return alert('Enter the six-character event code.');
-        void lookupCloudEvent(code,true);
-      };
-      return;
-    }
-    const organiser=connection.role==='organiser';
-    host.innerHTML=`<div class="card"><p>${organiser ? "Published · " : ""}Event code <b>${esc(connection.joinCode)}</b></p>
-      ${organiser?'<button id="openAwayMatchplay" class="primary">Open Scoring</button>':''}
-      ${connection.role==='player'?'<button id="openAwayMatchplayCard" class="primary">Open Scoring Card</button>':''}
-      <button id="showAwayMatchplay" class="soft">Open leaderboard</button>
-      ${organiser?'<button id="closeAwayMatchplay" class="soft">Close Match Play</button>':''}
-      <p role="status" id="awayMatchplayNotice"></p></div>`;
-    host.querySelector('#showAwayMatchplay').onclick=()=>nav('leaderboardPage');
-    const card=host.querySelector('#openAwayMatchplayCard');
-    if (card) card.onclick=()=>nav('scorePage');
-    const close=host.querySelector('#closeAwayMatchplay');
-    if (close) close.onclick=async()=>{
-      if (!confirm('Close Match Play and save the confirmed results to Past Events?')) return;
-      close.disabled=true;
-      const notice=host.querySelector('#awayMatchplayNotice');
-      try {
-        await AwayCloud.matchplayRequest({action:'close',eventId:connection.eventId});
-        if (store.cloud!==connection) return;
-        forgetPublishedEvent(connection.eventId);
-        if (!await openPastEvent(connection.eventId,store.event.name,true))
-          notice.textContent='Match Play is closed. Open its results from Past Events.';
-      } catch(error) { notice.textContent=error.message; }
-      finally { close.disabled=false; }
-    };
-    const open=host.querySelector('#openAwayMatchplay');
-    if (open) open.onclick=async()=>{
-      open.disabled=true;
-      const notice=host.querySelector('#awayMatchplayNotice');
-      try{
-        await AwayCloud.matchplayRequest({action:'open_scoring',eventId:connection.eventId});
-        notice.textContent='Opening-round scoring is open.';
-      }catch(error){notice.textContent=error.message;}
-      finally{open.disabled=false;}
-    };
-  }
-  function publishedPlayerConnections(bundle) {
-    return (bundle.players || []).map(row => ({
-      playerId: String(row.player_id),
-      name: row.display_name || "",
-      joined: Boolean(row.joined_at),
-      joinedAt: row.joined_at || null,
-    }));
-  }
   async function publishCloudEvent() {
-    if(isMatchplay()){
-      if(awayMatchplayEnabled())return publishAwayMatchplay();
-      return alert("Match Play is in development: live publication and phone scoring are not connected yet.");
-    }
     if (publicationFlight) return false;
     if (!store.event) {
       alert("Create an event plan before publishing.");
       return false;
     }
+    const reviews=store.courseHandicapReviews?courseHandicapReviewItems(store.event):[];
+    if(reviews.length) {
+      alert("Check the course ratings in Course Details before publishing: "+reviews.map(item=>item.name).join(", ")+".");
+      return false;
+    }
     const rosterIssue=eventRosterIssue(store.event,cloudPlayerIds());
     if(rosterIssue){alert(rosterIssue);return false;}
-    const publicationEvent = store.event;
+    let publicationEvent = store.event;
     publicationFlight = true;
     setCloudMessage("Publishing event…", true);
     try {
@@ -3509,6 +3203,14 @@
       // later update fails, the organiser can recover the exact row already made.
       store.event.publicationId ||= uid();
       if (persistStore() === false) throw new Error("The publication identity could not be saved on this device. Please retry.");
+      // Scorer must save the full private plan before building the sanitised player payload.
+      // Saving may merge this same workspace into a new object; a different workspace still aborts.
+      if (typeof window !== "undefined" && window.GES_PLANNER_CONTEXT) {
+        await window.GES_PLANNER_CONTEXT.save(publicationEvent);
+        if (!store.event?.workspaceId || store.event.workspaceId !== publicationEvent.workspaceId)
+          throw new Error("The active event changed while saving. Reopen the selected event before publishing.");
+        publicationEvent = store.event;
+      }
       const payload = cloudPayload(publicationEvent), playerRows = cloudPlayerRows();
       let result = null;
       if (!store.event.locked && store.event.previewPublishedAt) {
@@ -3533,13 +3235,17 @@
           publicationEvent.name,
           payload,
           playerRows,
+          publicationEvent,
         );
       }
       if (store.event !== publicationEvent) throw new Error("The published plan changed on this device. Reopen the saved event from Published Events.");
+      const codes=await AwayCloud.organiserRoleCodes?.(result.event_id);
+      result.join_code=codes?.playerCode||result.join_code;
       store.cloud = {
         role: "organiser",
         eventId: result.event_id,
         joinCode: result.join_code,
+        spectatorCode: codes?.spectatorCode,
         courseCards: JSON.parse(JSON.stringify(payload.courses || [])),
       };
       // Event Preview deliberately uses the schema's existing `setup` status.
@@ -3547,6 +3253,7 @@
       // A final event still advances to the permitted `locked` status.
       if (writeLocalStore() === false) throw new Error("The event was created online. Keep this app open and retry publishing to recover the same event.");
       await AwayCloud.updateEvent(result.event_id, payload, store.event.locked ? "locked" : "setup");
+      if (codes?.spectatorCode) await savePublishedOrganiserContact(result.event_id,publicationEvent.organiserInformation);
       if (store.event !== publicationEvent) throw new Error("The active event changed while publishing. Reopen the published event to continue.");
       await rememberOrganiserWorkspace(result.event_id, result.join_code);
       rememberPublishedEvent({
@@ -3568,7 +3275,6 @@
     } finally { publicationFlight = false; }
   }
   async function updateCloudEvent() {
-    if(isMatchplay())return alert("Match Play live updates are not connected in this development stage.");
     if (!store.cloud?.eventId || store.cloud.role !== "organiser") return;
     const rosterIssue=eventRosterIssue(store.event,cloudPlayerIds());
     if(rosterIssue){alert(rosterIssue);return false;}
@@ -3576,6 +3282,8 @@
     setCloudMessage("Updating event…", true);
     try {
       const latest = await cloudTimeout(AwayCloud.loadEvent(connection.eventId));
+      if(store.event!==updatingEvent || store.cloud!==connection)return false;
+      if (connection.spectatorCode) await savePublishedOrganiserContact(connection.eventId,updatingEvent.organiserInformation);
       if(store.event!==updatingEvent || store.cloud!==connection)return false;
       const latestEvent = latest?.event?.event_data?.event,
         latestFinalTime = Date.parse(
@@ -3606,7 +3314,7 @@
       const savedPlan=await AwayCloud.updateEvent(
         store.cloud.eventId,
         sentPlan,
-        store.event?.finalResults?.confirmedAt ? "complete" : store.event?.locked ? "locked" : "setup",
+        store.event?.locked ? "locked" : "setup",
       );
       if(store.event!==updatingEvent || store.cloud!==connection)return false;
       if(savedPlan?.saved_data?.event)store.event=GolfSafeCloud.merge(sentPlan.event,store.event,savedPlan.saved_data.event).data;
@@ -3623,8 +3331,7 @@
       return false;
     }
   }
-  async function lookupCloudEvent(codeOverride, reconnectMatchplay = false) {
-    if(!reconnectMatchplay&&isMatchplay()&&store.event.matchplay.localReview){mpEnableLocalReview();nav("scorePage");return;}
+  async function lookupCloudEvent(codeOverride) {
     const input =
       typeof codeOverride === "string"
         ? null
@@ -3647,6 +3354,29 @@
     if (quickButton) quickButton.disabled = true;
     setCloudMessage("Finding event…", true);
     try {
+      const access=await AwayCloud.roleCodeLookup?.(code);
+      if(access?.role&&!window.GES_PARTICIPANT_ROUTE){
+        if(store.cloud?.role==="organiser"){
+          captureCurrentEvent();
+          if(writeLocalStore()===false)throw Error("The organiser plan could not be saved on this device.");
+        }
+        location.assign("player.html?join="+encodeURIComponent(code));
+        return;
+      }
+      if(access?.role==="spectator"){
+        const bundle=await cloudTimeout(AwayCloud.spectateEvent(code));
+        if(!bundle?.event?.id)throw Error("The event could not be opened.");
+        const previousEventId=String(store.cloud?.eventId||"");
+        closeCloudConnection();
+        preparePhoneForJoinedEvent(bundle.event.id);
+        store.cloud={role:"spectator",eventId:String(bundle.event.id),joinCode:code};
+        applyRemoteCloud(bundle);
+        cleanPreviousPhoneEvents(bundle.event.id,previousEventId);
+        applyDeviceRole();
+        setCloudMessage("Watching live · read only");
+        nav("leaderboardPage");
+        return;
+      }
       const rows = await cloudTimeout(AwayCloud.invitation(code));
       if (!rows.length) {
         setCloudMessage("Ready");
@@ -3658,7 +3388,7 @@
       }
       setQuickJoinStatus(`${rows[0].event_name} found. Select your name.`);
       $("#modalContent").innerHTML =
-        `<h2>Join ${esc(rows[0].event_name)}</h2><p>Select your own name to score, or watch the event without making any changes.</p><label>Your name<select id="cloudJoinPlayer"><option value="" selected>Select your name here</option>${rows.map((r) => `<option value="${esc(r.player_id)}">${esc(r.display_name)}${r.already_joined ? " — previously connected" : " — available"}</option>`).join("")}</select></label><div class="rowBtns" style="margin-top:14px"><button class="primary" id="confirmCloudJoin" disabled>Join or Reconnect</button><button class="soft" id="watchCloudEvent">Watch as Spectator</button><button class="soft" id="cancelCloudJoin">Cancel</button></div>`;
+        `<h2>Join ${esc(rows[0].event_name)}</h2><p>Select your own name to score, or watch the event without making any changes.</p><label>Your name<select id="cloudJoinPlayer"><option value="" selected>Select your name here</option>${rows.map((r) => `<option value="${esc(r.player_id)}">${esc(r.display_name)}${r.already_joined ? " — previously connected" : " — available"}</option>`).join("")}</select></label><div class="rowBtns" style="margin-top:14px"><button class="primary" id="confirmCloudJoin" disabled>Join or Reconnect</button>${access?.role==="player"?"":'<button class="soft" id="watchCloudEvent">Watch as Spectator</button>'}<button class="soft" id="cancelCloudJoin">Cancel</button></div>`;
       $("#modalShade").classList.add("open");
       $("#cloudJoinPlayer").onchange = () => {
         $("#confirmCloudJoin").disabled = !$("#cloudJoinPlayer").value;
@@ -3668,7 +3398,7 @@
         setCloudMessage("Ready");
         setQuickJoinStatus("Enter your event code to join.");
       };
-      $("#watchCloudEvent").onclick = async () => {
+      if($("#watchCloudEvent"))$("#watchCloudEvent").onclick = async () => {
         $("#watchCloudEvent").disabled = true;
         try {
           const bundle = await cloudTimeout(AwayCloud.spectateEvent(code));
@@ -3701,13 +3431,7 @@
             if (String(bundle?.event?.id || "") !== String(eventId) || !bundle.event.event_data?.event)
               throw new Error("The event could not be opened.");
             const previousEventId = String(store.cloud?.eventId || "");
-            preparePhoneForJoinedEvent(eventId);
-            store.cloud = {
-              role: "player",
-              eventId,
-              joinCode: code,
-              playerId: String(playerId),
-            };
+            connectJoinedPlayer(eventId, code, playerId);
             applyRemoteCloud(bundle);
             cleanPreviousPhoneEvents(eventId, previousEventId);
             applyDeviceRole();
@@ -3774,7 +3498,6 @@
       store.event.courseSnapshot = JSON.parse(JSON.stringify(payload.courses || []));
       store.event.workspaceId = store.event.workspaceId || uid();
       (payload.players || []).forEach((incoming) => {
-        if(store.deletedPlayerHistory?.[String(incoming.id)])return;
         const original=GolfPlayerSubstitution.history(payload.event,incoming.id)[0]?.previous;
         const remote=original ? {...incoming,...original,id:incoming.id} : incoming;
         const i = store.players.findIndex(
@@ -3845,30 +3568,14 @@
         payload = bundle?.event?.event_data || {};
       if (!payload.event)
         throw new Error("The published event plan could not be read.");
-      // Choosing Open Event is an explicit instruction to trust the published
-      // online plan. Clear only a stale local event-plan save; scorecard safety
-      // records are separate and remain protected.
-      AwayCloud.safeReconcileAcknowledged?.(
-        String(eventId),
-        "event",
-        payload,
-        bundle.event.revision,
-      );
       closeCloudConnection();
       store.event = JSON.parse(JSON.stringify(payload.event));
-      if (store.event.locked)
-        store.event.finalUpdateCloudSentAt =
-          store.event.finalUpdateCloudSentAt ||
-          store.event.finalUpdateAt ||
-          bundle.event.updated_at ||
-          new Date().toISOString();
       store.event.courseSnapshot = JSON.parse(JSON.stringify(payload.courses || []));
       let existingRecord = store.eventWorkspace.find(
         (item) => String(item.cloud?.eventId || "") === String(eventId),
       );
       store.event.workspaceId = existingRecord?.id || store.event.workspaceId || uid();
       (payload.players || []).forEach((incoming) => {
-        if(store.deletedPlayerHistory?.[String(incoming.id)])return;
         const original=GolfPlayerSubstitution.history(payload.event,incoming.id)[0]?.previous;
         const remote=original ? {...incoming,...original,id:incoming.id} : incoming;
         const i = store.players.findIndex(
@@ -3893,15 +3600,16 @@
         store.event.scoring[key][String(row.scorer_player_id)] =
           row.score_data || {};
       });
+      const codes=await AwayCloud.organiserRoleCodes?.(eventId);
       const code = String(
-        joinCode || bundle.event?.join_code || "",
+        codes?.playerCode || joinCode || bundle.event?.join_code || "",
       ).toUpperCase();
       store.event.joinCode = code;
       store.cloud = {
         role: "organiser",
         eventId: String(eventId),
         joinCode: code,
-        ...(store.event.eventType === "matchplay" ? {matchplay: true} : {}),
+        spectatorCode: codes?.spectatorCode,
       };
       await rememberOrganiserWorkspace(eventId, code);
       rememberPublishedEvent({
@@ -3909,13 +3617,18 @@
         joinCode: code,
         name: store.event.name,
       });
-      store.cloudPlayers = publishedPlayerConnections(bundle);
+      store.cloudPlayers = (bundle.players || []).map((row) => ({
+        playerId: String(row.player_id),
+        name: row.display_name || "",
+        joined: Boolean(row.joined_at),
+        joinedAt: row.joined_at || null,
+      }));
       // Opening an existing published event intentionally changes the active
       // cloud workspace. Preserve that organiser connection on this write.
       workspaceShrinkAuthorised = true;
       persistStore();
       cloudBusy = false;
-      setCloudMessage("Live event opened");
+      cloudMessage = "Live event opened";
       $("#modalShade").classList.remove("open");
       watchCloudEvent();
       renderHome();
@@ -3940,7 +3653,19 @@
       const cloudEvents = (await AwayCloud.loadRecentOwnedEvents(5)).filter(
           (x) => String(x.join_code || "").toUpperCase() !== RETIRED_TEST_CODE,
         ),
-        events = await Promise.all(
+        activeOrganiserEvent = store.cloud?.role === "organiser" && store.cloud?.eventId
+          ? { id: String(store.cloud.eventId), join_code: store.cloud.joinCode || "" }
+          : null;
+      if (activeOrganiserEvent && !cloudEvents.some(x => String(x.id) === activeOrganiserEvent.id)) {
+        try {
+          const bundle = await AwayCloud.loadEvent(activeOrganiserEvent.id),
+            actual = bundle?.event?.event_data?.event || {};
+          if (actual.name) cloudEvents.unshift({ ...activeOrganiserEvent, name: actual.name, status: bundle.event.status, updated_at: bundle.event.updated_at });
+        } catch (error) {
+          if (AwayCloud.isOrganiserAccessError?.(error)) throw error;
+        }
+      }
+      const events = await Promise.all(
           cloudEvents.map(async (x) => {
             try {
               const bundle = await AwayCloud.loadEvent(x.id),
@@ -3953,7 +3678,6 @@
                 cloud_name: cloudName,
                 mismatch: actualName !== cloudName,
                 event_date: actual.date || "",
-                matchplay: actual.eventType === "matchplay",
                 field_size:
                   actual.dayFields?.day1?.length ||
                   actual.confirmed?.length ||
@@ -3984,16 +3708,10 @@
           (button.onclick = async () => {
             const eventId = button.dataset.archivepublishedevent,
               eventName = button.dataset.archivename || "this event";
-            if (events.some(event=>String(event.id)===eventId && event.matchplay)) {
-              if (await openPublishedEvent(eventId,button.parentElement.querySelector("[data-openpublishedevent]").dataset.joincode,eventName))
-                setCloudMessage("Use Close Match Play to save confirmed results to Past Events.");
-              return;
-            }
             if (!confirm(`Archive ${eventName}?\n\nIt will disappear from Published Events and its join code will stop being offered. Your players, courses and local planning data will not be deleted.`)) return;
             button.disabled = true;
             button.textContent = "Archiving…";
             try {
-              assertArchiveReady(eventId);
               await AwayCloud.archiveEvent(eventId);
               forgetPublishedEvent(eventId);
               if (String(store.cloud?.eventId || "") === String(eventId)) {
@@ -4014,8 +3732,10 @@
       );
       $("#claimOrganiserTablet").onclick = claimOrganiserTablet;
     } catch (error) {
-      $("#modalContent").innerHTML =
-        `<h2>Published Events</h2><p class="publishedEventsError">The published-event list could not be loaded. Check the internet connection and try again.</p><button class="soft" id="closePublishedEvents">Close</button>`;
+      const accessProblem = AwayCloud.isOrganiserAccessError?.(error);
+      $("#modalContent").innerHTML = accessProblem
+        ? '<h2>Published Events</h2><p class="publishedEventsError">Organiser access could not be confirmed. Open Groups &amp; Organiser Accounts and sign in with the approved organiser account, then return and use Retry Sync. Your saved event has not been changed.</p><p><a href="groups.html">Open Groups &amp; Organiser Accounts</a></p><button class="soft" id="closePublishedEvents">Close</button>'
+        : `<h2>Published Events</h2><p class="publishedEventsError">The published-event list could not be loaded. Check the internet connection and try again.</p><button class="soft" id="closePublishedEvents">Close</button>`;
       $("#closePublishedEvents").onclick = () =>
         $("#modalShade").classList.remove("open");
     }
@@ -4039,24 +3759,17 @@
     ) return false;
     setCloudMessage("Opening past results…", true);
     try {
-      const bundle = await (AwayCloud.loadAcceptedEvent || AwayCloud.loadEvent)(eventId,{readOnly:true}),
+      captureCurrentEvent();
+      const bundle = await (AwayCloud.loadAcceptedEvent || AwayCloud.loadEvent)(eventId),
         payload = bundle?.event?.event_data || {};
-      assertPastEventIdentity(bundle, eventId, name);
-      const matchplay = payload.event.eventType === "matchplay";
-      const archivedBoard = matchplay
-        ? await AwayCloud.matchplayRequest({action:"board",eventId})
-        : null;
-      if (matchplay && (!payload.event.matchplayArchivedAt || !archivedBoard?.draws ||
-          !Object.keys(archivedBoard.draws).length || Object.values(archivedBoard.draws).some(draw=>!draw.archivedAt)))
-        throw new Error("The confirmed Match Play archive is unavailable.");
+      assertPastEventIdentity(bundle,eventId,name);
       captureCurrentEvent();
       closeCloudConnection();
       const archivedJoinCode = String(bundle.event?.join_code || "").toUpperCase();
       store.event = JSON.parse(JSON.stringify(payload.event));
       store.event.courseSnapshot = JSON.parse(JSON.stringify(payload.courses || []));
       const existingRecord = store.eventWorkspace.find(
-        (item) => String(item.event?.pastCloudEventId || "") === String(eventId) ||
-          matchplay && String(item.cloud?.eventId || "") === String(eventId),
+        (item) => String(item.event?.pastCloudEventId || "") === String(eventId),
       );
       store.event.workspaceId = existingRecord?.id || uid();
       store.event.pastCloudEventId = String(eventId);
@@ -4066,11 +3779,6 @@
       store.event.status = "completed";
       store.event.joinCode = "";
       store.event.leaderboardView = "summary";
-      if (archivedBoard) {
-        store.event.archivedAt = payload.event.matchplayArchivedAt;
-        store.event.matchplay = {...archivedBoard.plan,draws:Object.fromEntries(
-          Object.entries(archivedBoard.draws).map(([id,draw])=>[id,draw.state]))};
-      }
       // Historical participant names are event snapshots, never updates to current profiles.
       // Historical course cards stay in this event snapshot, not the master catalogue.
       consolidateCourseCards();
@@ -4113,15 +3821,12 @@
             try {
               const bundle = await AwayCloud.loadEvent(x.id),
                 actual = bundle?.event?.event_data?.event;
-              const matchplay = actual?.eventType === "matchplay" && !!actual.matchplayArchivedAt;
-              const rehearsal = matchplay && window.AWAY_STAGING_CONFIG?.matchplay;
-              if (!actual || (isTestEvent(actual) && !rehearsal) || (actual.eventType === "matchplay" && !matchplay)) return null;
+              if (!actual || isTestEvent(actual)) return null;
               return {
                 ...x,
                 name: String(actual.name || x.name || "Away Golf Event"),
                 event_date: actual.date || "",
                 field_size: actual.dayFields?.day1?.length || actual.confirmed?.length || actual.fieldSize || 0,
-                matchplay,
               };
             } catch (_) {
               return null;
@@ -4130,12 +3835,8 @@
         ),
         events = checked.filter(Boolean);
       $("#modalContent").innerHTML =
-        `<h2>Past Events</h2><p class="publishedEventsHelp">Open a retained event to review its saved final results.${window.AWAY_STAGING_CONFIG?.matchplay ? " This rehearsal also shows closed Match Play test events." : " Events whose actual stored name begins with TEST are excluded."}</p>${events.length ? `<div class="publishedEventList">${events.map((x) => `<div class="publishedEventChoice"><button data-openpastevent="${esc(x.id)}" data-eventname="${esc(x.name)}"><span><b>${esc(x.name)}</b><small>${x.event_date ? `${esc(formatEventDate(x.event_date))} · ` : ""}${x.field_size ? `${esc(x.field_size)} players` : "Past event"}</small></span><strong>Open Results →</strong></button><button class="soft" data-reviewpastevent="${esc(x.id)}">Review Saved Copies</button></div>`).join("")}</div>` : '<p class="publishedEventsError">No retained past events were found.</p>'}<button class="soft" id="closePastEvents">Close</button>`;
+        `<h2>Past Events</h2><p class="publishedEventsHelp">Open a retained event to review its saved final results. Events whose actual stored name begins with TEST are excluded.</p>${events.length ? `<div class="publishedEventList">${events.map((x) => `<div class="publishedEventChoice"><button data-openpastevent="${esc(x.id)}" data-eventname="${esc(x.name)}"><span><b>${esc(x.name)}</b><small>${x.event_date ? `${esc(formatEventDate(x.event_date))} · ` : ""}${x.field_size ? `${esc(x.field_size)} players` : "Past event"}</small></span><strong>Open Results →</strong></button></div>`).join("")}</div>` : '<p class="publishedEventsError">No retained non-TEST past events were found.</p>'}<button class="soft" id="closePastEvents">Close</button>`;
       document.querySelectorAll('[data-openpastevent]').forEach(button=>{
-        if (events.some(event=>String(event.id)===button.dataset.openpastevent && event.matchplay)) {
-          button.parentElement.querySelector('[data-reviewpastevent]')?.remove();
-          return;
-        }
         const finish=document.createElement('button');finish.className='soft';finish.textContent='Finish Event and Keep Final Results';
         finish.onclick=async()=>{if(await openPastEvent(button.dataset.openpastevent,button.dataset.eventname))await finishAwardedEvent();};
         button.parentElement.append(finish);
@@ -4144,7 +3845,6 @@
       $$('[data-openpastevent]').forEach((button) =>
         button.onclick = () => openPastEvent(button.dataset.openpastevent, button.dataset.eventname),
       );
-      $$('[data-reviewpastevent]').forEach(button=>button.onclick=()=>reviewSafeCloudConflicts(button.dataset.reviewpastevent));
     } catch (error) {
       $("#modalContent").innerHTML =
         '<h2>Past Events</h2><p class="publishedEventsError">The past-event list could not be loaded. Check the internet connection and try again.</p><button class="soft" id="closePastEvents">Close</button>';
@@ -4153,45 +3853,6 @@
   }
   const PRE_IMPORT_BACKUP_KEY = "awayGolfPreImportBackupV1";
   const PRE_DEVICE_CLEAR_BACKUP_KEY = "awayGolfPreDeviceClearBackupV1";
-  const SAFETY_BACKUP_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
-  const STORAGE_AUTHORITY_MIGRATION_KEY = "awayGolfStorageAuthorityMigrationV1";
-  function expiringSafetyBackup(payload) {
-    const savedAt = new Date().toISOString();
-    return {
-      ...payload,
-      savedAt,
-      expiresAt: new Date(Date.now() + SAFETY_BACKUP_RETENTION_MS).toISOString(),
-    };
-  }
-  function expireDeviceSafetyBackups() {
-    for (const key of [PRE_IMPORT_BACKUP_KEY, PRE_DEVICE_CLEAR_BACKUP_KEY, "awayGolfPreCourseListImportV1"]) {
-      try {
-        const payload = JSON.parse(localStorage.getItem(key) || "null");
-        let expiresAt = Date.parse(payload?.expiresAt || "");
-        if(payload && !Number.isFinite(expiresAt)){
-          payload.expiresAt=new Date(Date.now()+SAFETY_BACKUP_RETENTION_MS).toISOString();
-          payload.expiryMigratedAt=new Date().toISOString();
-          GolfSafeCloud.storageWrite(key,JSON.stringify(payload));
-          expiresAt=Date.parse(payload.expiresAt);
-        }
-        const raw=JSON.stringify(payload);
-        if(GolfSafeCloud.storageRecords().some(row=>(row.pending||row.status.includes("review"))&&raw.includes(row.eventId)))continue;
-        if (Number.isFinite(expiresAt) && Date.now() >= expiresAt) localStorage.removeItem(key);
-      } catch (_) {}
-    }
-  }
-  function migrateHistoricalTestBackups() {
-    if (localStorage.getItem(STORAGE_AUTHORITY_MIGRATION_KEY)) return;
-    // A currently running built-in test still needs its restoration snapshot.
-    // Otherwise these two exact legacy keys are obsolete development material.
-    if (!store.event?.testMode && !store.event?.ridgeTestMode) {
-      localStorage.removeItem("awayGolfTestBackupV1");
-      localStorage.removeItem("awayGolfRidgeTestBackupV1");
-      localStorage.setItem(STORAGE_AUTHORITY_MIGRATION_KEY, new Date().toISOString());
-    }
-  }
-  expireDeviceSafetyBackups();
-  migrateHistoricalTestBackups();
   function eventWorkspaceStatus(event) {
     if (!event) return "Draft";
     if (event.status === "cancelled") return "Cancelled";
@@ -4242,33 +3903,7 @@
     initialiseCloud();
     nav("home");
   }
-  async function continueWorkspaceEvent(id) {
-    const record = store.eventWorkspace.find((item) => String(item.id) === String(id));
-    if (!record?.event) return;
-    if (eventWorkspaceStatus(record.event) !== "Draft") {
-      const eventId = record.cloud?.eventId,
-        joinCode = record.cloud?.joinCode || record.event.joinCode || "";
-      // Published events belong to the live organiser workspace. Reload the
-      // authoritative cloud copy instead of reopening an old planning wizard
-      // snapshot which may still contain pre-publication checks and scores.
-      if (eventId) {
-        await openPublishedEvent(
-          String(eventId),
-          String(joinCode),
-          record.event.name || "this published event",
-          true,
-        );
-        return;
-      }
-      if (String(store.activeEventId || "") !== String(id))
-        switchWorkspaceEvent(id);
-      else {
-        $("#modalShade").classList.remove("open");
-        nav("home");
-        void syncCloudNow();
-      }
-      return;
-    }
+  function continueWorkspaceEvent(id) {
     if (String(store.activeEventId || "") !== String(id))
       switchWorkspaceEvent(id);
     else $("#modalShade").classList.remove("open");
@@ -4284,13 +3919,6 @@
     event.status = "planned";
     event.locked = false;
     resetDuplicatedEventRuntime(event);
-    if (event.matchplay) {
-      delete event.matchplay.connectedDraws;
-      delete event.matchplay.connectedChampionship;
-      delete event.matchplay.draws;
-      delete event.matchplay.localReview;
-      delete event.publicationId;
-    }
     delete event.lockedAt;
     delete event.publishedAt;
     store.eventWorkspace.push({
@@ -4307,7 +3935,6 @@
   function deleteWorkspaceEvent(id) {
     const record = store.eventWorkspace.find((item) => String(item.id) === String(id));
     if (!record) return;
-    if(window.AwayTestPurge?.isTest(record.event?.name))return deleteTestEventPermanently({...record.event,workspaceId:String(record.id)},record.cloud);
     const name = record.event?.name || "this event";
     if (!confirm(`Permanently delete ${name}?\n\nOnly this selected event will be removed. Players, courses and every other event will remain.`)) return;
     if (!confirm(`Final check: delete ${name} now?`)) return;
@@ -4366,12 +3993,12 @@
     const cards = records.map((record) => {
       const event = record.event || {}, current = String(record.id) === activeId;
       const players = event.dayFields?.day1?.length || event.confirmed?.length || event.fieldSize || 0;
-      return `<article class="myEventCard ${current ? "current" : ""} ${record.archived ? "archived" : ""}"><div class="myEventSummary"><small>${current ? "CURRENT EVENT" : record.archived ? "ARCHIVED" : eventWorkspaceStatus(event)}</small><h3>${esc(event.name || "Untitled Away Golf Event")}</h3><p>${event.date ? esc(formatEventDate(event.date)) : "Date not set"} · ${players} player${players === 1 ? "" : "s"} · ${esc(eventWorkspaceStatus(event))}</p></div><div class="myEventActions"><button class="primary" data-continueevent="${esc(record.id)}">${eventWorkspaceStatus(event) === "Draft" ? "Continue Setup" : "Open Event"}</button><button class="soft" data-duplicateevent="${esc(record.id)}">Duplicate</button><button class="soft" data-archiveevent="${esc(record.id)}">${record.archived ? "Restore" : "Archive"}</button><button class="danger" data-deleteevent="${esc(record.id)}">${window.AwayTestPurge?.isTest(event.name)?"Delete TEST Permanently":"Delete"}</button></div></article>`;
+      return `<article class="myEventCard ${current ? "current" : ""} ${record.archived ? "archived" : ""}"><div class="myEventSummary"><small>${current ? "CURRENT EVENT" : record.archived ? "ARCHIVED" : eventWorkspaceStatus(event)}</small><h3>${esc(event.name || "Untitled Away Golf Event")}</h3><p>${event.date ? esc(formatEventDate(event.date)) : "Date not set"} · ${players} player${players === 1 ? "" : "s"} · ${esc(eventWorkspaceStatus(event))}</p></div><div class="myEventActions"><button class="primary" data-continueevent="${esc(record.id)}">${eventWorkspaceStatus(event) === "Draft" ? "Continue Setup" : "Open Event"}</button><button class="soft" data-duplicateevent="${esc(record.id)}">Duplicate</button><button class="soft" data-archiveevent="${esc(record.id)}">${record.archived ? "Restore" : "Archive"}</button><button class="danger" data-deleteevent="${esc(record.id)}">Delete</button></div></article>`;
     }).join("");
     $("#modalContent").innerHTML = `<div class="myEventsHead"><div><small>ORGANISER WORKSPACE</small><h2>My Events</h2><p>These organiser events are saved on this device only. Changes made on another phone, tablet or PC do not remove this device's saved copies.</p></div><div class="myEventsHeadActions"><button class="primary" id="newEventFromWorkspace">+ New Event</button><button class="soft" id="closeMyEvents">Close</button></div></div><div class="myEventList">${cards || '<div class="card"><p>No events have been saved yet.</p></div>'}</div>`;
     $("#modalShade").classList.add("open");
     $("#closeMyEvents").onclick = () => $("#modalShade").classList.remove("open");
-    $("#newEventFromWorkspace").onclick = () => { $("#modalShade").classList.remove("open"); chooseAwayNewEventPlayers(); };
+    $("#newEventFromWorkspace").onclick = () => { $("#modalShade").classList.remove("open"); openWizard(); };
     $$('[data-continueevent]').forEach((button) => button.onclick = () => continueWorkspaceEvent(button.dataset.continueevent));
     $$('[data-duplicateevent]').forEach((button) => button.onclick = () => duplicateWorkspaceEvent(button.dataset.duplicateevent));
     $$('[data-archiveevent]').forEach((button) => button.onclick = () => toggleWorkspaceArchive(button.dataset.archiveevent));
@@ -4403,7 +4030,7 @@
   }
   async function applyOrganiserBackup(payload, preserveCurrent = true) {
     const imported = validateOrganiserBackup(payload);
-    if (preserveCurrent) localStorage.setItem(PRE_IMPORT_BACKUP_KEY, JSON.stringify(expiringSafetyBackup(organiserBackupPayload())));
+    if (preserveCurrent) localStorage.setItem(PRE_IMPORT_BACKUP_KEY, JSON.stringify(organiserBackupPayload()));
     closeCloudConnection();
     await releaseRoundWakeLock();
     workspaceShrinkAuthorised = true;
@@ -4558,90 +4185,14 @@
     $("#ownerAccountDone").onclick = () => $("#modalShade").classList.remove("open");
     input.focus();
   }
-  function importFourballHistory(payload) {
-    if (payload?.format !== "Away Golf 4BBB History" || !Array.isArray(payload.events) || !payload.events.length)
-      throw new Error("Choose an Away Golf 4BBB history file.");
-    const previousPlayers = store.players;
-    const players = previousPlayers.map((person) => ({
-      ...person,
-      awayGolfEventsPlayed: [...(person.awayGolfEventsPlayed || [])],
-    }));
-    const seenEvents = new Set();
-    let added = 0;
-    for (const event of payload.events) {
-      if (!event?.course?.trim() || !/^\d{4}-\d{2}(-\d{2})?$/.test(event.date) ||
-          !Array.isArray(event.pairs) || !event.pairs.length)
-        throw new Error("Each event needs a course, a date and at least one pair.");
-      const key = `4bbb-import|${event.course.trim().toLowerCase()}|${event.date}`;
-      if (seenEvents.has(key)) throw new Error(`Duplicate event for ${event.course}.`);
-      seenEvents.add(key);
-      const seenPlayers = new Set();
-      for (const pair of event.pairs) {
-        if (!Array.isArray(pair) || pair.length !== 2)
-          throw new Error(`Each pair at ${event.course} needs two player names.`);
-        const people = pair.map((name) => {
-          const matches = players.filter((person) => !person.system && person.name === name);
-          if (matches.length !== 1) throw new Error(`Could not uniquely match ${name} on this device.`);
-          if (seenPlayers.has(matches[0].id)) throw new Error(`${name} is listed twice at ${event.course}.`);
-          seenPlayers.add(matches[0].id);
-          return matches[0];
-        });
-        const coveredByBaseline = event.course === "The Ridge" && event.date === "2026-09" &&
-          store.historyBaseline?.id === "federal-ridge-2026-v1";
-        const matchingEntries = people.map((person) => person.awayGolfEventsPlayed.find(
-          (entry) => entry.date?.startsWith(event.date) &&
-            entry.courses?.toLowerCase() === event.course.trim().toLowerCase(),
-        ));
-        for (const [index, person] of people.entries()) {
-          const partner = people[1 - index];
-          const entries = person.awayGolfEventsPlayed;
-          if (entries.some((entry) => entry.importKey === key)) continue;
-          const existing = matchingEntries[index];
-          const partners = [...new Set([...(existing?.partners || []), partner.name])];
-          const entry = {
-            ...existing,
-            key: existing?.key || key,
-            importKey: key,
-            date: existing?.date || event.date,
-            courses: event.course.trim(),
-            partners,
-            importedPartnerId: String(partner.id),
-            includeInDrawHistory: !matchingEntries.some(Boolean) && !coveredByBaseline,
-          };
-          if (existing) entries[entries.indexOf(existing)] = entry;
-          else entries.push(entry);
-          added++;
-        }
-      }
-    }
-    if (!added) return 0;
-    store.players = players;
-    if (!writeLocalStore()) {
-      store.players = previousPlayers;
-      throw new Error("The device could not save the history.");
-    }
-    return added;
-  }
   function openOrganiserBackup() {
     let safety = null;
     try { safety = JSON.parse(localStorage.getItem(PRE_IMPORT_BACKUP_KEY) || "null"); } catch (_) {}
     const activeCount = store.players.filter((p) => p.rosterActive !== false).length,
       courseCount = store.courses.length;
-    $("#modalContent").innerHTML = `<h2>Organiser Backup</h2><p>Move your complete planning setup between the Windows folder, desktop app and tablet—or keep an emergency copy.</p><div class="backupSummary"><div><small>PLAYERS</small><b>${activeCount}</b></div><div><small>COURSES</small><b>${courseCount}</b></div><div><small>CURRENT EVENT</small><b>${esc(store.event?.name || "None")}</b></div></div><div class="backupActions"><button class="primary" id="exportOrganiserBackup">Download Backup File</button><label class="backupImportLabel">Import Backup File<input type="file" id="importOrganiserBackup" accept="application/json,.json"></label>${safety ? '<button class="soft" id="undoOrganiserImport">Undo Last Import</button>' : ""}<label class="backupImportLabel">Import 4BBB History<input type="file" id="importFourballHistory" accept="application/json,.json"></label><button class="soft" id="closeOrganiserBackup">Close</button></div><p class="backupSafetyNote"><b>Safe import:</b> Away Golf automatically keeps a copy of the setup currently on this device before replacing it. Online published events and join codes are deliberately not transferred.</p>`;
+    $("#modalContent").innerHTML = `<h2>Organiser Backup</h2><p>Move your complete planning setup between the Windows folder, desktop app and tablet—or keep an emergency copy.</p><div class="backupSummary"><div><small>PLAYERS</small><b>${activeCount}</b></div><div><small>COURSES</small><b>${courseCount}</b></div><div><small>CURRENT EVENT</small><b>${esc(store.event?.name || "None")}</b></div></div><div class="backupActions"><button class="primary" id="exportOrganiserBackup">Download Backup File</button><label class="backupImportLabel">Import Backup File<input type="file" id="importOrganiserBackup" accept="application/json,.json"></label>${safety ? '<button class="soft" id="undoOrganiserImport">Undo Last Import</button>' : ""}<button class="soft" id="closeOrganiserBackup">Close</button></div><p class="backupSafetyNote"><b>Safe import:</b> Away Golf automatically keeps a copy of the setup currently on this device before replacing it. Online published events and join codes are deliberately not transferred.</p>`;
     $("#modalShade").classList.add("open");
     $("#exportOrganiserBackup").onclick = () => downloadOrganiserBackup(organiserBackupPayload());
-    $("#importFourballHistory").onchange = async (event) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
-      try {
-        const added = importFourballHistory(JSON.parse(await file.text()));
-        alert(added ? `Added ${added} player event records.` : "This history is already on this device.");
-      } catch (error) {
-        alert("4BBB history could not be imported. " + (error.message || error));
-      } finally {
-        event.target.value = "";
-      }
-    };
     $("#importOrganiserBackup").onchange = async (event) => {
       const file = event.target.files?.[0];
       if (!file) return;
@@ -4908,6 +4459,10 @@
         setCloudMessage(error.code==="GOLF_CONFLICT"?"Saved copies need organiser review":"Card accepted · local copy retained");
         return false;
       }
+      if(AwayCloud.isOrganiserAccessError?.(error)){
+        setCloudMessage("Organiser access needed — sign in through Groups & Organiser Accounts, then retry");
+        return false;
+      }
       if (error.code === "AWAY_AUTH_EXPIRED")
         setCloudMessage("Scores safe on phone · secure connection retrying");
       else
@@ -4921,16 +4476,325 @@
       return false;
     }
   }
+  function formatStrokeOrganiserPhone(value) {
+    const phone = String(value ?? "").trim();
+    const digits = phone.replace(/\D/g, "").replace(/^61(?=\d{9}$)/, "0");
+    return /^\+?[\d\s().\-–—]+$/.test(phone) && digits.length === 10
+      ? digits.replace(/^(\d{4})(\d{3})(\d{3})$/, "$1 $2 $3")
+      : phone;
+  }
+
+  function strokeOrganiserComplete(contact) {
+    const {name, phone, email} = contact || {};
+    return Boolean(name?.trim() && /\d/.test(phone || "") && /^[^\s@,<>;]+@[^\s@,<>;]+\.[^\s@,<>;]+$/.test(email || ""));
+  }
+
+  function strokeOrganiserFields() {
+    const contact = W.event.organiserInformation || {};
+    return `<fieldset class="strokeOrganiserDetails">
+      <legend>Organiser must sign in to open Event Planning</legend>
+      <div class="strokeOrganiserRow">
+        <div class="strokeOrganiserNameControl">
+          <label for="weOrganiserName">Name</label>
+          <div class="strokeOrganiserNameInput">
+            <input id="weOrganiserName" maxlength="100" autocomplete="name" required value="${esc(contact.name||"")}">
+            <button type="button" class="soft" id="weOrganiserChoicesButton" aria-label="Choose saved organiser" aria-expanded="false" aria-controls="weOrganiserChoices" disabled>▾</button>
+          </div>
+          <div class="strokeOrganiserChoices" id="weOrganiserChoices" hidden></div>
+        </div>
+        <label>Phone<input id="weOrganiserPhone" type="tel" maxlength="60" autocomplete="tel" required value="${esc(formatStrokeOrganiserPhone(contact.phone))}"></label>
+        <label>Email<input id="weOrganiserEmail" type="email" maxlength="254" autocomplete="email" required value="${esc(contact.email||"")}"></label>
+        <div class="strokeOrganiserActions">
+          <button type="button" class="soft" id="weOrganiserSave" disabled>Save details</button>
+          <button type="button" class="soft" id="weOrganiserDelete" disabled>Delete details</button>
+        </div>
+      </div>
+      <p id="weOrganiserHelp">Enter a name, phone number and valid email to start planning.</p>
+      <p id="weOrganiserStatus" role="status"></p>
+    </fieldset>`;
+  }
+
+  function bindStrokeOrganiserFields() {
+    const editor = W;
+    const name = $("#weOrganiserName"), phone = $("#weOrganiserPhone"), email = $("#weOrganiserEmail");
+    const chooser = $("#weOrganiserChoicesButton"), choices = $("#weOrganiserChoices");
+    const saveDetails = $("#weOrganiserSave"), deleteDetails = $("#weOrganiserDelete");
+    const status = $("#weOrganiserStatus");
+    const directory = window.AwayCloud?.organiserDirectory;
+    let contacts = editor.organiserDirectoryContacts || null, busy = false;
+    const sameName = (first, second) => first.trim().toLowerCase() === second.trim().toLowerCase();
+    const selectedContact = () => contacts?.find(row => row.id === editor.organiserDirectoryId && sameName(row.name,name.value));
+    const isCurrent = () => W === editor && name.isConnected;
+    const toggle = open => {
+      choices.hidden = !open;
+      chooser.setAttribute("aria-expanded", String(open));
+    };
+    const refresh = () => {
+      const complete = strokeOrganiserComplete(readOrganiserContact("weOrganiser"));
+      $("#weStrokePlanning").disabled = !complete;
+      $("#weOrganiserHelp").hidden = complete;
+      chooser.disabled = busy || !contacts;
+      saveDetails.disabled = busy || !contacts || !complete;
+      deleteDetails.disabled = busy || !selectedContact();
+    };
+    const chooseContact = row => {
+      editor.organiserDirectoryId = row?.id || null;
+      name.value = row?.name || "";
+      phone.value = formatStrokeOrganiserPhone(row?.phone);
+      email.value = row?.email || "";
+      editor.event.organiserInformation = readOrganiserContact("weOrganiser");
+      toggle(false);
+      refresh();
+      name.focus();
+    };
+    chooser.onclick = () => {
+      if (!choices.hidden) return toggle(false);
+      choices.replaceChildren(...[...contacts,null].map(row => {
+        const duplicate = row && contacts.some(other => other.id !== row.id && other.name === row.name);
+        const label = row ? row.name + (duplicate ? " · " + (row.email || row.phone) : "") : "Enter a new organiser";
+        const button = Object.assign(document.createElement("button"),{type:"button",className:"soft",textContent:label});
+        button.onclick = () => chooseContact(row);
+        return button;
+      }));
+      toggle(true);
+      choices.querySelector("button")?.focus();
+    };
+    choices.onkeydown = event => {
+      if (event.key === "Escape") {
+        toggle(false);
+        chooser.focus();
+      }
+    };
+    name.oninput = () => { toggle(false); refresh(); };
+    email.oninput = refresh;
+    phone.oninput = () => {
+      if (phone.selectionStart === phone.value.length) phone.value = formatStrokeOrganiserPhone(phone.value);
+      refresh();
+    };
+    phone.onblur = () => { phone.value = formatStrokeOrganiserPhone(phone.value); refresh(); };
+    const run = async action => {
+      busy = true;
+      refresh();
+      try { await action(); }
+      catch (error) { if (isCurrent()) status.textContent = error.message; }
+      finally { busy = false; if (isCurrent()) refresh(); }
+    };
+    saveDetails.onclick = () => void run(async () => {
+      const details = readOrganiserContact("weOrganiser");
+      if (!strokeOrganiserComplete(details)) return;
+      const row = await directory("save",selectedContact()?.id,details);
+      if (!isCurrent()) return;
+      contacts = editor.organiserDirectoryContacts = [...contacts.filter(contact => contact.id !== row.id),row].sort((a,b) => a.name.localeCompare(b.name,"en-AU"));
+      chooseContact(row);
+      status.textContent = "Organiser details saved.";
+    });
+    deleteDetails.onclick = () => {
+      const row = selectedContact();
+      if (!row || !confirm(`Delete saved organiser details for ${row.name}?`)) return;
+      void run(async () => {
+        await directory("delete",row.id);
+        if (!isCurrent()) return;
+        contacts = editor.organiserDirectoryContacts = contacts.filter(contact => contact.id !== row.id);
+        chooseContact(null);
+        status.textContent = "Saved organiser details deleted.";
+      });
+    };
+    refresh();
+    if (!contacts && directory && window.GES_PLANNER_CONTEXT?.group?.id) void run(async () => {
+      contacts = editor.organiserDirectoryContacts = await directory("list");
+      if (!isCurrent() || editor.organiserDirectoryId) return;
+      const details = readOrganiserContact("weOrganiser");
+      editor.organiserDirectoryId = contacts.find(row => row.name === details.name && row.email === details.email &&
+        formatStrokeOrganiserPhone(row.phone) === details.phone)?.id || null;
+    });
+  }
+
+  function organiserContactFields(contact = {}, prefix) {
+    return `<div class="organiserContactFields">
+      <label>Name<input id="${prefix}Name" maxlength="100" autocomplete="name" value="${esc(contact.name||'')}"></label>
+      <label>Phone<input id="${prefix}Phone" type="tel" maxlength="60" autocomplete="tel" value="${esc(contact.phone||'')}"></label>
+      <label>Email<input id="${prefix}Email" type="email" maxlength="254" autocomplete="email" value="${esc(contact.email||'')}"></label>
+    </div>`;
+  }
+  function readOrganiserContact(prefix) {
+    return {
+      name: $('#'+prefix+'Name').value.trim(),
+      phone: prefix === "weOrganiser" && globalThis.window?.GES_ACCOUNT_CONFIG
+        ? formatStrokeOrganiserPhone($('#'+prefix+'Phone').value)
+        : $('#'+prefix+'Phone').value.trim(),
+      email: $('#'+prefix+'Email').value.trim()
+    };
+  }
+  async function savePublishedOrganiserContact(eventId,organiser) {
+    if (!organiser || !Object.values(organiser).some(Boolean)) return;
+    try {
+      await AwayCloud.strokeInvitationRequest({action:'invitation_contact',eventId,command:{organiser}});
+    } catch(error) {
+      console.warn('Save the organiser details in Player Invitations before sending.',error.message);
+    }
+  }
+  async function openStrokePlayerInvitations(connection) {
+    const dialog = $('#modalContent');
+    dialog.innerHTML = '<h2>Player Invitations</h2><p role="status" id="awayInviteStatus">Preparing invitations…</p><div id="awayInvitePanel"></div><button type="button" class="soft" id="awayInviteClose">Close</button>';
+    const panel = $('#awayInvitePanel');
+    const status = $('#awayInviteStatus');
+    const selection = {playerId:''};
+    $('#modalShade').classList.add('open');
+    $('#awayInviteClose').onclick = () => $('#modalShade').classList.remove('open');
+    const request = (action,command) => AwayCloud.strokeInvitationRequest({
+      action,eventId:connection.eventId,...(command!==undefined ? {command} : {})
+    });
+    const current = () => store.cloud===connection && panel.isConnected;
+    async function refresh(message='') {
+      const preview=await request('invitation_preview');
+      if (!current()) return;
+      const {rows,delivery,pending,hostCourse,organiser,senderRole,senderReady,sender,messages,reviewId}=preview;
+      const ready=rows.filter(row=>row.email&&!row.sent).length;
+      const sent=rows.filter(row=>row.sent).length;
+      const missing=rows.length-ready-sent;
+      const simulated=delivery==='simulated';
+      const reviewEmails=pending?messages:rows.map(row=>({
+        ...row,to:row.email
+      }));
+      status.textContent=message || (simulated?'Staging simulates delivery. No email is sent.':
+        delivery==='unconfigured'?'An approved sender is required before invitations can be sent.':'');
+      panel.innerHTML=`
+        <p>${ready} ready · ${sent} ${simulated?'simulated':'sent'} · ${missing} missing email</p>
+        <fieldset><legend>Invitation sender</legend>
+          <p><strong>Host course</strong> ${esc(hostCourse)}</p>
+          ${!pending&&sender.preferred?`<p><strong>${esc(sender.source)}</strong> ${esc(sender.preferred)}</p>`:''}
+          <p><strong>From</strong> ${esc(sender.from||'Verified sender required for live email')}</p>
+          ${sender.replyTo?`<p><strong>Reply-To</strong> ${esc(sender.replyTo)}</p>`:''}
+          <label>Sender and replies<select id="awayInviteSenderRole" ${pending?'disabled':''}>
+            <option value="club" ${senderRole==='club'?'selected':''}>The Club</option>
+            <option value="organiser" ${senderRole==='organiser'?'selected':''}>The Organiser</option>
+          </select></label>
+          ${!senderReady?`<p class="hint">${senderRole==='organiser'?'Enter an organiser email to send invitations.':'Add a Pro Shop or Club email in the host course details or choose The Organiser.'}</p>`:''}
+          <details ${!senderReady&&senderRole==='organiser'?'open':''}><summary>Organiser information</summary>
+            <form id="awayInviteSender">
+              ${organiserContactFields(organiser,'awayInviteOrganiser')}
+              <button type="submit" class="soft" ${pending?'disabled':''}>Save organiser information</button>
+            </form>
+          </details>
+        </fieldset>
+        <details><summary>Edit player email addresses</summary>
+          <form id="awayInviteAddresses">${rows.map(row=>`<label>${esc(row.name)}${row.division?' · '+esc(row.division):''}
+            <input type="email" maxlength="254" data-invite-player="${esc(row.playerId)}" value="${esc(row.email)}" ${row.sent||pending?'disabled':''}></label>`).join('')}
+            <button class="soft" type="submit" ${pending?'disabled':''}>Save email addresses</button>
+          </form>
+        </details>
+        <button type="button" class="primary" id="awayInviteReview" aria-controls="awayInviteReviewPanel" aria-expanded="false" ${!reviewEmails.length?'disabled':''}>Review Invitations</button>
+        <fieldset id="awayInviteReviewPanel" hidden><legend>Review player invitations</legend>
+          <p>${messages.length
+            ? `Preview any player’s email below. ${pending?'Check and retry the existing batch for':'This sends invitations to'} all ${messages.length} ${messages.length===1?'player':'players'} in the batch.`
+            : 'No invitations are ready to send. You can still preview an email below.'}</p>
+          <div class="rowBtns">
+            <button type="button" class="primary" id="awayInviteSend" ${!messages.length||!senderReady||delivery==='unconfigured'?'disabled':''}>
+              ${pending?'Check and Retry Invitation Send':simulated?'Simulate Sending All Player Invitations':'Send All Player Invitations'}
+            </button>
+            <button type="button" class="soft" id="awayInviteCancelReview">Back</button>
+          </div>
+          <label>Player email<select id="awayInvitePlayer">${reviewEmails.map(mail=>{
+            const row=rows.find(item=>item.playerId===mail.playerId);
+            return `<option value="${esc(mail.playerId)}">${esc(row?.name||mail.to)}${row?.division?` · ${esc(row.division)}`:''}</option>`;
+          }).join('')}</select></label>
+          <pre id="awayInvitePreview" class="strokeInvitePreviewHeaders"></pre>
+          <iframe id="awayInviteEmail" class="strokeInviteEmail" title="Stroke Play invitation preview" referrerpolicy="no-referrer" sandbox="allow-popups allow-popups-to-escape-sandbox" hidden></iframe>
+
+        </fieldset>`;
+      const selector=$('#awayInvitePlayer'),send=$('#awayInviteSend'),addresses=$('#awayInviteAddresses');
+      const review=$('#awayInviteReview'),reviewPanel=$('#awayInviteReviewPanel');
+      const senderForm=$('#awayInviteSender'),roleSelect=$('#awayInviteSenderRole');
+      const toggleReview=open=>{
+        reviewPanel.hidden=!open;
+        review.setAttribute('aria-expanded',String(open));
+      };
+      review.onclick=()=>{toggleReview(true);selector.focus();};
+      $('#awayInviteCancelReview').onclick=()=>{toggleReview(false);review.focus();};
+      async function saveContact(update) {
+        const saveButton=senderForm.querySelector("button");
+        roleSelect.disabled=true;
+        saveButton.disabled=true;
+        review.disabled=true;
+        toggleReview(false);
+        try {
+          await request('invitation_contact',update);
+          if (update.organiser && current()) {
+            store.event.organiserInformation=update.organiser;
+            writeLocalStore();
+          }
+          await refresh('Invitation contact saved.');
+        } catch(error) {
+          if(current()){
+            status.textContent=error.message;
+            roleSelect.value=senderRole;
+            review.disabled=!reviewEmails.length;
+          }
+        } finally { roleSelect.disabled=false; saveButton.disabled=false; }
+      }
+      roleSelect.onchange=()=>void saveContact({sender:roleSelect.value});
+      senderForm.onsubmit=event=>{
+        event.preventDefault();
+        void saveContact({organiser:readOrganiserContact('awayInviteOrganiser')});
+      };
+      selector.value=reviewEmails.some(mail=>mail.playerId===selection.playerId)?selection.playerId:
+        messages[0]?.playerId||reviewEmails[0]?.playerId||'';
+      selector.onchange=()=>{
+        selection.playerId=selector.value;
+        const mail=reviewEmails.find(item=>item.playerId===selection.playerId);
+        $('#awayInvitePreview').textContent=mail?[
+          'To: '+(mail.to||'No email address saved'),'From: '+(sender.from||'Verified sender required for live email'),
+          ...(sender.replyTo?['Reply-To: '+sender.replyTo]:[]),'Subject: '+mail.subject,
+          ...(!mail.html?['',mail.text]:[])
+        ].join('\n'):'';
+        const frame = $('#awayInviteEmail');
+        frame.hidden = !mail?.html;
+        frame.srcdoc = mail?.html || '';
+      };
+      selector.onchange();
+      addresses.oninput=()=>{review.disabled=true;toggleReview(false);};
+      addresses.onsubmit=async event=>{
+        event.preventDefault();
+        const updates=Object.fromEntries([...addresses.querySelectorAll('input:not(:disabled)')]
+          .filter(field=>field.value!==field.defaultValue).map(field=>[field.dataset.invitePlayer,field.value]));
+        if (!Object.keys(updates).length) { review.disabled=!reviewEmails.length; return; }
+        const save=addresses.querySelector('button');
+        save.disabled=true;
+        try {
+          await request('invitation_addresses',updates);
+          await refresh('Email addresses saved.');
+        } catch(error) { if(current())status.textContent=error.message; }
+        finally { save.disabled=false; }
+      };
+      send.onclick=async ()=>{
+        if (reviewPanel.hidden) return;
+        send.disabled=true;
+        status.textContent=simulated?'Simulating delivery…':'Submitting invitations…';
+        try {
+          const result=await request('send_player_invitations',{reviewId});
+          await refresh(simulated?`${result.count} invitations simulated. No email was sent.`:
+            `${result.count} invitations accepted by the email provider.`);
+        } catch(error) {
+          try { await refresh(error.message); }
+          catch (_) { if(current()){status.textContent=error.message;send.disabled=false;} }
+        }
+      };
+    }
+    try { await refresh(); }
+    catch(error) { if(current())status.textContent=error.message; }
+  }
+
   function renderCloudPanel() {
     const host = $("#cloudPanel"),
       head = $("#cloudHeader");
     if (!host || !head) return;
-    if(window.AWAY_REVIEW_BUILD){head.textContent="Development review";host.innerHTML="<p>Event setup saves on this device. Publish a Match Play draw to the connected test for shared scoring.</p>";return;}
     head.textContent = cloudReady
       ? navigator.onLine
         ? "Cloud connected"
         : "Offline mode"
       : "Connecting…";
+    if (/Organiser access needed/.test(cloudMessage)) head.textContent="Sign-in required";
+    else if (/Sync delayed|Cloud refresh delayed/.test(cloudMessage)) head.textContent="Sync delayed";
     head.classList.toggle("offline", !navigator.onLine);
     if (store.event?.testMode) {
       head.textContent = "Local test mode";
@@ -4946,16 +4810,14 @@
       host.innerHTML = `<div class="cancelledEventCard"><small>CANCELLED EVENT</small><h3>${esc(store.event.name || "Away Golf Event")}</h3><p>This event is closed. Players cannot join or enter further scores.</p></div>`;
       return;
     }
-    if (store.event?.eventType === "matchplay" && awayMatchplayEnabled()) {
-      renderAwayMatchplayControls(host);
-      return;
-    }
     const retryNeeded = /delayed|offline/i.test(cloudMessage),
       retryButton = retryNeeded
         ? `<button class="soft" id="retryCloud" ${cloudBusy ? "disabled" : ""}>Retry Sync</button>`
         : "";
     if (store.cloud?.role === "organiser" && store.cloud.eventId) {
-      const connections = (store.cloudPlayers || []).filter((x) => x.joined),
+      const connectedRoster=(store.cloudPlayers||[]).filter(x=>!withdrawnFromEvent(x.playerId)),
+        openingDay=Math.min(store.event.days||1,store.event.liveControlDay||store.event.activeGroupDay||1),
+        connections = connectedRoster.filter((x) => x.joined),
         guest = isGuestOrganiser(),
         scoringStarted = Array.from(
           { length: store.event?.days || 1 },
@@ -4964,7 +4826,12 @@
         finalUpdateSent = Boolean(
           store.event?.locked && store.event?.finalUpdateCloudSentAt,
         );
-      host.innerHTML = `<div class="organiserModeBanner"><b>${guest ? "Guest Organiser — this event only" : "This device is in Organiser Mode"}</b><button class="soft" id="leaveOrganiserMode">${guest ? "Leave Guest Event" : "Leave Organiser Mode and Join as a Player"}</button></div><div class="cloudPanelHead"><div><small>${store.event?.locked ? "ALL SET — FINAL EVENT" : "EVENT PREVIEW"}</small><h3>${esc(store.event?.name || "Away Golf Event")}</h3></div><span class="cloudState">${esc(cloudMessage)}</span></div><div class="joinCodeDisplay"><span>PLAYER JOIN CODE</span><b>${esc(store.cloud.joinCode || "——")}</b></div><div class="cloudActions"><button class="${finalUpdateSent ? "finalUpdateSent" : "primary"}" id="updateCloudEvent" ${cloudBusy ? "disabled" : ""}>${finalUpdateSent ? "Final Update Sent ✓" : store.event?.locked ? "Send All Set — Final Update" : "Share Preview Changes"}</button><button class="soft" id="updateGaHandicaps" ${cloudBusy || scoringStarted ? "disabled" : ""}>${scoringStarted ? "GA Handicaps Locked — Scoring Started" : "Update GA Handicaps"}</button><button class="soft" id="retryCloud" ${cloudBusy ? "disabled" : ""}>${retryNeeded ? "Retry Sync" : "Refresh Scores"}</button>${guest ? "" : `<button class="soft" id="guestOrganiserInvite" ${cloudBusy ? "disabled" : ""}>Delegate This Event</button><button class="soft" id="organiserTabletCode" ${cloudBusy ? "disabled" : ""}>Connect Organiser Tablet</button>`}<button class="soft" id="reviewSafeCopies">Review Saved Copies</button><button class="soft" id="resetCloudPlayers" ${cloudBusy || !connections.length ? "disabled" : ""}>Release All Phones</button></div><div class="connectedPlayers"><div><b>Connected Players</b><span>${connections.length} of ${(store.cloudPlayers || []).length} joined</span></div>${connections.map((x) => `<div class="connectedPlayer"><span><i></i>${esc(x.name)}</span><button class="soft" data-releaseplayer="${esc(x.playerId)}" ${cloudBusy ? "disabled" : ""}>Release Phone</button></div>`).join("") || '<p class="hint">No players have joined yet.</p>'}</div><div class="connectedSpectators"><b>Spectators watching this event</b><span>${+(store.cloudSpectatorCount || 0)}</span></div>`;
+      host.innerHTML = `<div class="organiserModeBanner"><b>${guest ? "Guest Organiser — this event only" : "This device is in Organiser Mode"}</b><button class="soft" id="leaveOrganiserMode">${guest ? "Leave Guest Event" : "Leave Organiser Mode and Join as a Player"}</button></div><div class="cloudPanelHead"><div><small>${store.event?.locked ? "ALL SET — FINAL EVENT" : "EVENT PREVIEW"}</small><h3>${esc(store.event?.name || "Away Golf Event")}</h3></div><span class="cloudState">${esc(cloudMessage)}</span></div><div class="joinCodeDisplay"><span>PLAYER JOIN CODE</span><b>${esc(store.cloud.joinCode || "——")}</b></div>${store.cloud.spectatorCode?`<div class="joinCodeDisplay"><span>SPECTATOR CODE</span><b>${esc(store.cloud.spectatorCode)}</b></div>`:""}<div class="cloudActions">${!guest&&store.cloud.spectatorCode&&AwayCloud.strokeInvitationRequest?'<button class="soft" id="strokePlayerInvitations">Player Invitations</button>':''}<button class="${finalUpdateSent ? "finalUpdateSent" : "primary"}" id="updateCloudEvent" ${cloudBusy ? "disabled" : ""}>${finalUpdateSent ? "Final Update Sent ✓" : store.event?.locked ? "Send All Set — Final Update" : "Share Preview Changes"}</button><button class="soft" id="updateGaHandicaps" ${cloudBusy || scoringStarted ? "disabled" : ""}>${scoringStarted ? "Hcps Locked — Scoring Started" : "Update Hcps"}</button><button class="soft" id="retryCloud" ${cloudBusy ? "disabled" : ""}>${retryNeeded ? "Retry Sync" : "Refresh Scores"}</button>${guest ? "" : `<button class="soft" id="guestOrganiserInvite" ${cloudBusy ? "disabled" : ""}>Delegate This Event</button><button class="soft" id="organiserTabletCode" ${cloudBusy ? "disabled" : ""}>Connect Organiser Tablet</button>`}<button class="soft" id="reviewSafeCopies">Review Saved Copies</button><button class="soft" id="resetCloudPlayers" ${cloudBusy || !connections.length ? "disabled" : ""}>Release All Phones</button>${store.event.locked&&!store.event.cancelledRounds?.["day"+openingDay]&&!scoringIsOpen(openingDay)?'<button class="soft" id="openScoringFromEvent">Open Scoring Now</button>':""}</div><div class="connectedPlayers"><div><b>Connected Players</b><span>${connections.length} of ${connectedRoster.length} joined</span></div>${connections.map((x) => `<div class="connectedPlayer"><span><i></i>${esc(x.name)}</span><button class="soft" data-releaseplayer="${esc(x.playerId)}" ${cloudBusy ? "disabled" : ""}>Release Phone</button></div>`).join("") || '<p class="hint">No players have joined yet.</p>'}</div><div class="connectedSpectators"><b>Spectators watching this event</b><span>${+(store.cloudSpectatorCount || 0)}</span></div>`;
+      if($("#openScoringFromEvent"))$("#openScoringFromEvent").onclick=()=>{
+        const open=$("#openScoringNow");
+        if(open)open.click();
+      };
+      if ($("#strokePlayerInvitations")) $("#strokePlayerInvitations").onclick=()=>void openStrokePlayerInvitations(store.cloud);
       $("#updateCloudEvent").onclick = updateCloudEvent;
       $("#updateGaHandicaps").onclick = openPublishedGaHandicapUpdate;
       $("#retryCloud").onclick = syncCloudNow;
@@ -4992,7 +4859,7 @@
       $("#leaveSpectatorEvent").onclick = leavePlayerEvent;
       return;
     }
-    host.innerHTML = `<div class="cloudPanelHead"><div><small>SHARED EVENT</small><h3>Connect players' phones</h3></div><span class="cloudState">${esc(cloudMessage)}</span></div><div class="cloudActions">${store.event ? `<button class="primary" id="publishCloudEvent" ${cloudBusy ? "disabled" : ""}>${store.event.locked ? "Publish Final Event" : "Publish Event Preview"}</button><p class="hint">${store.event.locked ? "Publish the final locked details for scoring." : "Players can join now to see the provisional arrangements. Use the same code for the final update."}</p>` : ""}${retryButton}</div>${!store.event ? `<div class="organiserCopyNotice"><b>Looking for an event you already published?</b><span>Reopen the same Away Golf browser tab or app copy that was used to create the event. Your organiser event will reopen automatically there.</span><span>The player joining code is for players only and cannot recover organiser control in a different browser or app copy.</span></div>` : ""}<form class="joinEventRow" id="joinEventForm"><input id="joinCode" maxlength="6" autocapitalize="characters" inputmode="text" enterkeyhint="go" placeholder="6-character event code"><button type="submit" class="primary" id="lookupCloudEvent" ${cloudBusy ? "disabled" : ""}>${cloudBusy ? "Finding Event…" : "Join as a Player"}</button></form><p class="panelJoinStatus ${/could not|too long|offline/i.test(cloudMessage) ? "error" : ""}" aria-live="polite">${esc(cloudBusy ? "Contacting Away Golf — please wait…" : /could not|too long/i.test(cloudMessage) ? cloudMessage + ". Check the code and internet connection, then try again." : "Enter the six-character code supplied by your organiser.")}</p>`;
+    host.innerHTML = `<div class="cloudPanelHead"><div><small>SHARED EVENT</small><h3>Connect players' phones</h3></div><span class="cloudState">${esc(cloudMessage)}</span></div><div class="cloudActions">${store.event ? `<button class="primary" id="publishCloudEvent">${store.event.locked ? "Publish Final Event" : "Publish Event Preview"}</button><p class="hint">${store.event.locked ? "Publish the final locked details for scoring." : "Players can join now to see the provisional arrangements. Use the same code for the final update."}</p>` : ""}${retryButton}</div>${!store.event ? `<div class="organiserCopyNotice"><b>Looking for an event you already published?</b><span>Reopen the same Away Golf browser tab or app copy that was used to create the event. Your organiser event will reopen automatically there.</span><span>The player joining code is for players only and cannot recover organiser control in a different browser or app copy.</span></div>` : ""}<form class="joinEventRow" id="joinEventForm"><input id="joinCode" maxlength="6" autocapitalize="characters" inputmode="text" enterkeyhint="go" placeholder="6-character event code"><button type="submit" class="primary" id="lookupCloudEvent" ${cloudBusy ? "disabled" : ""}>${cloudBusy ? "Finding Event…" : "Join as a Player"}</button></form><p class="panelJoinStatus ${/could not|too long|offline/i.test(cloudMessage) ? "error" : ""}" aria-live="polite">${esc(cloudBusy ? "Contacting Away Golf — please wait…" : /could not|too long/i.test(cloudMessage) ? cloudMessage + ". Check the code and internet connection, then try again." : "Enter the six-character code supplied by your organiser.")}</p>`;
     if ($("#publishCloudEvent"))
       $("#publishCloudEvent").onclick = publishCloudEvent;
     if ($("#retryCloud"))
@@ -5013,11 +4880,14 @@
     };
   }
   async function initialiseCloud() {
-    if(window.AWAY_REVIEW_BUILD){cloudReady=false;setCloudMessage("Development review — saves on this device");return;}
     try {
       await AwayCloud.ensureSignedIn();
       cloudReady = true;
       setCloudMessage("Secure connection ready");
+      if(window.GES_PARTICIPANT_ROUTE){
+        if(isPlayerDevice()||isSpectatorDevice()){await syncCloudNow();watchCloudEvent();}
+        return;
+      }
       await refreshOwnerAccount();
       void clearKnownFinishedStorage();
       void syncMasterCourses();
@@ -5109,29 +4979,49 @@
     const test=retainedTestEvent();
     if(test?.savedAt && Date.now()-test.savedAt>=TEST_STORAGE_RETENTION_MS)removeRetainedTestData(test);
   }
-  function renderAppStorage() {
-    if(typeof clearKnownFinishedStorage==="function")void clearKnownFinishedStorage();
-    expireDeviceSafetyBackups();
-    try { expireRetainedTestData(); }
-    catch (error) { console.warn("Old TEST-event storage could not be expired", error); }
-    const limited=isPlayerDevice() || isSpectatorDevice(),
-      saveDiagnostics=[
-        ...(window.AwayGolfLocalSaveDiagnostics?.() || []),
-        ...(GolfSafeCloud.storageDiagnostics?.() || []),
-      ];
+  let finishedStorageCheck=false;
+  async function clearKnownFinishedStorage(){
+    if(finishedStorageCheck||typeof AwayCloud==="undefined"||!AwayCloud.loadAcceptedEvent)return;
+    finishedStorageCheck=true;let changed=false;
+    try{
+      const ids=[...new Set([...GolfSafeCloud.storageRecords().map(row=>row.eventId),...Object.keys(store.closedEventRecoveries||{}),...(store.eventWorkspace||[]).flatMap(r=>[r.cloud?.eventId,r.event?.pastCloudEventId,r.event?.cloudEventId,r.event?.awardedResults?.eventId]).filter(Boolean)])];
+      if(AwayCloud.storageEventMetadata){
+        const metadata=window.AwayGolfStorageEventMetadata ||= {};
+        for(let offset=0;offset<ids.length;offset+=100){
+          const batch=await AwayCloud.storageEventMetadata(ids.slice(offset,offset+100));
+          for(const info of batch){
+            if(JSON.stringify(metadata[info.id])!==JSON.stringify(info)){metadata[info.id]=info;changed=true;}
+            if(info.finished){const retained=await AwayCloud.loadAcceptedEvent(info.id);clearFinishedEventCopies(info.id,retained?.event?.event_data?.event?.awardedResults?.retentionReceipt);changed=true;}
+            else if(info.status==='deleted'){
+              if(window.GES_STORAGE?.purgeMissingTestCopies&&!window.GES_STORAGE.purgeMissingTestCopies(info.id).protected){location.reload();return;}
+              if(GolfSafeCloud.discardDeletedEventCopies(info.id,String(store.cloud?.eventId||'')))changed=true;
+            }
+          }
+        }
+      }else{
+        for(const id of ids){try{const bundle=await AwayCloud.loadAcceptedEvent(id);if(bundle?.event?.event_data?.event?.awardedResults?.finishedAt){clearFinishedEventCopies(id);changed=true;}}catch(_){/* Unavailable events stay protected. */}}
+      }
+      if(changed){writeLocalStore();if(document.querySelector('.appStoragePage'))renderAppStorage();}
+    }catch(error){console.warn('Saved-event identification will retry',error);}
+    finally{finishedStorageCheck=false;}
+  }
+  function openAppStorage() {
+    expireRetainedTestData();
+    const limited=isPlayerDevice() || isSpectatorDevice();
     const rows=GolfSafeCloud.storageRecords(),panel=$("#modalContent"),retainedTest=retainedTestEvent();
     const closedRecoveries=Object.entries(store.closedEventRecoveries||{});
     const activeStorageEventId=String(store.cloud?.eventId||"");
     const retiredTestEventIds=[...new Set(rows.filter(row=>String(row.eventId)!==activeStorageEventId&&isTestEventName({name:window.AwayGolfStorageEventMetadata?.[row.eventId]?.name||rows.find(plan=>plan.eventId===row.eventId&&plan.kind==="event")?.name||row.name||""})).map(row=>String(row.eventId)).filter(Boolean))];
     const retiredTestRows=rows.filter(row=>retiredTestEventIds.includes(String(row.eventId)));
+    const waitingUploadCount=rows.filter(row=>row.status==="Waiting to upload").length,reviewCopyCount=rows.filter(row=>row.status==="Needs organiser review").length;
     const inventory=[];let total=0,exported=false;
-    const hasProtectedWork=rows.some(row=>row.pending || row.status.includes("review"));
+    const hasProtectedWork=closedRecoveries.length>0||rows.some(row=>row.pending || row.status.includes("review"));
     for(let i=0;i<localStorage.length;i++){
       const key=localStorage.key(i),value=localStorage.getItem(key)||"",bytes=2*(key.length+value.length);total+=bytes;
-      let label=key==="golfSafeSaves.v1"?"Score recovery — pending uploads and temporary online copies":key===AWAY_GOLF_WORKSPACE_JOURNAL_KEY?"Unpublished-plan recovery journal":key.startsWith("awayGolfCourseDraft:")?"Unfinished course edit — retained until master save":/PreImportBackup|PreDeviceClearBackup|PreCourseListImport|BeforeLeavingPlayerEvent|TestBackup|RidgeTestBackup/.test(key)?"Retained safety backup":/13$/.test(key)?"Current device data — players, courses and event workspace":/course/i.test(key)?"Course data":/auth|token|Connections/i.test(key)?"Sign-in and event connections":"App settings and saved information";
+      let label=key==="golfSafeSaves.v1"?"Local scorecard and plan recovery copies":/PreImportBackup|PreDeviceClearBackup|BeforeLeavingPlayerEvent|TestBackup|RidgeTestBackup/.test(key)?"Retained safety backup":/13$/.test(key)?"Players, courses and event workspace":/course/i.test(key)?"Course data":/auth|token|Connections/i.test(key)?"Sign-in and event connections":"App settings and saved information";
       if(label==="Retained safety backup"){
-        const kind=/PreCourseListImport/.test(key)?"Before course-list replacement":/PreImport/.test(key)?"Before import":/PreDeviceClear/.test(key)?"Before device cleanup":/BeforeLeaving/.test(key)?"Before leaving event":/Ridge/.test(key)?"Ridge test":"Earlier test";
-        try{const snapshot=JSON.parse(value);label+=" — "+kind+(snapshot.event?.name?" · "+snapshot.event.name:"")+(snapshot.savedAt?" · saved "+australianDate(snapshot.savedAt):"")+(snapshot.expiresAt?" · expires "+australianDate(snapshot.expiresAt):"");}catch{label+=" — "+kind+" (unreadable; protected)";}
+        const kind=/PreImport/.test(key)?"Before import":/PreDeviceClear/.test(key)?"Before device cleanup":/BeforeLeaving/.test(key)?"Before leaving event":/Ridge/.test(key)?"Ridge test":"Earlier test";
+        try{const snapshot=JSON.parse(value);label+=" — "+kind+(snapshot.event?.name?" · "+snapshot.event.name:"")+(snapshot.savedAt?" · "+australianDate(snapshot.savedAt):"");}catch{label+=" — "+kind+" (unreadable; protected)";}
       }
       const activeIds=[store.cloud?.eventId,store.event?.id].filter(Boolean);
       let testBackup=false;
@@ -5155,44 +5045,31 @@
     const mayDiscard=row=>Boolean(row.pending&&row.status==="Waiting to upload"&&(row.eventId!==store.cloud?.eventId||currentIsTest));
     const storageGroups=limited?[]:[...new Set(rows.map(row=>row.eventId))].map(id=>({id,details:window.AwayGolfStorageEventMetadata?.[id]})).filter(group=>group.id!==activeStorageEventId&&group.details?.name&&!isTestEventName(group.details.name)&&!group.details.finished&&['locked','complete','archived'].includes(group.details.status));
     const storageGroupHtml=storageGroups.length?`<section><h3>Events with retained copies</h3>${storageGroups.map(group=>`<article class="storageRecord"><b>${esc(group.details.name)}</b><p>${esc(australianDate(group.details.date))} · ${group.details.confirmed?'Results confirmed; finish this event to remove its recovery copies.':'This event has not been marked finished. Review its accepted final results after prize-giving.'}</p><button class="primary" data-storagefinish="${esc(group.id)}">Review Final Results and Finish Event</button>${group.details.status==="archived"&&group.details.confirmed&&!isGuestOrganiser()?` <button class="danger" data-storagediscardarchived="${esc(group.id)}">Remove Archived Event Copies from This Device</button>`:""}</article>`).join('')}</section>`:'';
-    panel.innerHTML=`<section class="appStoragePage"><h2>App Storage</h2><p>This browser’s local app data: <b>${size(total)}</b>. This is separate from the tablet’s total storage. The warning starts at 4 MB; it is an estimate, not a measured storage limit.</p><p>${limited?"This player-phone view safely identifies work waiting to upload. Old work and explicitly named TEST-event copies may be deliberately discarded.":"Cleanup removes local copies only. Your current genuine event, players, courses and cloud events are protected."}</p>${!limited&&saveDiagnostics.length?`<details class="storageDiagnostics"><summary>Local save diagnostics (${saveDiagnostics.length})</summary>${saveDiagnostics.map(item=>`<p><b>${esc(australianDateTime(item.at))} · ${esc(item.area)}</b><br>${esc(item.message)}</p>`).join("")}</details>`:""}${retainedTest?`<div class="storageTestCleanup"><b>${esc(retainedTest.name)}</b><p>This abandoned TEST-event copy is not required online. TEST data expires automatically 24 hours after leaving the event.</p><button class="danger" id="deleteRetainedTestData">Delete Test Data Now</button></div>`:""}${retiredTestRows.length?`<div class="storageTestCleanup"><b>Retired TEST-event data</b><p>${retiredTestRows.length} protected ${retiredTestRows.length===1?"copy belongs":"copies belong"} to a TEST event that is no longer open. Genuine events are not included.</p><button class="danger" id="deleteRetiredTestRecords">Remove Retired Test Data</button></div>`:""}<div class="rowBtns">${isSpectatorDevice()?"":'<button class="primary" id="storageExport">Download App Storage Backup</button>'}<button class="soft" id="storageRefresh">Refresh Storage</button><button class="soft" id="storageClose">Close</button></div><p id="storageMessage" role="status"></p><h3>Stored information</h3><table><thead><tr><th>Information</th><th>Space used</th><th>Action</th></tr></thead><tbody>${inventory.sort((a,b)=>b.bytes-a.bytes).map((r,index)=>`<tr><td>${esc(r.label)}</td><td>${size(r.bytes)}</td><td>${!limited&&r.removable?`<button class="soft" data-storagebackup="${index}" ${r.testBackup?"": "disabled"}>${r.testBackup?"Remove Test Backup":"Remove Backup Copy"}</button>`:"Protected"}</td></tr>`).join("")}</tbody></table>${storageGroupHtml}<h3>Saved cards and plans</h3><p>Waiting to upload means a local change has not yet been confirmed online. Genuine current-event cards remain protected.</p>${rows.map((row,index)=>`<article class="storageRecord"><b>${esc(label(row))}</b><p>${esc(row.status)} · ${size(row.bytes)}</p>${row.pending && row.status==="Waiting to upload"?`<button class="primary" data-storageretry="${index}" ${row.eventId!==store.cloud?.eventId?"disabled":""}>Retry Upload</button>${mayDiscard(row)?`<button class="danger" data-storagediscard="${index}">Discard This Unsent Copy</button>`:""}`:""}${!limited&&row.removable?`<button class="danger" data-storageremove="${index}">Remove Local Copy</button>`:`<span>Protected</span>`}</article>`).join("")||"<p>No saved card or plan copies.</p>"}<p>${limited?"Current genuine-event work cannot be deleted. TEST-event data requires two confirmations before it is discarded.":"Retained safety backups are included in the download above. Confirmed online copies expire after 30 days; abandoned TEST-event data expires after 24 hours."}</p></section>`;
+    panel.innerHTML=`<section class="appStoragePage"><h2>App Storage</h2><p>This browser’s local app data: <b>${size(total)}</b>. This is separate from the tablet’s total storage. The warning starts at 4 MB; it is an estimate, not a measured storage limit.</p><p>${limited?"This player-phone view safely identifies work waiting to upload. Old work and explicitly named TEST-event copies may be deliberately discarded.":"Cleanup removes local copies only. Your current genuine event, players, courses and cloud events are protected."}</p>${retainedTest?`<div class="storageTestCleanup"><b>${esc(retainedTest.name)}</b><p>This TEST-event copy stays on this device until you remove it. Reopening the TEST event can save copies again.</p><button class="danger" id="deleteRetainedTestData">Delete Test Data Now</button></div>`:""}${retiredTestRows.length?`<div class="storageTestCleanup"><b>Retired TEST-event data</b><p>${retiredTestRows.length} protected ${retiredTestRows.length===1?"copy belongs":"copies belong"} to a TEST event that is no longer open. Genuine events are not included.</p><button class="danger" id="deleteRetiredTestRecords">Remove Retired Test Data</button></div>`:""}<div class="rowBtns">${limited?"":'<button class="primary" id="storageExport">Download App Storage Backup</button>'}<button class="soft" id="storageRefresh">Refresh Storage</button><button class="soft" id="storageClose">Close</button></div><p id="storageMessage" role="status"></p><h3>Stored information</h3><table><thead><tr><th>Information</th><th>Space used</th><th>Action</th></tr></thead><tbody>${inventory.sort((a,b)=>b.bytes-a.bytes).map((r,index)=>`<tr><td>${esc(r.label)}</td><td>${size(r.bytes)}</td><td>${!limited&&r.removable?`<button class="soft" data-storagebackup="${index}" ${r.testBackup?"": "disabled"}>${r.testBackup?"Remove Test Backup":"Remove Backup Copy"}</button>`:"Protected"}</td></tr>`).join("")}</tbody></table>${storageGroupHtml}<h3>Saved cards and plans</h3><p><b>Waiting to upload: ${waitingUploadCount} · Needs organiser review: ${reviewCopyCount}</b><br>This section includes retained recovery copies. Only rows marked Waiting to upload are awaiting online confirmation. Genuine current-event cards remain protected.</p>${rows.map((row,index)=>`<article class="storageRecord"><b>${esc(label(row))}</b><p>${esc(row.status)} · ${size(row.bytes)}</p>${row.pending && row.status==="Waiting to upload"?`<button class="primary" data-storageretry="${index}" ${row.eventId!==store.cloud?.eventId?"disabled":""}>Retry Upload</button>${mayDiscard(row)?`<button class="danger" data-storagediscard="${index}">Discard This Unsent Copy</button>`:""}`:""}${!limited&&row.removable?`<button class="danger" data-storageremove="${index}">Remove Local Copy</button>`:`<span>Protected</span>`}</article>`).join("")||"<p>No saved card or plan copies.</p>"}<p>${limited?"Current genuine-event work cannot be deleted. TEST-event data requires two confirmations before it is discarded.":"Retained safety backups are included in the download above. Confirmed online recovery copies expire after 30 days. TEST-event copies stay on this device until removed; reopening the test can create new copies."}</p></section>`;
     $("#modalShade").classList.add("open");
     $("#storageClose").onclick=()=>$("#modalShade").classList.remove("open");
     $("#storageRefresh").onclick=openAppStorage;
-    if(!limited&&!isGuestOrganiser()){
-      panel.insertAdjacentHTML("beforeend",'<section><h3>Owner recovery cleanup</h3><p>Review resolved recovery copies and retired course backups older than 90 days. Past Events, scores and unresolved reviews are retained.</p><button class="soft" id="reviewServerRetention">Review Old Recovery Copies</button></section>');
-      $("#reviewServerRetention").onclick=async()=>{
-        const button=$("#reviewServerRetention");button.disabled=true;
-        try{
-          const preview=await AwayCloud.retentionCleanup(false),count=Object.values(preview.eligible||{}).reduce((n,v)=>n+Number(v||0),0);
-          if(!count){$("#storageMessage").textContent=`No resolved server copies are old enough for cleanup. ${preview.protectedReviews||0} unresolved review records remain protected.`;return;}
-          if(!confirm(`Remove ${count} resolved recovery copies or retired course backups older than 90 days?\n\nPast Events, scorecards, correction audit records and ${preview.protectedReviews||0} unresolved reviews will remain.`))return;
-          const result=await AwayCloud.retentionCleanup(true),removed=Object.values(result.eligible||{}).reduce((n,v)=>n+Number(v||0),0);
-          $("#storageMessage").textContent=`${removed} old recovery copies removed. Final results and unresolved reviews were retained.`;
-        }catch(error){$("#storageMessage").textContent=error.message||"Owner recovery cleanup could not be checked.";}
-        finally{button.disabled=false;}
-      };
-    }
-
     if(closedRecoveries.length){
-      panel.insertAdjacentHTML("beforeend",`<section><h3>Protected cards from closed events</h3>${closedRecoveries.map(([id,recovery])=>`<article class="storageRecord"><b>${esc(recovery.name)}</b><p>${recovery.sentAt?"Sent for organiser review. Check the result after the organiser reviews it.":"This phone kept an unsent card when the event closed."}</p><button class="primary" data-reviewclosedcopy="${esc(id)}">Send / Check Organiser Review</button></article>`).join("")}</section>`);
+      panel.insertAdjacentHTML("beforeend",`<section><h3>Protected cards from closed events</h3>${closedRecoveries.map(([id,recovery])=>`<article class="storageRecord"><b>${esc(recovery.name)}</b><p>Saved on this phone until online review is confirmed.</p><button class="primary" data-reviewclosedcopy="${esc(id)}">Send / Check Organiser Review</button></article>`).join("")}</section>`);
       $$("[data-reviewclosedcopy]").forEach(button=>button.onclick=async()=>{
         const id=button.dataset.reviewclosedcopy,recovery=store.closedEventRecoveries?.[id];if(!recovery)return;
         button.disabled=true;
         try{
           const result=await AwayCloud.retainClosedEventCopies(id,recovery.rounds||[]);
-          if(!result.retained){delete store.closedEventRecoveries[id];GolfSafeCloud.discardEventCopies(id);}
-          else {recovery.sentAt=new Date().toISOString();recovery.retained=result.retained;}
-          writeLocalStore();openAppStorage();$("#storageMessage").textContent=result.retained?"The organiser can now review this card in Past Events → Review Saved Copies.":"The reviewed online card is confirmed. Its temporary phone recovery copy was removed.";
+          if(!result.retained){
+            delete store.closedEventRecoveries[id];
+            if(writeLocalStore()===false){store.closedEventRecoveries[id]=recovery;throw Error("The review receipt was not saved on this phone. Your recovery copy is retained.");}
+            GolfSafeCloud.discardEventCopies(id);
+          }else{recovery.sentAt=new Date().toISOString();recovery.retained=result.retained;writeLocalStore();}
+          openAppStorage();$("#storageMessage").textContent=result.retained?"The organiser can review this card in Past Events → Review Saved Copies.":"The reviewed online card is confirmed. Its temporary phone recovery copy was removed.";
         }catch(error){button.disabled=false;$("#storageMessage").textContent="The protected copy was kept. "+(error.message||error);}
       });
     }
-
     if($("#deleteRetainedTestData"))$("#deleteRetainedTestData").onclick=()=>{if(!confirm(`Delete the abandoned local data for ${retainedTest.name}?\n\nIt will not be uploaded. Genuine events, players, courses and cloud results are unchanged.`))return;try{removeRetainedTestData(retainedTest);openAppStorage();$("#storageMessage").textContent="Test data removed. The Jerry upload warning is cleared.";}catch(error){$("#storageMessage").textContent="Test data was not removed: "+error.message;}};
     if($("#deleteRetiredTestRecords"))$("#deleteRetiredTestRecords").onclick=()=>{if(!confirm(`Remove ${retiredTestRows.length} protected local ${retiredTestRows.length===1?"copy":"copies"} from retired TEST events?\n\nNo genuine event, player, course or cloud result will be changed.`))return;if(!confirm("Final check: permanently remove this retired TEST-event recovery data from this device?"))return;try{let removed=0;retiredTestEventIds.forEach(id=>{removed+=GolfSafeCloud.discardTestEvent(id);});openAppStorage();$("#storageMessage").textContent=`${removed} retired TEST-event ${removed===1?"copy":"copies"} removed.`;}catch(error){$("#storageMessage").textContent="Retired TEST data was not removed: "+error.message;}};
     $$('[data-storagediscard]').forEach(button=>button.onclick=()=>{const row=rows[+button.dataset.storagediscard];if(!confirm(`Discard this unsent local copy?\n\n${label(row)}\n\nIt will NOT be uploaded and cannot be recovered from this phone. No player list, course or cloud result will be changed.`))return;if(!confirm("Final check: permanently discard this TEST/old unsent copy?"))return;try{GolfSafeCloud.discardAbandonedRecord(row.record,currentIsTest);openAppStorage();$("#storageMessage").textContent="Unsent copy discarded. The upload warning is cleared.";}catch(error){$("#storageMessage").textContent="The copy was not discarded: "+error.message;}});
-    if($("#storageExport"))$("#storageExport").onclick=()=>{const data={...organiserBackupPayload(),appStorage:{savedAt:new Date().toISOString(),localSaveDiagnostics:saveDiagnostics,localData:{}}};for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(/auth|token|Connections|Writer|Lease/i.test(key))continue;data.appStorage.localData[key]=localStorage.getItem(key);}downloadOrganiserBackup(data);exported=true;$("#storageMessage").textContent="Backup downloaded. Confirm it is saved before removing any backup copy.";$$('[data-storagebackup]').forEach(button=>button.disabled=false);};
-    $$('[data-storagebackup]').forEach(button=>button.onclick=()=>{const row=inventory[+button.dataset.storagebackup];if((!exported&&!row.testBackup)||!row.removable)return;if(GolfSafeCloud.storageRecords().some(r=>r.pending||r.status.includes("review"))||[store.cloud?.eventId,store.event?.id].filter(Boolean).some(id=>row.value.includes(id))){$("#storageMessage").textContent="New or active work is protected. Refresh Storage.";return;}if(localStorage.getItem(row.key)!==row.value){$("#storageMessage").textContent="This backup changed. Refresh Storage before removing it.";return;}const question=row.testBackup?"Remove this local TEST-event backup now? It is not required online.":"Confirm the downloaded App Storage backup is saved, then remove this older local backup copy?";if(!confirm(question))return;localStorage.removeItem(row.key);openAppStorage();});
+    if($("#storageExport"))$("#storageExport").onclick=()=>{const data={...organiserBackupPayload(),appStorage:{savedAt:new Date().toISOString(),localData:{}}};for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(/auth|token|Connections|Writer|Lease/i.test(key))continue;data.appStorage.localData[key]=localStorage.getItem(key);}downloadOrganiserBackup(data);exported=true;$("#storageMessage").textContent="Backup downloaded. Confirm it is saved before removing any backup copy.";$$('[data-storagebackup]').forEach(button=>button.disabled=false);};
+    $$('[data-storagebackup]').forEach(button=>button.onclick=()=>{const row=inventory[+button.dataset.storagebackup];if((!exported&&!row.testBackup)||!row.removable)return;if(Object.keys(store.closedEventRecoveries||{}).length||GolfSafeCloud.storageRecords().some(r=>r.pending||r.status.includes("review"))||[store.cloud?.eventId,store.event?.id].filter(Boolean).some(id=>row.value.includes(id))){$("#storageMessage").textContent="New or active work is protected. Refresh Storage.";return;}if(localStorage.getItem(row.key)!==row.value){$("#storageMessage").textContent="This backup changed. Refresh Storage before removing it.";return;}const question=row.testBackup?"Remove this local TEST-event backup now? It is not required online.":"Confirm the downloaded App Storage backup is saved, then remove this older local backup copy?";if(!confirm(question))return;localStorage.removeItem(row.key);openAppStorage();});
     $$('[data-storageremove]').forEach(button=>button.onclick=()=>{const row=rows[+button.dataset.storageremove];if(!confirm(`Remove the local saved copy of ${label(row)}? Its confirmed online copy remains.`))return;try{GolfSafeCloud.removeStorageRecord(row.record);openAppStorage();}catch(error){$("#storageMessage").textContent=error.message;}});
     $$('[data-storagediscardarchived]').forEach(button=>button.onclick=async()=>{
       const id=button.dataset.storagediscardarchived;
@@ -5219,44 +5096,6 @@
     $$('[data-storagefinish]').forEach(button=>button.onclick=async()=>{const info=window.AwayGolfStorageEventMetadata?.[button.dataset.storagefinish];if(info&&await openPastEvent(button.dataset.storagefinish,info.name))await finishAwardedEvent();});
     $$('[data-storageretry]').forEach(button=>button.onclick=async()=>{button.disabled=true;$("#storageMessage").textContent="Retrying upload…";try{await GolfSafeCloud.retryStorageRecord(rows[+button.dataset.storageretry].record);openAppStorage();$("#storageMessage").textContent="Upload confirmed online.";}catch(error){$("#storageMessage").textContent="Upload not completed: "+error.message;button.disabled=false;}});
   }
-  let finishedStorageCheck=false;
-  async function clearKnownFinishedStorage(){
-    if(finishedStorageCheck||typeof AwayCloud==="undefined"||!AwayCloud.loadAcceptedEvent)return;
-    finishedStorageCheck=true;let changed=false;
-    try{
-      const ids=[...new Set([...GolfSafeCloud.storageRecords().map(row=>row.eventId),...Object.keys(store.closedEventRecoveries||{}),...(store.eventWorkspace||[]).flatMap(r=>[r.cloud?.eventId,r.event?.pastCloudEventId,r.event?.cloudEventId,r.event?.awardedResults?.eventId]).filter(Boolean)])];
-      if(AwayCloud.storageEventMetadata){
-        const metadata=window.AwayGolfStorageEventMetadata ||= {};
-        for(let offset=0;offset<ids.length;offset+=100){
-          const batch=await AwayCloud.storageEventMetadata(ids.slice(offset,offset+100));
-          for(const info of batch){
-            if(JSON.stringify(metadata[info.id])!==JSON.stringify(info)){metadata[info.id]=info;changed=true;}
-            if(info.finished){const retained=await AwayCloud.loadAcceptedEvent(info.id);clearFinishedEventCopies(info.id,retained?.event?.event_data?.event?.awardedResults?.retentionReceipt);changed=true;}
-            else if(info.status==='deleted'){
-              if(window.AwayTestPurge&&!window.AwayTestPurge.purgeMissing(info.id).protected){closeCloudConnection();location.reload();return;}
-              if(GolfSafeCloud.discardDeletedEventCopies(info.id,String(store.cloud?.eventId||'')))changed=true;
-            }
-          }
-        }
-      }else{
-        for(const id of ids){try{const bundle=await AwayCloud.loadAcceptedEvent(id);if(bundle?.event?.event_data?.event?.awardedResults?.finishedAt){clearFinishedEventCopies(id);changed=true;}}catch(_){/* Unavailable events stay protected. */}}
-      }
-      if(changed){writeLocalStore();if(document.querySelector('.appStoragePage'))renderAppStorage();}
-    }catch(error){console.warn('Saved-event identification will retry',error);}
-    finally{finishedStorageCheck=false;}
-  }
-  function openAppStorage() {
-    try { renderAppStorage(); }
-    catch (error) {
-      console.error("App Storage could not be displayed", error);
-      const panel=$("#modalContent"),shade=$("#modalShade");
-      if(!panel || !shade){ alert("App Storage could not open: "+(error?.message||"Unknown error")); return; }
-      panel.innerHTML=`<section class="appStoragePage"><h2>App Storage</h2><p class="storageOpenError"><b>The storage list could not be prepared.</b></p><p>Your saved information has not been deleted or changed.</p><p>${esc(error?.message||"Unknown storage error")}</p><div class="rowBtns"><button class="primary" id="storageTryAgain">Try Again</button><button class="soft" id="storageClose">Close</button></div></section>`;
-      shade.classList.add("open");
-      $("#storageClose").onclick=()=>shade.classList.remove("open");
-      $("#storageTryAgain").onclick=openAppStorage;
-    }
-  }
   window.addEventListener("golf-open-storage",openAppStorage);
   function openOrganiserInstructions() {
     if(isPlayerDevice() || isSpectatorDevice())return;
@@ -5266,16 +5105,104 @@
     close.onclick=()=>$("#modalShade").classList.remove("open");panel.prepend(close);
     $("#modalShade").classList.add("open");panel.querySelector("[data-guide-phase] summary")?.focus();
   }
+  function annualSeasonContains({year,settings}, date) {
+    const month=Number(settings.startMonth||1);
+    const start=new Date(Date.UTC(year,month-1,1)).toISOString().slice(0,10);
+    const end=new Date(Date.UTC(year,month-1+(settings.months||12),1)).toISOString().slice(0,10);
+    return date>=start && date<end;
+  }
+  async function openAnnualStableford() {
+    const panel=$('#modalContent');panel.innerHTML='<h2>Annual Single Stableford</h2><p>Loading accepted event history…</p>';$('#modalShade').classList.add('open');
+    try{
+      const history=await AwayCloud.awardedHistory(),members=window.GES_PLANNER_CONTEXT.players.map(p=>({id:String(p.id),name:p.name}));
+      const currentYear=new Date().getFullYear();
+      const years=[...new Set([String(currentYear),...Array.from({length:5},(_,i)=>String(currentYear+i+1)),...history.flatMap(e=>(e.rounds||[]).map(r=>String(r.date).slice(0,4)))])].filter(y=>/^\d{4}$/.test(y)).sort().reverse();
+      panel.innerHTML=`<h2>Annual Single Stableford</h2><p>${esc(window.GES_PLANNER_CONTEXT.group.name)}</p><p>Choose the start year, start month and duration. The season starts on the first day of the selected month.</p><label>Start year <select id="annualYear">${years.map(y=>`<option ${Number(y)===currentYear?"selected":""}>${y}</option>`).join('')}</select></label> <label>Start month <select id="annualStartMonth">${Array.from({length:12},(_,i)=>`<option value="${String(i+1).padStart(2,'0')}">${new Date(2000,i,1).toLocaleString('en-AU',{month:'long'})}</option>`).join('')}</select></label> <label>Duration <select id="annualMonths">${[6,7,8,9,10,11,12].map(n=>`<option value="${n}">${n} months</option>`).join('')}</select></label> <fieldset><legend>Drop the lowest rounds</legend><label>Drop the worst <select id="annualDrop">${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select> Stableford scores across all rounds.</label></fieldset><p id="annualWindow"></p><p>Rounds count when both conditions are met.</p><ol><li>The organiser marks the round as included.</li><li>The included round is completed and its results are finalised.</li></ol><p id="annualStatus" role="status"></p><div id="annualEvents"></div><div id="annualReport"></div><div id="annualExclusions"></div><button class="soft" id="saveAnnualSettings">Save Season Settings</button> <button class="primary" id="awardAnnualPrize">Award Annual Prize and Keep Results</button> <button class="danger" id="cancelAnnualSeason" hidden>Cancel Annual Season</button> <button class="soft" id="closeAnnual">Close</button>`;
+      const yearNode=$('#annualYear');
+      let state=null,chosen=new Set(),generation=0,busy=false,report;
+      const status=message=>{const node=$('#annualStatus');if(node&&$('#annualYear')===yearNode)node.textContent=message;};
+      const seasonRounds=year=>{
+        const month=Number($('#annualStartMonth')?.value||1);
+        const start=new Date(Date.UTC(year,month-1,1)).toISOString().slice(0,10);
+        const end=new Date(Date.UTC(year,month-1+Number($('#annualMonths')?.value||12),1)).toISOString().slice(0,10);
+        const windowLabel=$('#annualWindow');
+        if(windowLabel)windowLabel.textContent=`Season dates ${australianDate(start)} to ${australianDate(new Date(Date.parse(end)-86400000).toISOString().slice(0,10))} inclusive`;
+        return history.map(event=>({...event,rounds:(event.rounds||[]).filter(r=>r.date>=start&&r.date<end)}));
+      };
+      const draw=()=>{
+        if($('#annualYear')!==yearNode)return;
+        const year=+$('#annualYear').value,drop=+$('#annualDrop').value,cancelled=Boolean(state?.settings?.cancelledAt),locked=Boolean(state?.award)||cancelled;
+        const eligible=seasonRounds(year).filter(e=>!e.test&&e.version===2&&e.rounds.some(r=>r.eligible));
+        const included=e=>chosen.has(e.eventId)||(!locked&&e.annualStablefordYear===year);
+        $('#annualEvents').innerHTML=eligible.map(e=>`<label style="display:block"><input type="checkbox" data-annualevent="${esc(e.eventId)}" ${included(e)?'checked':''} ${locked||busy||e.annualStablefordYear===year?'disabled':''}> ${esc(e.name)} · ${esc(australianDate(e.date))}</label>`).join('')||'<p>No completed rounds are available to include in this season yet. You can save the season settings now.</p>';
+        report=state?.award||GolfAwardedResults.aggregate(eligible.filter(included),members,null,drop);
+        $('#annualReport').innerHTML=cancelled||!report.count?'':`<h3>Best ${report.count} of ${report.rounds.length} rounds${locked?' · Awarded':''}</h3>${locked?`<p>Annual prize awarded ${esc(australianDateTime(report.awardedAt))}. These settings and results are permanently retained.</p>`:''}${report.count?`<div style="overflow:auto"><table><thead><tr><th>Place</th><th>Member</th><th>Played</th><th>Aggregate</th></tr></thead><tbody>${report.rows.map(row=>`<tr><td>${row.rank}</td><td>${esc(row.name)}<details><summary>Counted and dropped rounds</summary>${row.scores.map(score=>`<p>${esc(report.rounds[score.index].name)} · ${esc(australianDate(report.rounds[score.index].date))}: ${score.points}${score.missed?' (absent)':''} — ${score.counted?'counted':'dropped'}</p>`).join('')}</details></td><td>${row.played}</td><td><b>${row.total}</b></td></tr>`).join('')}</tbody></table></div>`:'<p>More eligible rounds are needed for this choice.</p>'}`;
+        const exclusions=seasonRounds(year).flatMap(e=>e.rounds.filter(r=>!r.eligible||e.version!==2).map(r=>`${e.name}: ${r.reason||'This historical result requires verification before annual use'}`));
+        $('#annualExclusions').innerHTML=exclusions.length?`<details><summary>Excluded rounds — review before awarding</summary>${exclusions.map(text=>`<p>${esc(text)}</p>`).join('')}</details>`:'';
+        for(const id of ['#annualStartMonth','#annualMonths'])if($(id))$(id).disabled=locked||busy;
+        $('#annualDrop').disabled=locked||busy;$('#annualYear').disabled=busy;$('#saveAnnualSettings').disabled=locked||busy;$('#awardAnnualPrize').disabled=locked||busy||!report.count;
+        const cancelButton=$('#cancelAnnualSeason');
+        if(cancelButton){cancelButton.hidden=!state?.settings||locked;cancelButton.disabled=busy;}
+        $$('[data-annualevent]').forEach(input=>input.onchange=()=>{input.checked?chosen.add(input.dataset.annualevent):chosen.delete(input.dataset.annualevent);status('Unsaved season settings');draw();});
+      };
+      const load=async()=>{
+        const current=++generation,year=+$('#annualYear').value;busy=true;status('Loading saved season…');$('#annualReport').innerHTML='<p>Loading saved season…</p>';$('#annualEvents').innerHTML='';$('#annualDrop').disabled=true;$('#saveAnnualSettings').disabled=true;$('#awardAnnualPrize').disabled=true;
+        try{
+          const loaded=await AwayCloud.annualSeason(year);if(current!==generation||$('#annualYear')!==yearNode)return;
+          state=loaded; if($('#annualStartMonth'))$('#annualStartMonth').value=state.settings?.startMonth||'01';if($('#annualMonths'))$('#annualMonths').value=String(state.settings?.months||12);
+          chosen=new Set(state.settings?.eventIds||[]);$('#annualDrop').value=String(state.settings?.drop||2);busy=false;draw();status(state.settings?.cancelledAt?'Annual season cancelled':state.award?'Awarded annual result — retained unchanged':state.settings?'Saved season settings loaded':'Choose the season events, then save your settings');
+        }catch(error){if(current===generation){busy=false;status(error.message);$('#saveAnnualSettings').disabled=true;$('#awardAnnualPrize').disabled=true;}}
+      };
+      const save=async award=>{
+        if(busy||!state)return;const year=+$('#annualYear').value,settings={drop:+$('#annualDrop').value,eventIds:seasonRounds(year).filter(e=>!e.test&&e.version===2&&(chosen.has(e.eventId)||e.annualStablefordYear===year)&&e.rounds.some(r=>r.eligible)).map(e=>e.eventId)};
+        if($('#annualStartMonth')&&$('#annualMonths')){
+          settings.startMonth=$('#annualStartMonth').value;
+          settings.months=Number($('#annualMonths').value);
+        }
+        if(award&&!confirm(`Award the ${year} Annual Single Stableford prize for ${window.GES_PLANNER_CONTEXT.group.name}?\n\nBest ${report.count} of ${report.rounds.length} rounds. Equal totals share a place. The selected events, member scores, counted and dropped rounds and final standings will be retained permanently and cannot be changed.`))return;
+        busy=true;draw();status(award?'Saving the permanent annual award…':'Saving season settings…');
+        try{state=await AwayCloud.annualSeason(year,award?'award':'save',state.revision,settings);status(award?'Annual award saved permanently':'Season settings saved online');}
+        catch(error){status(`Not saved: ${error.message}. Reopen this panel to reload the latest saved season.`);}
+        finally{busy=false;draw();}
+      };
+      for(const id of ['#annualStartMonth','#annualMonths'])if($(id))$(id).onchange=()=>{status('Unsaved season settings');draw();};
+      const cancelButton=$('#cancelAnnualSeason');
+      if(cancelButton)cancelButton.onclick=async()=>{
+        if(busy||!state?.settings||state.award||state.settings.cancelledAt)return;
+        const year=+yearNode.value;
+        if(!confirm(`Cancel the Annual Single Stableford season starting in ${year}? The season will end without an annual prize. Individual event results will be kept.`))return;
+        busy=true;draw();
+        try {
+          state=await AwayCloud.annualSeason(year,'cancel',state.revision);
+          status('Annual season cancelled');
+        } catch(error) {
+          status(error.message);
+        } finally {
+          busy=false;draw();
+        }
+      };
+      $('#annualYear').onchange=load;$('#annualDrop').onchange=()=>{status('Unsaved season settings');draw();};$('#saveAnnualSettings').onclick=()=>save(false);$('#awardAnnualPrize').onclick=()=>save(true);$('#closeAnnual').onclick=()=>{generation++;$('#modalShade').classList.remove('open');};await load();
+    }catch(error){panel.innerHTML=`<h2>Annual Single Stableford</h2><p>${esc(error.message)}</p><button id="closeAnnual">Close</button>`;$('#closeAnnual').onclick=()=>$('#modalShade').classList.remove('open');}
+  }
   function renderHome() {
+    const setupButton = $("#continueCurrentSetup");
+    if (setupButton) {
+      setupButton.hidden = !window.GES_PLANNER_CONTEXT || !store.event || store.event.locked ||
+        store.event.pastEventReadOnly || isPlayerDevice() || isSpectatorDevice() || isGuestOrganiser();
+      setupButton.onclick = reopenEventPlan;
+    }
+    const annualButton = $("#annualStableford");
+    if (annualButton) {
+      annualButton.hidden = !window.AwayCloud?.awardedHistory || !window.GES_PLANNER_CONTEXT || isPlayerDevice() || isSpectatorDevice() || isGuestOrganiser();
+      annualButton.onclick = openAnnualStableford;
+    }
     const instructions=$("#organiserInstructions");
-    const storageButton=$("#appStorage");if(storageButton){storageButton.hidden=isSpectatorDevice();storageButton.onclick=openAppStorage;}
+    const storageButton=$("#appStorage");if(storageButton){storageButton.hidden=false;storageButton.onclick=openAppStorage;}
     if(instructions){instructions.hidden=isPlayerDevice() || isSpectatorDevice();instructions.onclick=openOrganiserInstructions;}
 
     updateOwnerAccountButton();
     $("#homeEvent").textContent = store.event?.name || "Not set";
-    $("#homePlayers").textContent = store.event?.eventType === "matchplay" && store.cloud?.eventId
-      ? store.event.fieldSize || store.cloudPlayers?.length || 0
-      : store.event
+    $("#homePlayers").textContent = store.event
       ? store.event.dayFields?.day1?.length ||
         store.event.confirmed?.length ||
         0
@@ -5301,6 +5228,23 @@
     renderCloudPanel();
     renderLiveEventControl();
   }
+  function exitPlayerView() {
+    const event=store.event;
+    if(!event || !["scoring","verify","fullCardEntry","finalEntry","ambrosePending"].includes(event.playerRoundMode)){
+      nav("home");
+      return true;
+    }
+    const previousMode=event.playerRoundMode,previousReturn=event.returnToMarkedVerification;
+    event.playerRoundMode="preview";event.returnToMarkedVerification=false;
+    if(writeLocalStore()===false){
+      event.playerRoundMode=previousMode;event.returnToMarkedVerification=previousReturn;
+      setCloudMessage("Scorecard remains open — please try again.");
+      return false;
+    }
+    releaseRoundWakeLock();renderPlayerExperience();endScorecardUpdateProtection();
+    return true;
+  }
+  window.GolfSafeCloud?.setScorecardExitHandler(exitPlayerView);
   function nav(id) {
     if (isSpectatorDevice() && !["home", "leaderboardPage"].includes(id))
       id = "leaderboardPage";
@@ -5405,30 +5349,21 @@ Count-back if tied
     if (!event) return [];
     const sections = [{
       title: "Scoring",
-      text: "Scoring opens 15 minutes before the first tee time.",
+      text: selectedDay ? scoringOpeningMessage(selectedDay,event) : eventDays(event).map(day=>`Day ${day}: ${scoringOpeningMessage(day,event)}`).join(" "),
     }];
     const days = eventDays(event),
       ruleDays = selectedDay ? [selectedDay] : days;
-    if (isMatchplay(event)) {
-      const P = GolfMatchplayPlanning;
-      GolfMatchplay.ROUNDS.forEach((name, round) => {
-        if (!selectedDay || Math.min(round + 1, event.days || 1) === Number(selectedDay)) {
-          sections.push({title: name + " — Preferred Lies", text: P.preferredLieText(P.roundPreferredLie(event,round))});
-        }
-      });
-    } else {
-      ruleDays.forEach((day) => {
-        const setting = preferredLiesSetting(event, day);
-        if (setting.enabled || event.days > 1 || selectedDay)
-          sections.push({
-            title:
-              event.days > 1 && !selectedDay
-                ? `Day ${day} — Preferred Lies`
-                : "Preferred Lies",
-            text: preferredLiesText(event, day),
-          });
-      });
-    }
+    ruleDays.forEach((day) => {
+      const setting = preferredLiesSetting(event, day);
+      if (setting.enabled || event.days > 1 || selectedDay)
+        sections.push({
+          title:
+            event.days > 1 && !selectedDay
+              ? `Day ${day} — Preferred Lies`
+              : "Preferred Lies",
+          text: preferredLiesText(event, day),
+        });
+    });
     if ((event.competitions || []).includes("teamPutts") && (!selectedDay || competitionIsOn("teamPutts", selectedDay, event)))
       sections.push({
         title: "Putting Competition Rules",
@@ -5532,7 +5467,7 @@ Count-back if tied
       ? rows
           .map(
             (entry) =>
-              `${esc(entry.date?.length === 7 ? entry.date.slice(5) + "/" + entry.date.slice(2, 4) : entry.date ? australianDate(entry.date) : australianDate(entry.dateLabel) || "Date not set")} — ${esc(entry.courses || "Course not set")}${entry.partners?.length ? " · 4BBB with " + esc(entry.partners.join(", ")) : ""}`,
+              `${esc(entry.date ? australianDate(entry.date) : australianDate(entry.dateLabel) || "Date not set")} — ${esc(entry.courses || "Course not set")}`,
           )
           .join("<br>")
       : "—";
@@ -5566,7 +5501,7 @@ Count-back if tied
     const stateChoices=[['ACT','Australian Capital Territory'],['NSW','New South Wales'],['NT','Northern Territory'],['QLD','Queensland'],['SA','South Australia'],['TAS','Tasmania'],['VIC','Victoria'],['WA','Western Australia']];
     const contactFields=`<label><span>Nick Name</span><input id="epNickname" maxlength="80" value="${esc(p.nickname||'')}"></label><label><span>Cell Phone No</span><input id="epPhone" type="tel" maxlength="80" value="${esc(p.cellPhone||'')}"></label><label><span>Email Address</span><input id="epEmail" type="email" autocomplete="email" maxlength="254" value="${esc(p.email||'')}"></label><fieldset class="playerContactAddress"><legend>Address</legend>${[['houseNo','House/Apt No'],['streetName','Street Name']].map(([k,label])=>`<label><span>${label}</span><input data-playeraddress="${k}" maxlength="160" value="${esc(address[k]||'')}"></label>`).join('')}<label><span>Street Type</span><select id="epStreetType"><option value="">Choose</option>${['Street','Rd','Close','Pde','Hwy','Other'].map(t=>`<option ${address.streetType===t?'selected':''}>${t}</option>`).join('')}</select></label><label id="epOtherStreetLabel"><span>Other — please insert</span><input data-playeraddress="otherStreetType" maxlength="80" value="${esc(address.otherStreetType||'')}"></label><label><span>Suburb</span><input data-playeraddress="suburb" maxlength="160" value="${esc(address.suburb||'')}"></label><label><span>State</span><select data-playeraddress="state"><option value="">Choose</option>${stateChoices.map(([c,n])=>`<option value="${c}" ${address.state===c||address.state===n?'selected':''}>${c} — ${n}</option>`).join('')}${address.state&&!stateChoices.some(([c,n])=>address.state===c||address.state===n)?`<option selected value="${esc(address.state)}">${esc(address.state)}</option>`:''}</select></label><label><span>Post Code</span><input data-playeraddress="postCode" maxlength="20" value="${esc(address.postCode||'')}"></label><label><span>Previously saved address</span><textarea data-playeraddress="legacyAddress" maxlength="1000">${esc(address.legacyAddress||(!p.addressDetails?p.address:'')||'')}</textarea></label></fieldset>`;
     $("#sideContent").innerHTML =
-      `<h2>Edit Player Profile</h2><div class="profileEditForm"><label><span>First Name (required)</span><input id="epFirst" maxlength="80" value="${esc(first)}"></label><label><span>Last Name (required)</span><input id="epLast" maxlength="80" value="${esc(last)}"></label><label><span>Golf ID / GolfLink Number (optional)</span><select id="epHandicapStatus"><option value="">Leave blank</option><option value="insert" ${p.golfLink?"selected":""}>Insert</option>${p.demoBatch?`<option value="demo" ${!p.noOfficialHandicap&&!p.golfLink?"selected":""}>DEMO — no real GolfLink number</option>`:""}<option value="none" ${p.noOfficialHandicap?"selected":""}>No Official Handicap</option></select><input id="epGolfLink" inputmode="numeric" maxlength="80" value="${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink || "")}"></label>${contactFields}<label><span>Home club</span><input id="epHomeClub" value="${esc(p.homeClub || "")}"></label><label><span>GA Handicap</span><input id="epGa" type="number" inputmode="decimal" min="0" max="54" step="0.1" value="${p.gaUpdatedAt ? esc(Math.abs(+p.ga).toFixed(1)) : ""}" placeholder="e.g. 18.4"></label><label class="plusCheck"><input type="checkbox" id="epGaPlus" ${p.gaUpdatedAt && +p.ga < 0 ? "checked" : ""}> Plus GA Handicap</label><label><span>Sex (M/F)</span><select id="epGaCategory"><option value="men" ${p.gaCategory !== "women" ? "selected" : ""}>M — Male</option><option value="women" ${p.gaCategory === "women" ? "selected" : ""}>F — Female</option></select></label></div><div class="profileReadOnly"><p><small>AWAY GOLF EVENTS PLAYED</small><br><b>${awayGolfEventsPlayedText(p)}</b></p><p><small>COURSES PLAYED — HANDICAP WHEN LAST PLAYED</small><br><b>${profileHistoryText(p)}</b></p></div>${eventRows.map((x) => `<div class="profileHcpEdit"><label><span>Handicap for ${esc(x.name)}</span><input type="text" inputmode="numeric" data-profilehcp="${x.courseId}" data-profileday="${x.day}" value="${esc(handicapMagnitude(x.value))}" ${handicapsLocked ? "disabled" : ""}></label><label class="plusCheck"><input type="checkbox" data-profileplus="${x.courseId}|${x.day}" ${Number(x.value) < 0 ? "checked" : ""} ${handicapsLocked ? "disabled" : ""}> Plus handicap</label></div>`).join("")}${handicapsLocked ? '<p class="hint">Event handicaps are fixed because this event is locked.</p>' : ""}<div class="profileEditForm"><label><span>Notes</span><textarea id="epNotes" rows="4">${esc(p.notes || "")}</textarea></label><label><span>Status</span><select id="epStatus"><option value="active" ${p.rosterActive !== false ? "selected" : ""}>Active</option><option value="inactive" ${p.rosterActive === false ? "selected" : ""}>Inactive</option></select></label></div><div class="rowBtns profileEditActions"><button class="primary" id="savePlayerProfile">Save Profile</button><button class="soft" id="cancelPlayerProfile">Cancel</button></div>`;
+      `<h2>Edit Player Profile</h2><div class="profileEditForm"><label><span>First Name (required)</span><input id="epFirst" maxlength="80" value="${esc(first)}"></label><label><span>Last Name (required)</span><input id="epLast" maxlength="80" value="${esc(last)}"></label><label><span>Golf ID / GolfLink Number (required)</span><select id="epHandicapStatus"><option value="">Choose</option><option value="insert" ${p.golfLink?"selected":""}>Insert</option><option value="none" ${p.noOfficialHandicap?"selected":""}>No Official Handicap</option></select><input id="epGolfLink" inputmode="numeric" maxlength="80" value="${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink || "")}"></label>${contactFields}<label><span>Home club</span><input id="epHomeClub" value="${esc(p.homeClub || "")}"></label><label><span>GA Handicap</span><input id="epGa" type="number" inputmode="decimal" min="0" max="54" step="0.1" value="${p.gaUpdatedAt ? esc(Math.abs(+p.ga).toFixed(1)) : ""}" placeholder="e.g. 18.4"></label><label class="plusCheck"><input type="checkbox" id="epGaPlus" ${p.gaUpdatedAt && +p.ga < 0 ? "checked" : ""}> Plus GA Handicap</label><label><span>Sex (M/F)</span><select id="epGaCategory"><option value="men" ${p.gaCategory !== "women" ? "selected" : ""}>M — Male</option><option value="women" ${p.gaCategory === "women" ? "selected" : ""}>F — Female</option></select></label></div><div class="profileReadOnly"><p><small>AWAY GOLF EVENTS PLAYED</small><br><b>${awayGolfEventsPlayedText(p)}</b></p><p><small>COURSES PLAYED — HANDICAP WHEN LAST PLAYED</small><br><b>${profileHistoryText(p)}</b></p></div>${eventRows.map((x) => `<div class="profileHcpEdit"><label><span>Handicap for ${esc(x.name)}</span><input type="text" inputmode="numeric" data-profilehcp="${x.courseId}" data-profileday="${x.day}" value="${esc(handicapMagnitude(x.value))}" ${handicapsLocked ? "disabled" : ""}></label><label class="plusCheck"><input type="checkbox" data-profileplus="${x.courseId}|${x.day}" ${Number(x.value) < 0 ? "checked" : ""} ${handicapsLocked ? "disabled" : ""}> Plus handicap</label></div>`).join("")}${handicapsLocked ? '<p class="hint">Event handicaps are fixed because this event is locked.</p>' : ""}<div class="profileEditForm"><label><span>Notes</span><textarea id="epNotes" rows="4">${esc(p.notes || "")}</textarea></label><label><span>Status</span><select id="epStatus"><option value="active" ${p.rosterActive !== false ? "selected" : ""}>Active</option><option value="inactive" ${p.rosterActive === false ? "selected" : ""}>Inactive</option></select></label></div><div class="rowBtns profileEditActions"><button class="primary" id="savePlayerProfile">Save Profile</button><button class="soft" id="cancelPlayerProfile">Cancel</button></div>`;
     const categorySelect = $("#epGaCategory"), categoryLabel = categorySelect?.closest("label")?.querySelector("span");
     if (categoryLabel) categoryLabel.textContent = "Male/Female (required)";
     if (categorySelect) {
@@ -5581,11 +5516,10 @@ Count-back if tied
     const toggleOtherStreet=()=>{$('#epOtherStreetLabel').hidden=$('#epStreetType').value!=='Other';};$('#epStreetType').onchange=toggleOtherStreet;toggleOtherStreet();
     $("#cancelPlayerProfile").onclick = () => p.pendingNewPlayer ? $("#sidePanel").classList.remove("open") : playerInfo(id, status);
     $("#savePlayerProfile").onclick = () => {
-      const firstName=$('#epFirst').value.trim(),lastName=$('#epLast').value.trim(),category=$('#epGaCategory').value,choice=$('#epHandicapStatus').value,golfLink=choice==='insert'?$('#epGolfLink').value.trim():'';
+      const firstName=$('#epFirst').value.trim(),lastName=$('#epLast').value.trim(),category=$('#epGaCategory').value,choice=$('#epHandicapStatus').value,golfLink=choice==='none'?'':$('#epGolfLink').value.trim();
       if(!firstName||!lastName||firstName.length+lastName.length+1>120)return alert('Enter First Name and Last Name (up to 120 characters together).');
       if(!category)return alert('Choose Male or Female for this player.');
-      const identityIssue=playerIdentityIssue({...p,name:firstName+' '+lastName,golfLink});
-      if(identityIssue)return alert(identityIssue);
+      if(!choice||(choice==='insert'&&!/^[0-9]+$/.test(golfLink)))return alert('Insert a Golf ID number or choose No Official Handicap.');
       const emailInput = $("#epEmail");
       emailInput.value = emailInput.value.trim();
       if (!emailInput.reportValidity()) return;
@@ -5621,105 +5555,6 @@ Count-back if tied
       playerInfo(p.id, status);
     };
   }
-  function demoPlayerLabel(person) {
-    return playerIdentityLabel(person);
-  }
-  function buildDemoPlayerList(sourcePlayers) {
-    const original = sourcePlayers.filter(p => !p.system && !p.demoBatch && !p.deleted && p.rosterActive !== false && String(p.id)!==NO_PARTNER_ID);
-    const men = original.filter(p=>p.gaCategory!=="women"), women = original.filter(p=>p.gaCategory==="women");
-    if (men.length > 39 || women.length > 10)
-      throw new Error("This demo needs room for 40 men (including a second Ross Smith) and 10 women. More current players are present than fit those totals; no profiles were changed.");
-    const maleNames = ["Adam Brooks","Andrew Clarke","Anthony Hughes","Brian Walsh","Chris Morgan","Daniel Evans","Edward Turner","Frank Wilson","George Harris","Harry Cooper","Ian Bennett","Jack Thompson","Keith Walker","Liam Campbell","Mark Anderson","Nathan Scott","Oliver Wright","Patrick Lewis","Quentin Adams","Robert Taylor","Stephen Collins","Thomas Reed","Victor James","William Foster","Zachary Hill","Aaron Price","Brendan Cole","Caleb Wood","Dennis King","Ethan Shaw","Felix Young","Gavin Bell","Henry Green","Isaac Ford","James White","Kevin Moore","Luke Hall","Martin West","Noah Stone","Owen Lane"];
-    const femaleNames = ["Alice Park","Beth Wilson","Claire Morgan","Diana Chen","Emma Taylor","Fiona Hughes","Grace Patel","Helen Brooks","Isabel Turner","Jane Williams"];
-    const used = new Set(original.map(p=>p.name.toLowerCase()));
-    const fill = (rows,n,names) => { for(const name of names) { if(rows.length>=n)break; if(!used.has(name.toLowerCase())){rows.push({name});used.add(name.toLowerCase());} } };
-    fill(men,39,maleNames); men.push({name:"Ross Smith"}); fill(women,10,femaleNames);
-    if(men.length!==40 || women.length!==10)throw new Error("Could not build the complete demonstration list.");
-    const batch="demo-"+uid(), now=new Date().toISOString();
-    const players=[...men,...women].map((person,index)=>{
-      const missing=index===38||index===39, code="D"+String(index+1).padStart(2,"0");
-      return {id:batch+"-"+code,name:person.name,firstName:person.name.split(" ").slice(0,-1).join(" "),lastName:person.name.split(" ").at(-1),
-        demoCode:code,demoBatch:batch,rosterActive:true,gaCategory:index<40?"men":"women",
-        golfLink:"",noOfficialHandicap:missing,ga:missing?"":Number((-3.4+(index*7.3)%48).toFixed(1)),
-        ...(missing?{}:{gaUpdatedAt:now}),notes:"DEMO only — invented handicap; no real contact or GolfLink details.",eventsPlayed:0};
-    });
-    return {players,list:{id:batch,name:"DEMO - 50 players",demoBatch:batch,playerIds:players.map(p=>p.id),createdAt:now,updatedAt:now}};
-  }
-  function createDemoPlayerList() {
-    if ((store.playerLists||[]).some(list=>list.demoBatch))return alert("The DEMO player list already exists. Use that list, or delete its demo players before creating it again.");
-    try {
-      const demo=buildDemoPlayerList(store.players);
-      store.players.push(...demo.players);store.playerLists ||= [];store.playerLists.push(demo.list);
-      if(writeLocalStore()===false)throw new Error("The demo list could not be saved. Keep this app open and retry.");
-      renderPlayersAdmin();return demo.list;
-    } catch(error){alert(error.message);return null;}
-  }
-  function eventUsesPlayer(event,id) {
-    const key=String(id);
-    return Boolean(event && ([...(event.confirmed||[]),...(event.invited||[]),...Object.values(event.dayFields||{}).flat(),...Object.values(event.groupSetup||{}).flatMap(day=>(day.groups||[]).flat())].some(value=>String(value)===key) || Object.hasOwn(event.invites||{},key) || Object.hasOwn(event.invitationStatus||{},key)));
-  }
-  function removePlayerProfile(id, inactive = false) {
-    const person=store.players.find(p=>String(p.id)===String(id));
-    if(!person || person.system || String(id)===NO_PARTNER_ID)throw new Error("The virtual player cannot be removed.");
-    if(inactive){person.rosterActive=false;return;}
-    const events=[store.event,...(store.eventWorkspace||[]).map(r=>r.event)];
-    if(events.some(event=>eventUsesPlayer(event,id) && (event.locked||event.publishedAt||event.previewPublishedAt) && !event.awardedResults?.finishedAt && eventWorkspaceStatus(event)!=="Completed" && eventWorkspaceStatus(event)!=="Cancelled"))
-      throw new Error("This player belongs to an unfinished published event. Finish the event or replace the player first. Make inactive is available now.");
-    store.deletedPlayerHistory ||= {};
-    store.deletedPlayerHistory[String(id)]={id:String(id),name:demoPlayerLabel(person),rosterActive:false,deleted:true};
-    scrubRemovedPlayerCopies([id]);
-    store.players=store.players.filter(p=>String(p.id)!==String(id));
-    for(const list of store.playerLists||[])list.playerIds=(list.playerIds||[]).filter(pid=>String(pid)!==String(id));
-    for(const event of events){
-      if(!event || event.locked || event.publishedAt || event.awardedResults?.finishedAt)continue;
-      event.confirmed=(event.confirmed||[]).filter(pid=>String(pid)!==String(id));
-      event.invited=(event.invited||[]).filter(pid=>String(pid)!==String(id));
-      if(event.invites)delete event.invites[id];
-      if(event.invitationStatus)delete event.invitationStatus[id];
-      for(const ids of Object.values(event.dayFields||{})){const i=ids.indexOf(id);if(i>=0)ids.splice(i,1);}
-    }
-  }
-  function scrubRemovedPlayerCopies(ids, erase = false) {
-    const selected=new Set([...ids].map(String));
-    const scrub=(value,key="")=>{
-      if(Array.isArray(value))return value.filter(row=>!(key==="players"&&selected.has(String(row?.id)))).map(row=>selected.has(String(row?.id)) && key==="playerSnapshot" ? {id:String(row.id),name:demoPlayerLabel(row),rosterActive:false,deleted:true} : scrub(row));
-      if(value && typeof value==="object"){
-        for(const [field,item] of Object.entries(value)){
-          if(field==="deletedPlayerHistory"&&erase){for(const id of selected)delete item?.[id];}
-          else value[field]=scrub(item,field);
-        }
-      }
-      return value;
-    };
-    // Full organiser backups can contain unrelated events: scrub selected
-    // profiles only, retaining accepted scores and every other person's data.
-    for(const key of Object.keys(localStorage)){
-      if(key!==AWAY_GOLF_WORKSPACE_JOURNAL_KEY && !/PreImportBackup|PreDeviceClearBackup|PreCourseListImport|BeforeLeavingPlayerEvent|TestBackup|RidgeTestBackup/.test(key))continue;
-      try { const snapshot=JSON.parse(localStorage.getItem(key));localStorage.setItem(key,JSON.stringify(scrub(snapshot))); }
-      catch(error){console.warn("A retained backup could not be updated after removing a player",key);}
-    }
-    for(const event of [store.event,...(store.eventWorkspace||[]).map(record=>record.event)])if(event?.playerSnapshot)event.playerSnapshot=scrub(event.playerSnapshot,"playerSnapshot");
-  }
-  function openRemovePlayer(id, refresh = renderPlayersAdmin) {
-    const person=store.players.find(p=>String(p.id)===String(id));
-    if(!person || person.system || String(id)===NO_PARTNER_ID)return alert("The virtual player is maintained by the app.");
-    $("#modalContent").innerHTML=`<h2>Remove ${esc(demoPlayerLabel(person))} from the Active List</h2><p>Both actions retain the player's name and scores recorded while playing in Away Golf events.</p><p><b>Delete</b> removes the player’s personal profile. <b>Make inactive</b> retains their personal details and lets them rejoin as an Active player.</p><div class="rowBtns"><button class="danger" id="deletePlayerProfile">Delete</button><button class="soft" id="makePlayerInactive">Make inactive</button><button class="soft" id="cancelRemovePlayer">Cancel</button></div>`;
-    $("#modalShade").classList.add("open");
-    const apply=inactive=>{try{if(!inactive&&!confirm(`Delete ${demoPlayerLabel(person)} and their personal profile? Past-event names and scores remain.`))return;removePlayerProfile(id,inactive);if(typeof W!=="undefined"&&W.invites)W.invites.delete(String(id));save();$("#modalShade").classList.remove("open");refresh();}catch(error){alert(error.message);}};
-    $("#deletePlayerProfile").onclick=()=>apply(false);$("#makePlayerInactive").onclick=()=>apply(true);$("#cancelRemovePlayer").onclick=()=>$("#modalShade").classList.remove("open");
-  }
-  function deleteDemoPlayerList(list) {
-    const ids=new Set([...store.players.filter(p=>p.demoBatch===list.demoBatch).map(p=>String(p.id)),...Object.keys(store.deletedPlayerHistory||{}).filter(id=>id.startsWith(list.demoBatch+"-"))]);
-    const events=[store.event,...(store.eventWorkspace||[]).map(r=>r.event)];
-    if(events.some(event=>[...ids].some(id=>eventUsesPlayer(event,id))))
-      throw new Error("Remove the demo events from My Events first, then delete this demo list and its players. Your genuine events and players will stay unchanged.");
-    scrubRemovedPlayerCopies(ids,true);
-    store.players=store.players.filter(p=>!ids.has(String(p.id)));
-    store.playerLists=(store.playerLists||[]).filter(item=>item.demoBatch!==list.demoBatch);
-    for(const id of ids)delete store.deletedPlayerHistory?.[id];
-    for(const history of [store.pairHistory,store.partnerHistory])for(const key of Object.keys(history||{}))if(key.split("|").some(id=>ids.has(id)))delete history[key];
-    return ids.size;
-  }
   function renderPlayersAdmin() {
     let q = ($("#playerSearchMain").value || "").toLowerCase(),
       ps = [...store.players]
@@ -5736,7 +5571,7 @@ Count-back if tied
       act
         .map(
           (p) =>
-            `<div class="playerRow"><div><b>${playerIdentityHtml(p)}</b>${p.system || String(p.id)===NO_PARTNER_ID ? "" : `<small class="playerSex">Sex: ${p.gaCategory === "women" ? "F" : "M"}</small>`}<small>${esc(p.demoBatch ? "DEMO player · synthetic handicap" : p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-pinfo="${p.id}">i</button><button class="danger" data-pinactive="${p.id}">−</button></div></div>`,
+            `<div class="playerRow"><div><b>${esc(p.name)}</b>${p.system ? "" : `<small class="playerSex">Sex: ${p.gaCategory === "women" ? "F" : "M"}</small>`}<small>${esc(p.demoBatch ? "DEMO player · synthetic handicap" : p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-pinfo="${p.id}">i</button><button class="danger" data-pinactive="${p.id}">−</button></div></div>`,
         )
         .join("") +
       (ina.length
@@ -5744,7 +5579,7 @@ Count-back if tied
           ina
             .map(
               (p) =>
-                `<div class="playerRow inactive"><div><b>${playerIdentityHtml(p)}</b>${p.system || String(p.id)===NO_PARTNER_ID ? "" : `<small class="playerSex">Sex: ${p.gaCategory === "women" ? "F" : "M"}</small>`}<small>${esc(p.demoBatch ? "DEMO player · synthetic handicap" : p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-pinfo="${p.id}">i</button><button class="soft" data-preactivate="${p.id}">Reactivate</button><button class="danger" data-pinactive="${p.id}">Delete</button></div></div>`,
+                `<div class="playerRow inactive"><div><b>${esc(p.name)}</b>${p.system ? "" : `<small class="playerSex">Sex: ${p.gaCategory === "women" ? "F" : "M"}</small>`}<small>${esc(p.demoBatch ? "DEMO player · synthetic handicap" : p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-pinfo="${p.id}">i</button><button class="soft" data-preactivate="${p.id}">Reactivate</button></div></div>`,
             )
             .join("")
         : "");
@@ -5774,136 +5609,8 @@ Count-back if tied
     if (isPlayerDevice() || isSpectatorDevice() || isGuestOrganiser()) return;
     const library=getMasterCourseLibrary();if(!library)return;
     await library.sync();
-    removeConfirmedCourseDrafts(library);
     if(library.allowed&&AwayCloud.loadCourseLocations)try{const rows=await AwayCloud.loadCourseLocations();store.courseRegions ||= {};for(const row of rows){addCourseCountry(row.country);store.courseRegions[row.country]=GolfCourseLocations.unique([...(store.courseRegions[row.country]||[]),row.region]);}writeLocalStore();}catch(error){console.warn('Shared locations unavailable',error);}
     renderCoursesAdmin();
-  }
-  const PRE_COURSE_LIST_IMPORT_KEY = "awayGolfPreCourseListImportV1";
-  function removeConfirmedCourseDrafts(library = getMasterCourseLibrary()) {
-    if (!library) return 0;
-    const state = library.state(), keys = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith("awayGolfCourseDraft:")) keys.push(key);
-    }
-    let removed = 0;
-    for (const key of keys) {
-      try {
-        const draft = JSON.parse(localStorage.getItem(key) || "null"), id = String(draft?.course?.id || "");
-        const base = state.bases?.[id];
-        if (id && base && !state.pending?.[id] && !state.conflicts?.[id] && !state.proposals?.[id] && AwayCourseLibrary.same(draft.course, base.data)) {
-          localStorage.removeItem(key);
-          removed++;
-        }
-      } catch (_) {}
-    }
-    return removed;
-  }
-  function courseListTransferPayload(includeDrafts = false) {
-    const library = store.courseLibrary || {}, data = {
-      courses: JSON.parse(JSON.stringify(store.courses || [])),
-      courseCountries: JSON.parse(JSON.stringify(store.courseCountries || [])),
-      courseRegions: JSON.parse(JSON.stringify(store.courseRegions || {})),
-      // Pending uploads and conflicts belong to one browser. Transfer only the
-      // accepted master baselines so another device cannot submit the same
-      // pending change or inherit a stale review.
-      courseLibrary: JSON.parse(JSON.stringify({
-        bases: library.bases || {},
-        authority: library.authority || null,
-        lastSync: library.lastSync || null,
-        previousAuthorityBases: library.previousAuthorityBases || {},
-      })),
-    };
-    if (includeDrafts) {
-      data.courseFavourites = JSON.parse(JSON.stringify(store.courseFavourites || []));
-      data.courseDrafts = {};
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key?.startsWith("awayGolfCourseDraft:")) data.courseDrafts[key] = localStorage.getItem(key);
-      }
-    }
-    return {
-      format: "Away Golf Course List",
-      transferVersion: 1,
-      appVersion: document.querySelector('meta[name="app-version"]')?.content || "unknown",
-      exportedAt: new Date().toISOString(),
-      data,
-    };
-  }
-  function validateCourseListTransfer(payload) {
-    if (payload?.format !== "Away Golf Course List" || payload?.transferVersion !== 1 || !Array.isArray(payload?.data?.courses))
-      throw new Error("This is not a valid Away Golf course-list file.");
-    const ids = new Set();
-    for (const course of payload.data.courses) {
-      const id = String(course?.id || "").trim(), name = String(course?.name || "").trim();
-      if (!id || !name) throw new Error("The course-list file contains a course without an ID or name.");
-      if (ids.has(id)) throw new Error("The course-list file contains a duplicate course ID.");
-      ids.add(id);
-    }
-    return JSON.parse(JSON.stringify(payload.data));
-  }
-  function clearCourseDraftStorage() {
-    const keys=[];
-    for(let i=0;i<localStorage.length;i++){
-      const key=localStorage.key(i);
-      if(key?.startsWith("awayGolfCourseDraft:"))keys.push(key);
-    }
-    keys.forEach(key=>localStorage.removeItem(key));
-  }
-  function setCourseListFromTransfer(payload, preserveCurrent = true, restoreDrafts = false) {
-    const imported = validateCourseListTransfer(payload), previous = courseListTransferPayload(true),
-      previousFavourites = [...(store.courseFavourites || [])],
-      importedIds = new Set(imported.courses.map(course => String(course.id)));
-    if (preserveCurrent) localStorage.setItem(PRE_COURSE_LIST_IMPORT_KEY, JSON.stringify(expiringSafetyBackup(previous)));
-    const old = {
-      courses: store.courses,
-      courseCountries: store.courseCountries,
-      courseRegions: store.courseRegions,
-      courseLibrary: store.courseLibrary,
-      courseFavourites: store.courseFavourites,
-    };
-    try {
-      clearCourseDraftStorage();
-      store.courses = imported.courses;
-      store.courseCountries = imported.courseCountries || ["Australia"];
-      store.courseRegions = imported.courseRegions || {};
-      store.courseLibrary = {
-        bases: imported.courseLibrary?.bases || {},
-        authority: imported.courseLibrary?.authority || null,
-        lastSync: imported.courseLibrary?.lastSync || null,
-        previousAuthorityBases: imported.courseLibrary?.previousAuthorityBases || {},
-        pending: {}, conflicts: {}, countriesPending: [],
-      };
-      const favourites = restoreDrafts && Array.isArray(imported.courseFavourites)
-        ? imported.courseFavourites
-        : previousFavourites;
-      store.courseFavourites = favourites.filter(id => importedIds.has(String(id)));
-      if (restoreDrafts) for (const [key,value] of Object.entries(imported.courseDrafts || {})) localStorage.setItem(key,value);
-      masterCourseLibrary = null;
-      if (writeLocalStore() === false) throw new Error("The replacement list could not be saved on this device.");
-    } catch (error) {
-      Object.assign(store, old);masterCourseLibrary=null;
-      clearCourseDraftStorage();
-      for (const [key,value] of Object.entries(previous.data.courseDrafts || {})) localStorage.setItem(key,value);
-      try { writeLocalStore(); } catch (_) {}
-      throw error;
-    }
-  }
-  function downloadCourseListTransfer() {
-    const payload=courseListTransferPayload(false),stamp=new Date().toISOString().slice(0,10),
-      blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}),link=document.createElement("a");
-    link.href=URL.createObjectURL(blob);link.download=`Away-Golf-Course-List-${stamp}.json`;
-    document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-  }
-  function courseListMissingEventReferences(courses) {
-    const ids=new Set(courses.map(course=>String(course.id))),events=[store.event,...(store.eventWorkspace||[]).map(record=>record?.event)].filter(Boolean);
-    return events.filter(event=>eventDays(event).some(day=>event["course"+day]&&!ids.has(String(event["course"+day]))));
-  }
-  async function importCourseListTransfer(file) {
-    const payload=JSON.parse(await file.text()),imported=validateCourseListTransfer(payload),missing=courseListMissingEventReferences(imported.courses);
-    const warning=missing.length?`\n\n${missing.length} saved event plan${missing.length===1?" refers":"s refer"} to a course not included in this file. Those plans will retain their settings but may require that course to be selected again.`:"";
-    if(!confirm(`Replace all ${store.courses.length} courses on this device with the ${imported.courses.length} courses from this file?\n\nPlayers, favourites, events and scores will not be imported or replaced.${warning}`))return false;
-    setCourseListFromTransfer(payload,true,false);renderCoursesAdmin();return true;
   }
   function queueMasterCourse(c) {
     const library=getMasterCourseLibrary();if(!library)return;
@@ -5917,13 +5624,9 @@ Count-back if tied
     const panel=$("#masterCourseCloud");if(!panel)return;
     const library=getMasterCourseLibrary();if(!library)return;
     const conflicts=Object.keys(library.state().conflicts),pending=Object.keys(library.state().pending).length;
-    let courseUndo=null;try{courseUndo=JSON.parse(localStorage.getItem(PRE_COURSE_LIST_IMPORT_KEY)||"null");}catch{}
-    panel.innerHTML=`<b>Cloud Master Course List</b><p role="status">${esc(library.message)}</p><small>${pending ? pending+" course save(s) pending. " : ""}Changes download when you open Courses or refresh this list. Favourites stay personal to this device.</small><div class="rowBtns"><button class="primary" id="syncMasterCourseList" ${library.busy?'disabled':''}>${library.busy?'Synchronising…':'Refresh / Sync Courses'}</button>${!library.allowed?'<button class="soft" id="courseOwnerSignIn">Owner Sign-In</button>':''}${conflicts.length?'<button class="soft" id="reviewMasterCourses">Review Different Copies ('+conflicts.length+')</button>':''}</div><div class="rowBtns courseTransferActions"><button class="soft" id="exportCourseList">Download Course List</button><label class="backupImportLabel">Replace Course List from File<input type="file" id="importCourseList" accept="application/json,.json"></label>${courseUndo?'<button class="soft" id="undoCourseListImport">Undo Last Course Import</button>':''}</div><small>Course transfer changes only this device’s planning course list. Players, events, scores and personal favourites remain on this device.</small>`;
+    panel.innerHTML=`<b>Cloud Master Course List</b><p role="status">${esc(library.message)}</p><small>${pending ? pending+" course save(s) pending. " : ""}Changes download when you open Courses or refresh this list. Favourites stay personal to this device.</small><div class="rowBtns"><button class="primary" id="syncMasterCourseList" ${library.busy?'disabled':''}>${library.busy?'Synchronising…':'Refresh / Sync Courses'}</button>${!library.allowed?'<button class="soft" id="courseOwnerSignIn">Owner Sign-In</button>':''}${conflicts.length?'<button class="soft" id="reviewMasterCourses">Review Different Copies ('+conflicts.length+')</button>':''}</div>`;
     const shared=document.createElement('button');shared.type='button';shared.className='soft';shared.textContent='Review Shared Course Changes';shared.onclick=()=>{const host=$("#modalContent");$("#modalShade").classList.add('open');host.replaceChildren();const close=document.createElement('button');close.textContent='Close';close.onclick=()=>$("#modalShade").classList.remove('open');const reviews=document.createElement('div');host.append(close,reviews);void GolfCatalogueReview.render(reviews,AwayCloud,()=>syncMasterCourses(true));};panel.append(shared);
     $("#syncMasterCourseList").onclick=()=>void syncMasterCourses();
-    $("#exportCourseList").onclick=downloadCourseListTransfer;
-    $("#importCourseList").onchange=async event=>{const file=event.target.files?.[0];if(!file)return;try{if(await importCourseListTransfer(file))alert("Course list replaced successfully.");}catch(error){alert("The course list could not be replaced. "+(error.message||error));}finally{event.target.value="";}};
-    if($("#undoCourseListImport"))$("#undoCourseListImport").onclick=()=>{if(!confirm("Restore the course list that was on this device before the last course import?"))return;try{setCourseListFromTransfer(courseUndo,false,true);localStorage.removeItem(PRE_COURSE_LIST_IMPORT_KEY);renderCoursesAdmin();alert("The previous course list has been restored.");}catch(error){alert("The previous course list could not be restored. "+(error.message||error));}};
     if($("#courseOwnerSignIn"))$("#courseOwnerSignIn").onclick=openOwnerAccount;
     if($("#reviewMasterCourses"))$("#reviewMasterCourses").onclick=showMasterCourseConflicts;
   }
@@ -6034,6 +5737,7 @@ Count-back if tied
   function courseDetail(id, requestedCardTee = "", requestedCategory = "") {
     const acceptedCourse = course(id, true);
     if (!acceptedCourse) return;
+    const handicapReview=store.courseHandicapReviews?.[String(id)];
     const draftKey = "awayGolfCourseDraft:" + id;
     let draft;
     try { draft = JSON.parse(localStorage.getItem(draftKey) || "null"); } catch {}
@@ -6121,6 +5825,15 @@ Count-back if tied
       .join("");
     $("#modalContent").innerHTML =
       `<div class="courseDetailTop"><h2>Course Details — ${esc(c.name)}</h2><label class="favDetailToggle"><input type="checkbox" id="courseFavourite" ${isFavourite ? "checked" : ""}> Favourite course</label></div><div class="modalGrid courseContactGrid"><label>Name<input id="mcname" value="${esc(c.name)}"></label>${courseLocationFields(c)}<label>Club phone<input id="mcClubPhone" inputmode="tel" value="${esc(c.clubPhone || "")}"></label><label>Pro Shop phone<input id="mcProPhone" inputmode="tel" value="${esc(c.proPhone || "")}"></label><label>Club email<input id="mcClubEmail" inputmode="email" value="${esc(c.clubEmail || "")}"></label><label>Pro Shop email<input id="mcProEmail" inputmode="email" value="${esc(c.proEmail || "")}"></label><label>Golf professional’s name<input id="mcProName" value="${esc(c.proName || "")}"></label><label>Address / location<input id="mcaddress" value="${esc(c.address || "")}"></label><label>Google Maps link<input id="mcmap" value="${esc(c.mapLink || "")}"></label><label>Website<input id="mcweb" value="${esc(c.website || "")}"></label></div><label class="courseNotesLabel">Notes<textarea id="mcnotes" rows="4" placeholder="Course condition, greens cored, booking or clubhouse notes...">${esc(c.notes || "")}</textarea></label><div class="courseCategoryControls"><label class="courseCategorySelect"><b>Select Tee Data — Men/Women</b><select id="courseDataCategory"><option value="men" ${category==="men"?"selected":""}>Men</option><option value="women" ${category==="women"?"selected":""}>Women</option></select></label><label>Tee Positions<select id="courseTeePositionCount">${[1,2,3,4,5].map(n=>`<option value="${n}" ${n===cardTees.length?"selected":""}>${n}</option>`).join("")}</select></label></div><small>Choose how many tees to offer for this category. Hidden tees keep their saved data and return when you increase the number.</small>${category==="women"?`<div class="scorecardCopyRow"><label>Copy from<select id="copyMenSource">${GolfCourseCategories.positions(c).map(tee=>`<option value="${tee}" ${tee==="middle"?"selected":""}>Men’s ${GolfCourseCategories.positionLabel(c,tee)}${c.teeDetails?.[tee]?.colour?" · "+esc(c.teeDetails[tee].colour):""}</option>`).join("")}</select></label><label>Copy to<select id="copyWomenDestination">${cardTees.map(tee=>`<option value="${tee}" ${tee===activeCardTee?"selected":""}>Women’s ${GolfCourseCategories.positionLabel(categoryData,tee)}${categoryData.teeDetails?.[tee]?.colour?" · "+esc(categoryData.teeDetails[tee].colour):""}</option>`).join("")}</select></label><button type="button" class="soft" id="copyMenToWomen">Copy selected tee card</button></div><label class="cardCheckedConfirm"><input type="checkbox" id="womenDataChecked" ${categoryData.needsReview?"":"checked"}> Women’s ratings, pars, indexes and lengths checked against the official card</label>`:""}<h3>${category==="women"?"Women’s":"Men’s"} Tee Details</h3><p class="scorecardHelp">Choose the course marker colour, then enter each value. Press Enter to move to the next field.</p><table class="teeTable"><thead><tr><th>Tee</th><th>Colour</th><th>Slope</th><th>Scratch</th><th>Par</th><th>Length</th></tr></thead><tbody>${cardTees.map(tee=>teeRow(tee,GolfCourseCategories.positionLabel(categoryData,tee))).join("")}</tbody></table><div class="scorecardTeeHeading"><h3>Scorecard — Active Tee <span>${esc(teeMarkerColour(activeCardTee, c, category))}</span></h3><label>Scorecard tee<select id="scorecardTeeSelect">${cardOptions}</select></label></div><p class="scorecardHelp">Choose the tee card above. A new card copies the saved pars; enter its own indexes and lengths.</p><div class="courseDistanceControls"><label>Enter hole lengths in<select id="courseDistanceInput"><option value="metres" ${distanceInputUnit === "metres" ? "selected" : ""}>Metres</option><option value="yards" ${distanceInputUnit === "yards" ? "selected" : ""}>Yards</option></select></label><label>Save and display lengths as<select id="courseDistanceSave"><option value="metres" ${distanceSavedUnit === "metres" ? "selected" : ""}>${distanceInputUnit === "yards" ? "Convert to metres" : "Metres"}</option><option value="yards" ${distanceSavedUnit === "yards" ? "selected" : ""} ${distanceInputUnit === "yards" ? "" : "disabled"}>Keep yards as entered</option></select></label><small>1 yard = 0.9144 metres. Converted metres are rounded to whole metres for each hole. Totals add the saved hole lengths.</small></div><div class="scoreMini"><div class="scoreNineWrap">${scoreTable(1, 9, "Front Nine")}${scoreTable(10, 18, "Back Nine")}</div></div><div class="rowBtns" style="margin-top:12px"><button class="soft" id="saveCourseDraft">Save Draft</button><button class="primary" id="saveCourseModal">Save Completed Course</button>${c.mapLink ? `<button class="soft" id="openMapLink">Open Map</button>` : ""}<button class="soft" id="closeModal">Close</button></div>`;
+    if(handicapReview) {
+      const tees=Object.keys(handicapReview.tees).map(key=>{
+        const [category,tee]=key.split("|");
+        return (category==="women"?"Women":"Men")+" · "+teeMarkerColour(tee,c,category);
+      });
+      $(".courseDetailTop").insertAdjacentHTML("afterend",
+        `<div class="emergencyWarning"><b>Course handicap review required</b><span>Check the official slope, scratch rating and par for ${esc(tees.join(", "))}.</span></div>
+        <label class="cardCheckedConfirm"><input type="checkbox" id="confirmHandicapCourseReview"> I checked the flagged tee ratings against the club’s current figures</label>`);
+    }
     if (copyCardOptions)
       $(".scorecardTeeHeading").insertAdjacentHTML(
         "afterend",
@@ -6354,13 +6067,30 @@ Count-back if tied
       categoryData.activeScorecardTee = activeCardTee;
       addCourseCountry(c.country);
       if (!locationIssues.length) { delete c.locationRequired; c.locationIdentified = true; }
+      const priorReviews=store.courseHandicapReviews;
+      if($("#confirmHandicapCourseReview")?.checked && priorReviews?.[id]===handicapReview) {
+        const valid=Object.keys(handicapReview.tees).every(key=>{
+          const [category,tee]=key.split("|"), detail=GolfCourseCategories.data(c,category).teeDetails?.[tee];
+          return detail && +detail.slope>=55 && +detail.slope<=155 && +detail.scratch>0 && +detail.par>0;
+        });
+        if(!valid){alert("Complete slope, scratch rating and par for the flagged tees before confirming.");return;}
+        store.courseHandicapReviews={...priorReviews};
+        delete store.courseHandicapReviews[id];
+      }
       const previous = JSON.parse(JSON.stringify(acceptedCourse));
       for (const key of Object.keys(acceptedCourse)) delete acceptedCourse[key];
       Object.assign(acceptedCourse, c);
-      if (!save()) { for (const key of Object.keys(acceptedCourse)) delete acceptedCourse[key]; Object.assign(acceptedCourse, previous); return; }
+      if (!save()) {
+        store.courseHandicapReviews=priorReviews;
+        for (const key of Object.keys(acceptedCourse)) delete acceptedCourse[key];
+        Object.assign(acceptedCourse, previous);
+        return;
+      }
+      try { localStorage.removeItem(draftKey); } catch {}
       $("#modalContent").oninput = $("#modalContent").onchange = null;
       queueMasterCourse(acceptedCourse);
       queueMasterCountry(c.country);
+      if(handicapReview && !store.courseHandicapReviews?.[id] && $("#wizardShade").classList.contains("open"))renderWizard();
       $("#modalShade").classList.remove("open");
     };
   }
@@ -6395,7 +6125,7 @@ Count-back if tied
         star = favIds.has(String(c.id))
           ? '<span class="courseFavouriteStar" title="Favourite course">★</span>'
           : "";
-      return `<div class="courseRow ${c.available === false ? "inactive" : ""}"><div><b>${star}${esc(c.name)}</b><small>Middle / ${esc(teeMarkerColour("middle", c))} — Slope ${esc(t.slope || v.slope || "—")} • Par ${esc(t.par || "—")} • Length ${courseDistanceTotal(courseScorecard(c, "middle") || {}) ? courseDistanceTotal(courseScorecard(c, "middle")) + " " + courseDistanceAbbrev(courseScorecard(c, "middle")) : t.length ? esc(t.length) + " m" : "—"}</small><small>Cards Stored Men ${GolfCourseCategories.storedCount(c,"men")} Women ${GolfCourseCategories.storedCount(c,"women")}</small><small>${esc([c.country || "Australia", c.state, c.region].filter(Boolean).join(" · "))} • ${c.address ? esc(c.address) : "Location not yet entered"}${c.proPhone ? " • Pro Shop " + esc(c.proPhone) : ""}</small><span class="courseStatus">${status}</span><small>${esc(getMasterCourseLibrary()?.status(String(c.id)) || "On this device")}</small>${c.notes ? `<small>${esc(c.notes)}</small>` : ""}</div><div class="rowBtns"><button class="soft" data-cinfo="${c.id}">Course Details</button>${c.available === false ? `<button class="soft" data-creactivate="${c.id}">Reactivate</button>` : `<button class="danger" data-cinactive="${c.id}">−</button>`}</div></div>`;
+      return `<div class="courseRow ${c.available === false ? "inactive" : ""}"><div><b>${star}${esc(c.name)}</b><small>Middle / ${esc(teeMarkerColour("middle", c))} — Slope ${esc(t.slope || v.slope || "—")} • Par ${esc(t.par || "—")} • Length ${courseDistanceTotal(courseScorecard(c, "middle") || {}) ? courseDistanceTotal(courseScorecard(c, "middle")) + " " + courseDistanceAbbrev(courseScorecard(c, "middle")) : t.length ? esc(t.length) + " m" : "—"}</small><small>Cards Stored Men ${GolfCourseCategories.storedCount(c,"men")} Women ${GolfCourseCategories.storedCount(c,"women")}</small><small>${esc([c.country || "Australia", c.state, c.region].filter(Boolean).join(" · "))} • ${c.address ? esc(c.address) : "Location not yet entered"}${c.proPhone ? " • Pro Shop " + esc(c.proPhone) : ""}</small><span class="courseStatus">${status}</span>${store.courseHandicapReviews?.[String(c.id)]?'<strong>Course handicap review required</strong>':""}<small>${esc(getMasterCourseLibrary()?.status(String(c.id)) || "On this device")}</small>${c.notes ? `<small>${esc(c.notes)}</small>` : ""}</div><div class="rowBtns"><button class="soft" data-cinfo="${c.id}">Course Details</button>${c.available === false ? `<button class="soft" data-creactivate="${c.id}">Reactivate</button>` : `<button class="danger" data-cinactive="${c.id}">−</button>`}</div></div>`;
     };
     let ret = wizardReturnStep
       ? `<div class="returnSetupBar"><button class="soft" id="returnToWizardCourses">← Return to Setup</button></div>`
@@ -6490,7 +6220,11 @@ Count-back if tied
     }
     if (t.dataset.pinfo) playerInfo(t.dataset.pinfo);
     if (t.dataset.pinactive) {
-      openRemovePlayer(t.dataset.pinactive);
+      let p = player(t.dataset.pinactive);
+      if (confirm(`Make ${p.name} inactive?`)) {
+        p.rosterActive = false;
+        save();
+      }
     }
     if (t.dataset.preactivate) {
       player(t.dataset.preactivate).rosterActive = true;
@@ -6522,36 +6256,6 @@ Count-back if tied
     benefits: {},
     benefitOpen: new Set(),
   };
-  function refreshOpenWizardFromCloud() {
-    // A background organiser refresh belongs to the published event in
-    // `store.event`.  It must never replace a brand-new plan currently being
-    // typed in the wizard (which lives in `W.event`).  Doing so redraws the
-    // form, drops input focus and restores the old published event name.
-    if (
-      W?.newEvent ||
-      !store.event ||
-      !$("#wizardShade")?.classList.contains("open")
-    )
-      return;
-    const step = Math.min(6, Math.max(1, +(W?.step || store.event.draftStep || 6)));
-    W = {
-      step,
-      newEvent: false,
-      event: JSON.parse(JSON.stringify(store.event)),
-      invites: new Map(),
-      competitions: new Set(store.event.competitions || []),
-      benefits: JSON.parse(JSON.stringify(store.event.benefits || {})),
-      benefitOpen: new Set(),
-    };
-    Object.entries(store.event.invitationStatus || {}).forEach(([id, status]) =>
-      sharedPositionId(id, W.event) === String(id) && W.invites.set(String(id), status),
-    );
-    if (!W.invites.size)
-      (store.event.confirmed || []).forEach(id =>
-        sharedPositionId(id, W.event) === String(id) && W.invites.set(String(id), "accepted"),
-      );
-    renderWizard();
-  }
   const stepNames = [
     "Event details",
     "Select players",
@@ -6560,14 +6264,6 @@ Count-back if tied
     "NTP setup",
     "Review and Move to Scoring",
   ];
-  function chooseAwayNewEventPlayers() {
-    if(isGuestOrganiser())return alert("Guest Organiser access cannot create another event.");
-    $("#modalContent").innerHTML=`<h2>Players for this new event</h2><p>Use your saved group for regular events, or start a fresh list for a different group of players.</p><div class="rowBtns"><button type="button" class="primary" id="awayKeepPlayerList">Use existing players</button><button type="button" class="soft" id="awayNewPlayerList">Start with a new player list</button></div><p class="hint">A new list keeps earlier players inactive and preserves previous events and results. The current list changes only when you save the replacement.</p><button type="button" class="soft" id="awayCancelNewPlayers">Cancel</button>`;
-    $("#modalShade").classList.add("open");
-    $("#awayKeepPlayerList").onclick=()=>{$("#modalShade").classList.remove("open");openWizard();};
-    $("#awayNewPlayerList").onclick=()=>openSpreadsheetPlayerList(chooseAwayNewEventPlayers,{replaceActive:true,onSaved:()=>{$("#modalShade").classList.remove("open");openWizard();}});
-    $("#awayCancelNewPlayers").onclick=()=>{$("#modalShade").classList.remove("open");};
-  }
   function openWizard() {
     if (isGuestOrganiser()) return alert("Guest Organiser access cannot create another event.");
     W = {
@@ -6593,6 +6289,7 @@ Count-back if tied
         scratchMaxHcp: 10,
         scratchScoringMode: "stroke",
         ambroseScoringMode: "scorerOnly",
+        ambroseRoleOrder: "last",
         ambroseMinimumDrives: 3,
         ntpDay1Count: 1,
         ntpJackpot: false,
@@ -6614,15 +6311,14 @@ Count-back if tied
     $("#wizardShade").classList.add("open");
     renderWizard();
   }
-  function reopenEventPlan(fromDraw = false) {
+  function reopenEventPlan() {
     if (!store.event) return openWizard();
     const e = JSON.parse(JSON.stringify(store.event));
     if(!e.locked&&!eventDays(e).some(day=>dayHasScoreEntries(day)))e.courseCategoryVersion=1;
     e.singleStablefordFormat =
       e.singleStablefordFormat || (e.days > 1 ? "aggregate" : "daily");
     W = {
-      step: fromDraw === true ? 1 : Math.min(6, Math.max(1, +(e.draftStep || 6))),
-      returnToDraw: fromDraw === true,
+      step: Math.min(6, Math.max(1, +(e.draftStep || 6))),
       newEvent: false,
       event: e,
       invites: new Map(),
@@ -6643,11 +6339,8 @@ Count-back if tied
     nav("homePage");
     renderWizard();
   }
-  $("#newEvent").onclick = chooseAwayNewEventPlayers;
-  $("#cancelWizard").onclick = () => {
-    $("#wizardShade").classList.remove("open");
-    if (W.returnToDraw) nav("teamsPage");
-  };
+  $("#newEvent").onclick = openWizard;
+  $("#cancelWizard").onclick = () => $("#wizardShade").classList.remove("open");
   $("#backWizard").onclick = () => {
     if (W.step > 1) {
       W.step--;
@@ -6658,12 +6351,14 @@ Count-back if tied
     if (!validateStep()) return;
     if (W.step < 6) {
       W.step++;
+      if (W.step===2 && (W.event.strokeIntakeMode||W.event.strokeSuppliedHandicaps)) applyCalculatedEventHandicaps(W.event);
       renderWizard();
     } else finishEvent();
   };
   $("#wizardOrganiserInstructions").onclick = openOrganiserInstructions;
   $("#saveEventDraft").onclick = () => {
     if (W.step === 1) syncEventFields();
+    if (globalThis.window?.GES_ACCOUNT_CONFIG && !requireStrokeOrganiser()) return;
     if (!W.event.name) return alert("Please enter an event name before saving the draft.");
     if (!saveWizardDraft()) return;
     $("#wizardShade").classList.remove("open");
@@ -6874,12 +6569,22 @@ Count-back if tied
   }
   function scoringIsOpen(day, event = store.event, now = new Date()) {
     if (!event || event.cancelledRounds?.["day" + day]) return false;
-    if (event.testMode || event.ridgeTestMode) return true;
+    const registered=event.starterRegistration?.["day"+day];
+    if (registered && event.groupSetup?.["day"+day]?.groups?.some(group=>group.some(id=>registered[id]?.withdrew)) && ambroseIsOn(event,day)) return false;
+    if (deferredStrokeHandicaps(event) && !event.starterReady?.["day"+day]) return false;
     if (event.scoringOpenedEarly?.["day" + day]) return true;
+    if (starterOpeningMode(day,event)==="organiser") return false;
+    if ((event.testMode || event.ridgeTestMode) && !deferredStrokeHandicaps(event)) return true;
     const opens = scoringOpeningTime(day, event);
     return Boolean(opens && now >= opens);
   }
+  function scoringOpeningMessage(day, event = store.event) {
+    return starterOpeningMode(day,event)==="organiser"
+      ? "Scoring will open when the organiser is ready."
+      : "Scoring opens at "+scoringOpeningLabel(day,event)+", 15 minutes before the first tee time.";
+  }
   function scoringOpeningLabel(day, event = store.event) {
+    if(starterOpeningMode(day,event)==="organiser")return "waiting for the organiser";
     const opens = scoringOpeningTime(day, event);
     return opens
       ? opens.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", ...(event.timeZone?{timeZone:event.timeZone}:{}) })
@@ -6888,7 +6593,7 @@ Count-back if tied
   function scheduleScoringOpening(day, event = store.event) {
     clearTimeout(scoringOpenTimer);
     scoringOpenTimer = null;
-    if (!event || event.cancelledRounds?.["day" + day] || scoringIsOpen(day, event)) return;
+    if (!event || event.cancelledRounds?.["day" + day] || scoringIsOpen(day, event) || starterOpeningMode(day,event)==="organiser" || (deferredStrokeHandicaps(event)&&!event.starterReady?.["day"+day])) return;
     const opens = scoringOpeningTime(day, event);
     if (!opens) return;
     const remaining = Math.max(0, opens.getTime() - Date.now());
@@ -6917,13 +6622,23 @@ Count-back if tied
   document.addEventListener("visibilitychange", refreshScoringOpeningOnWake);
   window.addEventListener("focus", refreshScoringOpeningOnWake);
   window.addEventListener("pageshow", refreshScoringOpeningOnWake);
+  function requireStrokeOrganiser() {
+    if (strokeOrganiserComplete(W.event.organiserInformation)) return true;
+    if (W.step !== 1) {
+      W.step = 1;
+      renderWizard();
+    }
+    const help = $("#weOrganiserHelp");
+    help.setAttribute("role","alert");
+    const missing = [$("#weOrganiserName"),$("#weOrganiserPhone"),$("#weOrganiserEmail")].find(field =>
+      !field.value.trim() || !field.validity.valid || (field.type === "tel" && !/\d/.test(field.value)));
+    (missing || $("#weOrganiserEmail")).focus();
+    return false;
+  }
   function validateStep() {
-    if(isMatchplay(W.event)&&W.step===2){try{GolfMatchplayPlanning.validate(W.event);return true;}catch(error){alert(error.message);return false;}}
-    if(isMatchplay(W.event)&&W.step===3)return true;
-    if(isMatchplay(W.event)&&W.step===5){try{matchPlayTvMessages(W.event);return true;}catch(error){alert(error.message);return false;}}
-
+    if (W.step === 1) syncEventFields();
+    if (globalThis.window?.GES_ACCOUNT_CONFIG && !requireStrokeOrganiser()) return false;
     if (W.step === 1) {
-      syncEventFields();
       if (!W.event.name) return alert("Please enter an event name.");
       if (!W.event.course1)
         return alert(
@@ -6933,6 +6648,8 @@ Count-back if tied
         );
       for (const day of eventDays(W.event)) {
         if (!W.event["course" + day]) return alert(`Please select a Day ${day} course.`);
+        if (deferredStrokeHandicaps(W.event) && eventPlayerCategories(day,W.event).some(category=>!enabledEventTeesForCategory(W.event,day,category).length))
+          return alert(`Select the playing tee for each category on Day ${day}.`);
         const date = eventDate(day, W.event);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return alert(`Please enter the Day ${day} date.`);
         if (day > 1 && date <= eventDate(day - 1, W.event)) return alert("Playing dates must be in day order. Leave a gap for a rest day if needed.");
@@ -6955,6 +6672,7 @@ Count-back if tied
       }
     }
     if (W.step === 2) {
+      if (W.event.strokeIntakeMode||W.event.strokeSuppliedHandicaps) applyCalculatedEventHandicaps(W.event);
       const selected = [...W.invites].filter(([, status]) => ["accepted", "awaiting"].includes(status)).length;
       if (selected < (+W.event.fieldSize || 0)) return alert(`Select your trip field of ${W.event.fieldSize} players first. Then untick any days they are resting.`);
       for (const day of eventDays(W.event)) {
@@ -6962,19 +6680,6 @@ Count-back if tied
         const realCount = ids.filter(id => id !== NO_PARTNER_ID).length;
         if (realCount < 4 || realCount === 5) return alert(`Day ${day} needs four real players, or at least six, to form the supported teams of three or four. Review that day's availability.`);
         if (ids.filter(id => id === NO_PARTNER_ID).length > 1) return alert("Only one No Partner position can be used on a day.");
-      }
-    }
-    if (W.step === 4 && isMatchplay(W.event) && !matchPlayHasScores(W.event)) {
-      const P = GolfMatchplayPlanning;
-      if (Object.keys(W.event.matchplay?.preferredLiesByRound || {}).length) {
-        if (GolfMatchplay.ROUNDS.some((_, round) => P.roundPreferredLie(W.event, round) === "unspecified"))
-          return alert("Use Edit Preferred Lies on the fixed draw to choose a method for each round with preferred lies.");
-      } else {
-        const plan = P.preferredLiesPlan(W.event);
-        if (plan.mode === "selected" && !eventDays(W.event).some(day => plan.days.includes(day)))
-          return alert("Select at least one day for preferred lies.");
-        if (plan.mode !== "none" && !plan.method)
-          return alert("Choose the preferred lie method.");
       }
     }
     if (W.step === 3) {
@@ -7023,16 +6728,9 @@ Count-back if tied
       )
       .join("");
   }
-  function courseChoiceControl(day, shared = false) {
+  function courseChoiceControl(day) {
     const selected = course(W.event["course" + day]);
-    const name = esc(selected?.name || "Choose a course");
-    const region = selected?.region ? `<em>${esc(selected.region)}</em>` : "";
-    const options = (isMatchplay(W.event) && !selected ? '<option value="">Choose a course</option>' : "") +
-      courseOptions(W.event["course" + day]);
-    const control = shared
-      ? `<div class="courseChoiceBtn mpSharedCourse"><span><small>DAY 1 COURSE</small><b>${name}</b>${region}</span></div>`
-      : `<button type="button" class="courseChoiceBtn" id="chooseCourse${day}"><span><small>SELECTED COURSE</small><b>${name}</b>${region}</span><strong>Choose Course ›</strong></button>`;
-    return `<div class="courseChoiceControl"><select id="weC${day}" class="courseNativeSelect" aria-hidden="true" tabindex="-1">${options}</select>${control}</div>`;
+    return `<div class="courseChoiceControl"><select id="weC${day}" class="courseNativeSelect" aria-hidden="true" tabindex="-1">${courseOptions(W.event["course" + day])}</select><button type="button" class="courseChoiceBtn" id="chooseCourse${day}"><span><small>SELECTED COURSE</small><b>${esc(selected?.name || "Choose a course")}</b>${selected?.region ? `<em>${esc(selected.region)}</em>` : ""}</span><strong>Choose Course ›</strong></button></div>`;
   }
   function openCoursePicker(day) {
     syncEventFields();
@@ -7074,7 +6772,7 @@ Count-back if tied
           (b.onclick = () => {
             W.event[chosenKey] = b.dataset.pickcourse;
             W.event.scorecardsChecked = false;
-            if (!isMatchplay(W.event) && day === 1 && W.event.days > 1 && !W.event.course2)
+            if (day === 1 && W.event.days > 1 && !W.event.course2)
               W.event.course2 = b.dataset.pickcourse;
             $("#modalShade").classList.remove("open");
             renderStep1();
@@ -7103,15 +6801,14 @@ Count-back if tied
     ).join("");
   }
   function startFormatOptions(selected) {
-    if(isMatchplay(W.event)) return '<option value="single">Single Tee</option>';
     return `<option value="single" ${selected === "single" ? "selected" : ""}>Single Tee</option><option value="two" ${selected === "two" ? "selected" : ""}>Two Tees</option><option value="shotgun" ${selected === "shotgun" ? "selected" : ""}>Shotgun</option>`;
   }
-  function dayStartControls(day) {
-    const m = isMatchplay(W.event)?"single":startMethodFor(W.event, day),
-      holes = startHolesFor(W.event, day), times = startTimesFor(W.event, day), intervals = teeIntervalsFor(W.event, day);
-    if (m === "shotgun")
-      return `<div class="shotgunSetup"><label>Shotgun Time</label><input id="weD${day}Time1" type="time" value="${times[0]}"><p>Starting holes for each group will be assigned on the Groups &amp; Teams page.</p></div>`;
-    if (m === "two")
+  function dayStartControls(day, startFormat) {
+    if (startFormat === "shotgun")
+      return `<p>Starting holes for each group will be assigned on the Groups &amp; Teams page.</p>`;
+    const holes = startHolesFor(W.event, day),
+      times = startTimesFor(W.event, day), intervals = teeIntervalsFor(W.event, day);
+    if (startFormat === "two")
       return `<div class="twoTeeSetup"><div class="teeScheduleRow"><label>Hole #<select id="weD${day}T1">${holeOptions(holes[0])}</select></label><label>First Tee Time<input id="weD${day}Time1" type="time" value="${times[0]}"></label><label>Tee Time Interval<select id="weD${day}Interval1">${intervalOptions(intervals[0])}</select></label></div><div class="teeScheduleRow"><label>Hole #<select id="weD${day}T2">${holeOptions(holes[1])}</select></label><label>First Tee Time<input id="weD${day}Time2" type="time" value="${times[1]}"></label><label>Tee Time Interval<select id="weD${day}Interval2">${intervalOptions(intervals[1])}</select></label></div><p>Set each tee independently; their intervals may differ.</p></div>`;
     return `<div class="singleTeeSetup teeScheduleRow"><label>Hole #<select id="weD${day}T1">${holeOptions(holes[0])}</select></label><label>First Tee Time<input id="weD${day}Time1" type="time" value="${times[0]}"></label><label>Tee Time Interval<select id="weD${day}Interval1">${intervalOptions(intervals[0])}</select></label></div>`;
   }
@@ -7122,73 +6819,46 @@ Count-back if tied
     W.event.startHoles ||= {};
     W.event.startTimes ||= {};
     W.event.teeIntervals ||= {};
-    const matchplay = isMatchplay(W.event);
-    const venue = matchplay ? GolfMatchplayPlanning.ensure(W.event).venue : null;
     for (const day of eventDays(W.event)) {
-      W.event["course" + day] ??= venue === "multiple" && day > 1 ? "" : W.event.course1 || activeCourses()[0]?.id || "";
+      W.event["course" + day] ??= W.event.course1 || activeCourses()[0]?.id || "";
     }
-    GolfMatchplayPlanning.applyPlayoffVenue(W.event);
-    const timeZoneField = `<label>Course time zone<select id="weTimezone"><option value="" ${!W.event.timeZone?"selected":""}>This device's local time</option><option value="Australia/Sydney" ${W.event.timeZone==="Australia/Sydney"?"selected":""}>Sydney / NSW</option><option value="Asia/Ho_Chi_Minh" ${W.event.timeZone==="Asia/Ho_Chi_Minh"?"selected":""}>Vietnam</option></select></label>`;
+    const scorer = Boolean(globalThis.window?.GES_ACCOUNT_CONFIG);
+    const eventName = `<label class="strokeEventName">Event name<input id="weName" maxlength="120" ${scorer?"required":""} value="${esc(W.event.name)}"${scorer?"":' placeholder="Give Your Trip a Name to Remember"'}></label>`;
     $("#wizardBody").innerHTML = `<h3>Event details</h3>
-      <fieldset class="mpEventTypes"><legend>Event type</legend>
-        <label><input type="radio" name="weEventType" value="golf" ${!isMatchplay(W.event)?"checked":""}><span>Set up a single or multi-day event based on stroke play (stableford scoring) with opportunities for multiple competition formats.</span></label>
-        ${window.AWAY_REVIEW_BUILD || awayMatchplayEnabled() || matchplay ? `<label><input type="radio" name="weEventType" value="matchplay" ${matchplay?"checked":""}><span>Set up a single or multi-day Play-off event based on Match Play.</span></label>` : ""}
-      </fieldset>${isMatchplay(W.event)?mpSetupFields():""}
-      <label>Event name<input id="weName" value="${esc(W.event.name)}" placeholder="${matchplay?'Name your Event':'Give Your Trip a Name to Remember'}"></label>
-      <div class="grid3"><label>${matchplay?"First playoff date":"Start date"}<input id="weDate" type="date" value="${esc(W.event.date)}"></label>
+      ${scorer
+        ? `${strokeOrganiserFields()}<fieldset id="weStrokePlanning" class="strokePlanningFields" aria-label="Event planning">${eventName}`
+        : `<div class="eventOrganiserLayout">${eventName}<fieldset><legend>Organiser information</legend>${organiserContactFields(W.event.organiserInformation,"weOrganiser")}</fieldset></div>`}
+      <div class="grid3"><label>Start date<input id="weDate" type="date" value="${esc(W.event.date)}"></label>
       <label>Event length<select id="weDays">${Array.from({length:7}, (_, i) => `<option value="${i+1}" ${W.event.days===i+1?"selected":""}>${i+1} playing day${i?"s":""}</option>`).join("")}</select></label>
-      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus" ${isMatchplay(W.event)?"disabled":""}>−</button><input id="weField" type="number" min="3" max="${isMatchplay(W.event)?160:144}" value="${W.event.fieldSize}" ${isMatchplay(W.event)?"readonly":""}><button type="button" id="weFieldPlus" ${isMatchplay(W.event)?"disabled":""}>+</button></div></label></div>
-      ${matchplay?`<div class="mpVenueFields">${timeZoneField}
-        <label>Playoff Venue<select id="mpVenue">
-          <option value="single" ${venue==="single"?"selected":""}>All rounds on one course</option>
-          <option value="multiple" ${venue!=="single"?"selected":""}>Multiple courses</option>
-        </select></label>
-      </div>`:timeZoneField}
+      <label>Size of Field<div class="fieldSizeStepper"><button type="button" id="weFieldMinus">−</button><input id="weField" type="number" min="3" max="60" value="${W.event.fieldSize}"><button type="button" id="weFieldPlus">+</button></div></label></div>
+      <div class="eventTimeAndHandicap">
+      <label>Course time zone<select id="weTimezone"><option value="" ${!W.event.timeZone?"selected":""}>This device's local time</option><option value="Australia/Sydney" ${W.event.timeZone==="Australia/Sydney"?"selected":""}>Sydney / NSW</option><option value="Asia/Ho_Chi_Minh" ${W.event.timeZone==="Asia/Ho_Chi_Minh"?"selected":""}>Vietnam</option></select></label>
+      ${deferredStrokeHandicaps(W.event)&&!W.event.locked?`<label>Generic Hcp 18<select id="weGenericHandicap18"><option value="no" ${W.event.genericHandicap18?"":"selected"}>No</option><option value="yes" ${W.event.genericHandicap18?"selected":""}>Yes</option></select></label>`:""}
+      </div>
       <p class="hint">Set each playing day independently. Dates default to consecutive days; change a date to allow a rest day. Tee times are local course times.</p>
-      ${eventDays(W.event).map(day => `<div class="daySetupCard"><div class="daySetupHead"><b>${W.event.days===1?"Course & Start":`Day ${day}`}</b><span>Course and starting arrangement</span></div>
+      ${eventDays(W.event).map(day => {
+        const startFormat = startMethodFor(W.event, day);
+        return `<div class="daySetupCard"><div class="daySetupHead"><b>${W.event.days===1?"Course & Start":`Day ${day}`}</b><span>Course and starting arrangement</span></div>
       ${day>1?`<label>Playing date<input type="date" id="weDayDate${day}" value="${eventDate(day,W.event)}"></label>`:""}
-      <div class="courseSelectRow">${courseChoiceControl(day, venue === "single" && day > 1)}<button class="soft" id="weC${day}Details">Course Details</button></div>
-      <div class="dayStartFormat"><label>Start Format</label><select id="weStart${day}">${startFormatOptions(startMethodFor(W.event,day))}</select></div>
-      ${dayStartControls(day)}${isMatchplay(W.event)?mpTeeControls(day):""}</div>`).join("")}
-      <div class="rowBtns"><button class="soft" id="wizardAddCourse">+ Add Club / Course</button><button class="soft" id="wizardManageCourses">Manage Club / Course List</button></div>`;
+      <div class="courseSelectRow">${courseChoiceControl(day)}<button class="soft" id="weC${day}Details">Course Details</button></div>
+      <div class="dayStartRow">
+        <label class="dayStartFormat">Start Format<select id="weStart${day}">${startFormatOptions(startFormat)}</select></label>
+        ${startFormat === "shotgun" ? `<label class="shotgunTime">Shotgun Time<input id="weD${day}Time1" type="time" value="${startTimesFor(W.event, day)[0]}"></label>` : ""}
+      </div>
+      ${deferredStrokeHandicaps(W.event)?`<div class="strokePlayingTees">${["men","women"].map(category=>`<label>${category==="women"?"Women’s":"Men’s"} playing tee<select data-stroke-tee="${day}|${category}"><option value="">Select the tee to be used</option>${courseEventTees(day,W.event,category).map(tee=>`<option value="${tee}" ${W.event.strokePlayingTees?.["day"+day]?.[category]===tee?"selected":""}>${esc(tee[0].toUpperCase()+tee.slice(1))} · ${esc(teeMarkerColour(tee,course(W.event["course"+day]),category))}</option>`).join("")}</select></label>`).join("")}</div>`:""}
+      ${dayStartControls(day, startFormat)}</div>`;
+      }).join("")}
+      <div class="rowBtns"><button class="soft" id="wizardAddCourse">+ Add Club / Course</button><button class="soft" id="wizardManageCourses">Manage Club / Course List</button></div>${scorer?"</fieldset>":""}`;
+    if (scorer) bindStrokeOrganiserFields();
     $("#weFieldMinus").onclick = () => { $("#weField").value=Math.max(3,+$("#weField").value-1); syncEventFields(); };
-    $("#weFieldPlus").onclick = () => { $("#weField").value=Math.min(144,+$("#weField").value+1); syncEventFields(); };
+    $("#weFieldPlus").onclick = () => { $("#weField").value=Math.min(60,+$("#weField").value+1); syncEventFields(); };
     $$("#wizardBody input, #wizardBody select").forEach(input => input.onchange = () => {
-      if(input.name==='weEventType'){
-        try{
-          syncEventFields();
-          W.event.benefits=structuredClone(W.benefits||{});
-          const wasMatchplay=isMatchplay(W.event);
-          const invites=[...W.invites];
-          const ordinaryInvites=W.event.normalCompetitionPlan?.invites||[];
-          W.competitions=new Set(GolfMatchplayPlanning.selectType(W.event,input.value,W.competitions));
-          if(!wasMatchplay&&isMatchplay(W.event)){
-            W.event.normalCompetitionPlan.invites=invites;
-            W.invites.clear();
-            W.benefits={};
-            syncMpInvites();
-          }else if(wasMatchplay&&!isMatchplay(W.event)){
-            W.invites=new Map(ordinaryInvites);
-            W.benefits=W.event.benefits||{};
-          }
-          renderStep1();
-        }catch(error){alert(error.message);renderStep1();}
-        return;
-      }
       syncEventFields();
-      if(input.id === "mpVenue"){
-        GolfMatchplayPlanning.setPlayoffVenue(W.event,input.value);
-        W.event.scorecardsChecked=false;
-        renderStep1();
-        return;
-      }
       if(input.id === "weDays" || input.id === "weDate" || input.id.startsWith("weStart")) renderStep1();
     });
-    bindMpSetup();
     for(const day of eventDays(W.event)) {
       $("#weC"+day+"Details").onclick = () => { syncEventFields(); courseDetail(W.event["course"+day]); };
-      const chooseCourse = $("#chooseCourse"+day);
-      if (chooseCourse) chooseCourse.onclick = () => openCoursePicker(day);
+      $("#chooseCourse"+day).onclick = () => openCoursePicker(day);
     }
     $("#wizardAddCourse").onclick = () => { syncEventFields(); wizardReturnStep=1; $("#wizardShade").classList.remove("open"); nav("coursesPage"); addCourse(); };
     $("#wizardManageCourses").onclick = () => { syncEventFields(); wizardReturnStep=1; $("#wizardShade").classList.remove("open"); nav("coursesPage"); renderCoursesAdmin(); };
@@ -7198,6 +6868,7 @@ Count-back if tied
     const previousStart = W.event.date;
     const previousDays = eventDays(W.event);
     W.event.name = $("#weName").value.trim();
+    W.event.organiserInformation = readOrganiserContact("weOrganiser");
     W.event.date = $("#weDate").value;
     W.event.days = +$("#weDays").value;
     for (const [id, selected] of Object.entries(W.event.competitionDays || {})) {
@@ -7209,18 +6880,19 @@ Count-back if tied
     W.event.fieldSize = +$("#weField").value || 8;
     W.event.timeZone = $("#weTimezone")?.value || "";
     W.event.course1 = $("#weC1").value;
+    if (deferredStrokeHandicaps(W.event)) for (const select of $$("[data-stroke-tee]")) {
+      const [day,category]=select.dataset.strokeTee.split("|");
+      ((W.event.strokePlayingTees ||= {})["day"+day] ||= {})[category]=select.value;
+      (W.event.scoringOpeningMode ||= {})["day"+day] ??= "organiser";
+    }
     W.event.dayDates ||= {};
     for (const day of eventDays(W.event)) {
-      const selectedCourse = $("#weC" + day)?.value;
-      W.event["course" + day] = isMatchplay(W.event) && W.event.matchplay?.venue
-        ? selectedCourse ?? W.event["course" + day] ?? ""
-        : selectedCourse || W.event["course" + day] || W.event.course1;
+      W.event["course" + day] = $("#weC" + day)?.value || W.event["course" + day] || W.event.course1;
       const dateInput = $("#weDayDate" + day);
       if (dateInput && dateInput.value !== eventDate(day, { ...W.event, date: previousStart, dayDates: {} })) W.event.dayDates["day" + day] = dateInput.value;
       else if (dateInput) delete W.event.dayDates["day" + day];
       if ($("#weStart" + day)) W.event.startMethods["day" + day] = $("#weStart" + day).value;
     }
-    GolfMatchplayPlanning.applyPlayoffVenue(W.event);
     W.event.startMethods = W.event.startMethods || {
       day1: "single",
       day2: "single",
@@ -7244,9 +6916,10 @@ Count-back if tied
       W.event.startTimes["day" + day] = [time1?.value || startTimesFor(W.event, day)[0], time2?.value || startTimesFor(W.event, day)[1] || time1?.value || "07:30"];
       W.event.teeIntervals["day" + day] = [+(interval1?.value || teeIntervalsFor(W.event, day)[0] || 8), +(interval2?.value || teeIntervalsFor(W.event, day)[1] || interval1?.value || 8)];
     }
-    if(isMatchplay(W.event)){GolfMatchplayPlanning.enforce(W.event);W.competitions=new Set(['matchplay']);for(const day of eventDays(W.event)){const t=$('#mpTee'+day);if(t){W.event.teeSelection||={};W.event.teeSelection['day'+day]=t.value;W.event.teeSelectionByCategory||={};W.event.teeSelectionByCategory['day'+day]={men:t.value,women:$('#mpWomenTee'+day)?.value||t.value};}}}
     W.event.startMethod = W.event.startMethods.day1;
     W.event.twoTeeStarts = Object.fromEntries(eventDays(W.event).map(day=>["day"+day,startHolesFor(W.event,day)]));
+    const genericHandicap=$("#weGenericHandicap18");
+    if(genericHandicap)setGenericHandicapChoice(W.event,genericHandicap.value==="yes");
   }
   function playerListSourceChoice(fromDatabase, back) {
     $("#modalContent").innerHTML=`<h2>Create Player List</h2><p>Choose where the players will come from.</p><div class="rowBtns"><button class="primary" id="importPlayerListChoice">Import</button><button class="soft" id="databasePlayerListChoice">From Database</button></div><p class="hint">Import: paste names, GolfLink numbers and optional GA handicaps from Excel.<br>From Database: select players already saved in this app.</p><button class="soft" id="backPlayerListChoice">Back</button>`;
@@ -7257,9 +6930,9 @@ Count-back if tied
   function spreadsheetProfileSignature() {
     return JSON.stringify(store.players.map(p=>[p.id,p.name,p.golfLink,p.ga,p.gaUpdatedAt,p.gaCategory,p.rosterActive,p.demoBatch]));
   }
-  function openSpreadsheetPlayerList(back, options = {}) {
+  function openSpreadsheetPlayerList(back) {
     const context=window.GES_PLANNER_CONTEXT;
-    $("#modalContent").innerHTML=`<h2>${options.replaceActive?"New Player List":"Import Player List"}</h2>${options.replaceActive?'<p>Paste the new event’s players below. Saving makes them active and moves earlier players to Inactive. Previous events, results and player profiles are retained. Nothing changes until you save.</p>':""}<label>Player List name<input id="spreadsheetListName" maxlength="60" placeholder="e.g. Oatlands field"></label><p>Copy spreadsheet cells, then paste below. ${options.replaceActive?"Use <b>Full Name · GolfLink · GA</b> or <b>First Name · Last Name · GolfLink · GA</b>. GA is optional and is imported for new players. To include Sex, paste with headings. M/F and Male/Female are recognised.":"Use <b>First Name · Last Name · GolfLink · GA</b>, or <b>Full Name · GolfLink · GA</b>. GA is optional. An optional final Category column accepts Men or Women. Headings are optional."}</p><p class="hint">A list of names is enough to start. GolfLink is optional and helps distinguish players with the same name. Keep GolfLink cells as Text to retain leading zeroes. Use No Official Handicap only when that applies and leave GA blank for that player. A plus GA can be written -1.1 or +1.1.</p><label>New players without a category<select id="spreadsheetDefaultCategory"><option value="men">Men</option><option value="women">Women</option></select></label><label>Paste from Excel<textarea id="spreadsheetPlayerPaste" rows="9" placeholder="First Name&#9;Last Name&#9;GolfLink&#9;GA"></textarea></label><div class="rowBtns"><button class="soft" id="previewSpreadsheetPlayers">Preview Import</button><button class="primary" id="saveSpreadsheetPlayers" disabled>Save Player List</button><button class="soft" id="backSpreadsheetPlayers">Back</button></div><p id="spreadsheetImportFeedback" role="status"></p><div id="spreadsheetPlayerPreview" class="spreadsheetPreview"></div>`;
+    $("#modalContent").innerHTML=`<h2>Import Player List</h2><label>Player List name<input id="spreadsheetListName" maxlength="60" placeholder="e.g. Oatlands field"></label><p>Copy spreadsheet cells, then paste below. Use <b>First Name · Last Name · GolfLink · GA</b>, or <b>Full Name · GolfLink · GA</b>. GA is optional. An optional final Category column accepts Men or Women. Headings are optional.</p><p class="hint">Use No Official Handicap in place of a GolfLink number and leave GA blank for that player. Keep GolfLink cells as Text to retain leading zeroes. A plus GA can be written -1.1 or +1.1.</p><label>New players without a category<select id="spreadsheetDefaultCategory"><option value="men">Men</option><option value="women">Women</option></select></label><label>Paste from Excel<textarea id="spreadsheetPlayerPaste" rows="9" placeholder="First Name&#9;Last Name&#9;GolfLink&#9;GA"></textarea></label><div class="rowBtns"><button class="soft" id="previewSpreadsheetPlayers">Preview Import</button><button class="primary" id="saveSpreadsheetPlayers" disabled>Save Player List</button><button class="soft" id="backSpreadsheetPlayers">Back</button></div><p id="spreadsheetImportFeedback" role="status"></p><div id="spreadsheetPlayerPreview" class="spreadsheetPreview"></div>`;
     let plan=null,signature='',paste='',category='';
     const reset=()=>{plan=null;$("#saveSpreadsheetPlayers").disabled=true;$("#spreadsheetPlayerPreview").innerHTML='';};
     $("#spreadsheetPlayerPaste").oninput=reset;$("#spreadsheetDefaultCategory").onchange=reset;
@@ -7267,16 +6940,12 @@ Count-back if tied
     $("#previewSpreadsheetPlayers").onclick=()=>{
       reset();try{
         paste=$("#spreadsheetPlayerPaste").value;category=$("#spreadsheetDefaultCategory").value;
-        const imported=GolfSpreadsheetImport.parseRoster(paste);
-        plan=GolfSpreadsheetImport.planRoster(imported,store.players,category);
-        if(options.replaceActive){
-          plan=plan.map(row=>row.existingId?{...row,ga:null}:row);
-        }
+        plan=GolfSpreadsheetImport.planRoster(GolfSpreadsheetImport.parseRoster(paste),store.players,category);
         const additions=plan.filter(r=>!r.existingId||store.players.find(p=>String(p.id)===String(r.existingId))?.rosterActive===false).length;
-        const limit=Number(context?.group?.golfer_count);if(!options.replaceActive&&limit>0&&store.players.filter(p=>!p.system&&p.rosterActive!==false).length+additions>limit)throw Error(`This import would exceed the approved ${limit} active players. Request a larger allowance or make unused players inactive first.`);
+        const limit=Number(context?.group?.golfer_count);if(limit>0&&store.players.filter(p=>!p.system&&p.rosterActive!==false).length+additions>limit)throw Error(`This import would exceed the approved ${limit} active players. Request a larger allowance or make unused players inactive first.`);
         signature=spreadsheetProfileSignature();
-        $("#spreadsheetPlayerPreview").innerHTML=`<table><thead><tr><th>Player</th><th>GolfLink</th><th>GA</th><th>Category</th><th>Action</th></tr></thead><tbody>${plan.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.golfLink||'No G/L Number')}</td><td>${r.ga===null?(r.existingId?'Keep saved GA':'—'):esc(formatGaHandicap(r.ga))}</td><td>${r.gaCategory==='women'?'Women':'Men'}</td><td>${esc(r.action)}</td></tr>`).join('')}</tbody></table>`;
-        $("#spreadsheetImportFeedback").textContent=`${plan.length} players ready: ${plan.filter(r=>!r.existingId).length} new. Matching saved profiles keep their IDs and contact details. ${options.replaceActive?"Pasted GAs are saved for new players. Matched players keep their saved GAs.":"Imported GA values update their saved GA; blank GA cells leave saved values unchanged."} Check the categories before saving.`;
+        $("#spreadsheetPlayerPreview").innerHTML=`<table><thead><tr><th>Player</th><th>GolfLink</th><th>GA</th><th>Category</th><th>Action</th></tr></thead><tbody>${plan.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.golfLink||'No G/L Number')}</td><td>${r.ga===null?'Keep saved / blank':esc(formatGaHandicap(r.ga))}</td><td>${r.gaCategory==='women'?'Women':'Men'}</td><td>${esc(r.action)}</td></tr>`).join('')}</tbody></table>`;
+        $("#spreadsheetImportFeedback").textContent=`${plan.length} players ready: ${plan.filter(r=>!r.existingId).length} new. Matching saved profiles keep their IDs and contact details. Imported GA values update their saved GA; blank GA cells leave saved values unchanged. Check the categories before saving.`;
         $("#saveSpreadsheetPlayers").disabled=false;
       }catch(e){plan=null;$("#spreadsheetImportFeedback").textContent=e.message;}
     };
@@ -7287,9 +6956,7 @@ Count-back if tied
       button.disabled=true;$("#previewSpreadsheetPlayers").disabled=true;$("#backSpreadsheetPlayers").disabled=true;
       const ids=[],previousPlayers=store.players,previousLists=store.playerLists;let completed=0;
       try{
-        if(options.replaceActive&&AwayCloud.saveImportedPlayer)throw Error("Use the online group’s new player-list page for this operation.");
         if(!AwayCloud.saveImportedPlayer)store.players=JSON.parse(JSON.stringify(store.players));
-        if(options.replaceActive)store.players.forEach(p=>{if(!p.system&&String(p.id)!==NO_PARTNER_ID)p.rosterActive=false;});
         for(const row of plan){
           feedback.textContent=`Saving player ${completed+1} of ${plan.length}…`;
           if(context!==window.GES_PLANNER_CONTEXT)throw Error('The active organiser group changed. Reopen the player list in the correct group.');
@@ -7307,7 +6974,7 @@ Count-back if tied
         }
         store.playerLists=[...store.playerLists,{id:uid(),name,playerIds:ids,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}];
         if(writeLocalStore()===false)throw Error('The named list could not be saved on this device.');
-        renderPlayersAdmin();if(feedback.isConnected!==false){(options.onSaved||back)();alert(options.replaceActive?`${ids.length} active players saved in ${name}. Earlier profiles and events are retained. Use Invite All when the event field is ready.`:`${ids.length} players saved in ${name}. Load this list into Invited when ready.`);}
+        renderPlayersAdmin();if(feedback.isConnected!==false){back();alert(`${ids.length} players saved in ${name}. Load this list into Invited when ready.`);}
       }catch(e){
         if(!AwayCloud.saveImportedPlayer){store.players=previousPlayers;store.playerLists=previousLists;}
         else store.playerLists=previousLists;
@@ -7320,27 +6987,49 @@ Count-back if tied
     const current=event===store.event || (event.workspaceId && String(event.workspaceId)===String(store.event?.workspaceId));
     return !current || !eventDays(event).some(day=>firstDayScoreEntry(day));
   }
-  function applySpreadsheetGa(event, changes) {
-    event.gaHandicaps ||= {};
-    for(const row of changes){
-      if(event.gaHandicaps[row.id]===row.ga)continue;event.gaHandicaps[row.id]=row.ga;
-      for(const values of Object.values(event.dailyHandicaps||{}))delete values[row.id];
-      for(const tees of Object.values(event.teeHandicaps||{}))for(const values of Object.values(tees||{}))delete values[row.id];
-      for(const tees of Object.values(event.teeHandicapSources||{}))for(const values of Object.values(tees||{}))delete values[row.id];
+  function setEventOfficialGa(event,id,ga) {
+    if(event.gaHandicaps?.[id]===ga&&!event.proposedHandicaps?.[id]&&!Number.isFinite(event.strokeSuppliedHandicaps?.[id]))return;
+    (event.gaHandicaps ||= {})[id]=ga;
+    delete event.proposedHandicaps?.[id];
+    delete event.strokeSuppliedHandicaps?.[id];
+    delete event.deemedHandicapDraft?.[id];
+    for(const [day,rows] of Object.entries(event.starterRegistration||{})){
+      const row=rows[id];
+      if(row?.kind!=="stated")continue;
+      delete row.kind;
+      delete row.value;
+      for(const sources of Object.values(event.teeHandicapSources?.[day]||{}))delete sources[id];
+    }
+    for(const [day,tees] of Object.entries(event.teeHandicaps||{})){
+      for(const [tee,values] of Object.entries(tees)){
+        const source=event.teeHandicapSources?.[day]?.[tee];
+        if(source?.[id]==="club-confirmed")continue;
+        delete values[id];
+        delete source?.[id];
+      }
+    }
+    for(const [day,values] of Object.entries(event.dailyHandicaps||{})){
+      const category=event.gaCategories?.[id]||"men";
+      const tee=event.teeSelectionByCategory?.[day]?.[category]||event.teeSelection?.[day];
+      if(event.teeHandicapSources?.[day]?.[tee]?.[id]!=="club-confirmed")delete values[id];
     }
     delete event.gaHandicapSetAt;
+    return true;
+  }
+  function applySpreadsheetGa(event, changes) {
+    for(const {id,ga} of changes)setEventOfficialGa(event,id,ga);
   }
   function openGaSpreadsheetImport(day, ids, back) {
     const event=W.event;if(!spreadsheetGaCanChange(event))return alert('GA handicaps cannot be imported after scoring has started.');
     const people=ids.map(id=>({...player(id),id:String(id),ga:eventGaHandicap(id,event)}));
-    $("#modalContent").innerHTML=`<h2>Paste GA Handicaps</h2><p>Paste <b>GolfLink + GA</b>, <b>Full Name + GA</b>, or <b>First Name + Last Name + GolfLink + GA</b>. These rows can be in any order. No Official Handicap rows are skipped; use the event estimate controls for those players.</p><p>Alternatively paste one GA column containing exactly ${people.length} rows, in the player order shown below. Keep blank cells for players without a GA. Blank values are left unchanged. Use -1.1 or +1.1 for a plus GA.</p><label>Paste from Excel<textarea id="gaSpreadsheetPaste" rows="8"></textarea></label><div class="rowBtns"><button class="soft" id="previewGaSpreadsheet">Preview GAs</button><button class="primary" id="applyGaSpreadsheet" disabled>Use these GAs</button><button class="soft" id="backGaSpreadsheet">Back to Handicaps</button></div><p id="gaSpreadsheetFeedback" role="status"></p><div id="gaSpreadsheetPreview" class="spreadsheetPreview"></div><details><summary>Player order for a GA-only column (${people.length})</summary><ol>${people.map(p=>`<li>${esc(playerIdentityLabel(p))}</li>`).join('')}</ol></details>`;
+    $("#modalContent").innerHTML=`<h2>Paste GA Handicaps</h2><p>Paste <b>GolfLink + GA</b>, <b>Full Name + GA</b>, or <b>First Name + Last Name + GolfLink + GA</b>. These rows can be in any order. An official GA replaces a deemed handicap for that player.</p><p>Alternatively paste one GA column containing exactly ${people.length} rows, in the player order shown below. Keep blank cells for players without a GA. Blank values are left unchanged. Use -1.1 or +1.1 for a plus GA.</p><label>Paste from Excel<textarea id="gaSpreadsheetPaste" rows="8"></textarea></label><div class="rowBtns"><button class="soft" id="previewGaSpreadsheet">Preview GAs</button><button class="primary" id="applyGaSpreadsheet" disabled>Use these GAs</button><button class="soft" id="backGaSpreadsheet">Back to Handicaps</button></div><p id="gaSpreadsheetFeedback" role="status"></p><div id="gaSpreadsheetPreview" class="spreadsheetPreview"></div><details><summary>Player order for a GA-only column (${people.length})</summary><ol>${people.map(p=>`<li>${esc(playerIdentityLabel(p))}</li>`).join('')}</ol></details>`;
     let plan=null,paste='';$("#backGaSpreadsheet").onclick=back;
     $("#gaSpreadsheetPaste").oninput=()=>{plan=null;$("#applyGaSpreadsheet").disabled=true;};
     $("#previewGaSpreadsheet").onclick=()=>{
       plan=null;$("#applyGaSpreadsheet").disabled=true;
-      try{paste=$("#gaSpreadsheetPaste").value;plan=GolfSpreadsheetImport.planGa(paste,people);$("#gaSpreadsheetPreview").innerHTML=`<table><thead><tr><th>Player</th><th>Current GA</th><th>Imported GA</th></tr></thead><tbody>${plan.changes.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.oldGa===null||r.oldGa===''?'—':esc(formatGaHandicap(r.oldGa))}</td><td>${esc(formatGaHandicap(r.ga))}</td></tr>`).join('')}</tbody></table>`;$("#gaSpreadsheetFeedback").textContent=`${plan.changes.length} GAs ready.${plan.skipped.length?' '+plan.skipped.length+' No Official Handicap row(s) skipped — use the event estimate controls for those players.':''}${plan.byOrder?' Matched by the displayed player order — check each name.':''} After applying, calculate and save the Men’s and Women’s tee handicaps as usual.`;$("#applyGaSpreadsheet").disabled=false;}catch(e){$("#gaSpreadsheetFeedback").textContent=e.message;}
+      try{paste=$("#gaSpreadsheetPaste").value;plan=GolfSpreadsheetImport.planGa(paste,people,{allowNewOfficialGa:true});$("#gaSpreadsheetPreview").innerHTML=`<table><thead><tr><th>Player</th><th>Current GA</th><th>Imported GA</th></tr></thead><tbody>${plan.changes.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.oldGa===null||r.oldGa===''?'—':esc(formatGaHandicap(r.oldGa))}</td><td>${esc(formatGaHandicap(r.ga))}</td></tr>`).join('')}</tbody></table>`;$("#gaSpreadsheetFeedback").textContent=`${plan.changes.length} GAs ready.${plan.skipped.length?' '+plan.skipped.length+' No Official Handicap row(s) skipped — use the event estimate controls for those players.':''}${plan.byOrder?' Matched by the displayed player order — check each name.':''} After applying, calculate and save the Men’s and Women’s tee handicaps as usual.`;$("#applyGaSpreadsheet").disabled=false;}catch(e){$("#gaSpreadsheetFeedback").textContent=e.message;}
     };
-    $("#applyGaSpreadsheet").onclick=()=>{if(!plan||paste!==$("#gaSpreadsheetPaste").value)return;if(W.event!==event||!spreadsheetGaCanChange(event))return alert('The event changed or scoring has started. Reopen Handicaps before importing.');applySpreadsheetGa(event,plan.changes);back();};
+    $("#applyGaSpreadsheet").onclick=()=>{if(!plan||paste!==$("#gaSpreadsheetPaste").value)return;if(W.event!==event||!spreadsheetGaCanChange(event))return alert('The event changed or scoring has started. Reopen Handicaps before importing.');applySpreadsheetGa(event,plan.changes);const issues=applyCalculatedEventHandicaps(event,null,new Set(plan.changes.map(row=>row.id)));back();if(issues.length)alert(issues.join("\n"));};
   }
 
   function openPlayerListManager(onClose = renderStep2) {
@@ -7349,10 +7038,9 @@ Count-back if tied
       const lists = [...store.playerLists].sort((a, b) =>
         String(a.name).localeCompare(String(b.name)),
       );
-      $("#modalContent").innerHTML = `<div class="playerListHead"><div><small>REUSABLE INVITATION GROUPS</small><h2>Named Player Lists</h2><p>Create lists from the Master Player List and reuse them in future events.</p></div><div class="rowBtns"><button class="primary" id="newNamedPlayerList">+ Create Player List</button><button class="soft" id="createDemoPlayerList">Create DEMO - 50 players</button></div></div><div class="namedPlayerListCards">${lists.map((list) => `<article><div><b>${esc(list.name)}</b><small>${(list.playerIds || []).filter((id) => player(id)).length} players</small></div><div class="rowBtns"><button class="soft" data-editplayerlist="${esc(list.id)}">Edit</button><button class="danger" data-deleteplayerlist="${esc(list.id)}">${list.demoBatch ? "Delete DEMO list and players" : "Delete"}</button></div></article>`).join("") || '<p class="hint">No named lists have been created yet.</p>'}</div><div class="ownerAccountActions"><button class="soft" id="closePlayerLists">Done</button></div>`;
+      $("#modalContent").innerHTML = `<div class="playerListHead"><div><small>REUSABLE INVITATION GROUPS</small><h2>Named Player Lists</h2><p>Create lists from the Master Player List and reuse them in future events.</p></div><button class="primary" id="newNamedPlayerList">+ Create Player List</button></div><div class="namedPlayerListCards">${lists.map((list) => `<article><div><b>${esc(list.name)}</b><small>${(list.playerIds || []).filter((id) => player(id)).length} players</small></div><div class="rowBtns"><button class="soft" data-editplayerlist="${esc(list.id)}">Edit</button><button class="danger" data-deleteplayerlist="${esc(list.id)}">Delete</button></div></article>`).join("") || '<p class="hint">No named lists have been created yet.</p>'}</div><div class="ownerAccountActions"><button class="soft" id="closePlayerLists">Done</button></div>`;
       $("#modalShade").classList.add("open");
       $("#newNamedPlayerList").onclick = () => playerListSourceChoice(()=>showEditor(),showManager);
-      $("#createDemoPlayerList").onclick = () => {if(createDemoPlayerList())showManager();};
       $("#closePlayerLists").onclick = () => {
         $("#modalShade").classList.remove("open");
         onClose();
@@ -7363,10 +7051,6 @@ Count-back if tied
       $$("[data-deleteplayerlist]").forEach(
         (button) => button.onclick = () => {
           const list = store.playerLists.find((x) => String(x.id) === String(button.dataset.deleteplayerlist));
-          if (list?.demoBatch) {
-            if(!confirm("Delete this DEMO list and its demo-only player profiles? Your original players will remain unchanged."))return;
-            try{deleteDemoPlayerList(list);writeLocalStore();renderPlayersAdmin();showManager();}catch(error){alert(error.message);}return;
-          }
           if (!list || !confirm(`Delete the named list "${list.name}"?\n\nThe players remain in the Master Player List.`)) return;
           store.playerLists = store.playerLists.filter((x) => String(x.id) !== String(list.id));
           writeLocalStore();
@@ -7378,7 +7062,7 @@ Count-back if tied
       const existing = store.playerLists.find((x) => String(x.id) === String(listId));
       const selected = new Set((existing?.playerIds || []).map(String));
       const players = activePlayers().filter(p=>playerMatchesEventRoster(p,existing||{}));
-      $("#modalContent").innerHTML = `<div class="playerListHead"><div><small>MASTER PLAYER LIST</small><h2>${existing ? "Edit Player List" : "Create Player List"}</h2><p>Name the list and tick every player to include.</p></div></div><label>Player List name<input id="namedPlayerListName" maxlength="60" value="${esc(existing?.name || "")}" placeholder="e.g. Volunteers' Ambrose"></label><div class="namedPlayerChecklist">${players.map((person) => `<label><input type="checkbox" data-listplayer="${esc(person.id)}" ${selected.has(String(person.id)) ? "checked" : ""}><span><b>${esc(demoPlayerLabel(person))}</b><small>${esc(person?.noOfficialHandicap ? "No Official Handicap" : person.golfLink || "")}</small></span></label>`).join("") || "<p>No active players are available.</p>"}</div><div class="ownerAccountActions"><button class="primary" id="saveNamedPlayerList">Save Player List</button><button class="soft" id="backToPlayerLists">Back</button></div>`;
+      $("#modalContent").innerHTML = `<div class="playerListHead"><div><small>MASTER PLAYER LIST</small><h2>${existing ? "Edit Player List" : "Create Player List"}</h2><p>Name the list and tick every player to include.</p></div></div><label>Player List name<input id="namedPlayerListName" maxlength="60" value="${esc(existing?.name || "")}" placeholder="e.g. Volunteers' Ambrose"></label><div class="namedPlayerChecklist">${players.map((person) => `<label><input type="checkbox" data-listplayer="${esc(person.id)}" ${selected.has(String(person.id)) ? "checked" : ""}><span><b>${esc(person.name)}</b><small>${esc(person?.noOfficialHandicap ? "No Official Handicap" : person.golfLink || "")}</small></span></label>`).join("") || "<p>No active players are available.</p>"}</div><div class="ownerAccountActions"><button class="primary" id="saveNamedPlayerList">Save Player List</button><button class="soft" id="backToPlayerLists">Back</button></div>`;
       $("#namedPlayerListName").focus();
       $("#backToPlayerLists").onclick = showManager;
       $("#saveNamedPlayerList").onclick = () => {
@@ -7415,7 +7099,7 @@ Count-back if tied
     const selected=[...W.invites].filter(([,status])=>["accepted","awaiting"].includes(status)).map(([id])=>String(id)).filter(id=>id!==NO_PARTNER_ID);
     if(!selected.length)return alert("Select the primary golfer for the shared position first.");
     const profiles=store.players.filter(p=>!p.system&&playerMatchesEventRoster(p,W.event)), name=id=>profiles.find(p=>String(p.id)===String(id))?.name || "Player";
-    $("#modalContent").innerHTML=`<h2>Shared Player Position</h2><p>Choose one position and assign its golfer for each day. Each golfer has a separate scorecard and handicap. Their aggregate scores and aggregate prize are shared.</p><label>Selected position<select id="sharedPrimary">${selected.map(id=>`<option value="${esc(id)}">${esc(name(id))}</option>`).join("")}</select></label><label>Primary golfer’s GA<input id="sharedPrimaryGa" type="number" min="-10" max="54" step="0.1"></label><label>Other golfer<select id="sharedOther"><option value="">Add a new golfer for this shared position</option>${profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}${p.rosterActive===false ? " (saved reserve player)" : ""}</option>`).join("")}</select></label><div id="sharedNewDetails"><label>First name<input id="sharedFirst" maxlength="80"></label><label>Last name<input id="sharedLast" maxlength="80"></label><label>Golf ID / GolfLink Number (optional)<select id="sharedIdChoice"><option value="insert">Insert</option><option value="none">No Official Handicap</option></select><input id="sharedRegistration" inputmode="numeric" maxlength="80"></label></div><label>Other golfer’s GA<input id="sharedOtherGa" type="number" min="-10" max="54" step="0.1"></label><label>Other golfer’s handicap category<select id="sharedCategory"><option value="men">Men</option><option value="women">Women</option></select></label><p>Use a negative GA for a plus handicap. Review GA & Tee Hcps after assigning the days.</p><div id="sharedDays"></div><button class="primary" id="saveSharedPosition">Save Shared Position</button> <button class="soft" id="removeSharedPosition">Remove Shared Arrangement</button> <button class="soft" id="closeSharedPosition">Close</button>`;
+    $("#modalContent").innerHTML=`<h2>Shared Player Position</h2><p>Choose one position and assign its golfer for each day. Each golfer has a separate scorecard and handicap. Their aggregate scores and aggregate prize are shared.</p><label>Selected position<select id="sharedPrimary">${selected.map(id=>`<option value="${esc(id)}">${esc(name(id))}</option>`).join("")}</select></label><label>Primary golfer’s GA<input id="sharedPrimaryGa" type="number" min="-10" max="54" step="0.1"></label><label>Other golfer<select id="sharedOther"><option value="">Add a new golfer for this shared position</option>${profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}${p.rosterActive===false ? " (saved reserve player)" : ""}</option>`).join("")}</select></label><div id="sharedNewDetails"><label>First name<input id="sharedFirst" maxlength="80"></label><label>Last name<input id="sharedLast" maxlength="80"></label><label>Golf ID / GolfLink Number<select id="sharedIdChoice"><option value="insert">Insert</option><option value="none">No Official Handicap</option></select><input id="sharedRegistration" inputmode="numeric" maxlength="80"></label></div><label>Other golfer’s GA<input id="sharedOtherGa" type="number" min="-10" max="54" step="0.1"></label><label>Other golfer’s handicap category<select id="sharedCategory"><option value="men">Men</option><option value="women">Women</option></select></label><p>Use a negative GA for a plus handicap. Review GA & Tee Hcps after assigning the days.</p><div id="sharedDays"></div><button class="primary" id="saveSharedPosition">Save Shared Position</button> <button class="soft" id="removeSharedPosition">Remove Shared Arrangement</button> <button class="soft" id="closeSharedPosition">Close</button>`;
     $("#modalShade").classList.add("open");
     function drawDays(){
       const slot=$("#sharedPrimary").value, other=$("#sharedOther").value,
@@ -7436,7 +7120,7 @@ Count-back if tied
           primaryGa=Number($("#sharedPrimaryGa").value), otherGa=Number($("#sharedOtherGa").value),
           newPlayer=existing || {id:crypto.randomUUID(),firstName:$("#sharedFirst").value.trim(),lastName:$("#sharedLast").value.trim(),golfLink:$("#sharedRegistration").value.trim(),noOfficialHandicap:$("#sharedIdChoice").value==="none",rosterActive:!window.GES_PLANNER_CONTEXT};
         if($("#sharedPrimaryGa").value==="" || $("#sharedOtherGa").value==="" || ![primaryGa,otherGa].every(ga=>Number.isFinite(ga)&&ga>=-10&&ga<=54))throw Error("Enter both golfers’ GA Handicaps from plus 10 to 54.");
-        if(!existing){if(!newPlayer.firstName || !newPlayer.lastName)throw Error("Enter the other golfer’s first and last names.");if(newPlayer.noOfficialHandicap)newPlayer.golfLink="";newPlayer.name=newPlayer.firstName+" "+newPlayer.lastName;const identityIssue=playerIdentityIssue(newPlayer);if(identityIssue)throw Error(identityIssue);if(W.event.demoBatch)newPlayer.demoBatch=W.event.demoBatch;newPlayer.ga=otherGa;newPlayer.gaCategory=$("#sharedCategory").value;newPlayer.gaUpdatedAt=new Date().toISOString();}
+        if(!existing){if(!newPlayer.firstName || !newPlayer.lastName)throw Error("Enter the other golfer’s first and last names.");if(!newPlayer.noOfficialHandicap && !/^[0-9]+$/.test(newPlayer.golfLink))throw Error("Enter a Golf ID / GolfLink Number or choose No Official Handicap.");newPlayer.name=newPlayer.firstName+" "+newPlayer.lastName;if(W.event.demoBatch)newPlayer.demoBatch=W.event.demoBatch;newPlayer.ga=otherGa;newPlayer.gaCategory=$("#sharedCategory").value;newPlayer.gaUpdatedAt=new Date().toISOString();}
         const map=Object.fromEntries($$("[data-shareday]").map(el=>['day'+el.dataset.shareday,el.value==="primary" ? slot : String(newPlayer.id)]));
         const next=GolfSharedPositions.assign(W.event,slot,map,selected.filter(id=>id!==String(newPlayer.id)));
         if(!confirm(`Share this position between ${name(slot)} and ${newPlayer.name}?\n${eventDays(W.event).map(day=>`Day ${day}: ${map['day'+day]===slot ? name(slot) : newPlayer.name}`).join("\n")}\n\nTheir scores and aggregate prizes are shared. Groups and handicaps will need review.`))return;
@@ -7463,7 +7147,6 @@ Count-back if tied
     return candidates.length;
   }
   function renderStep2() {
-    if(isMatchplay(W.event))return renderMpPlayers();
     let q = "";
     let keepSearchFocus = $("#wpSearch") === document.activeElement;
     let playerScroll = {
@@ -7513,17 +7196,11 @@ Count-back if tied
       let inactive = store.players
         .filter((p) => p.rosterActive === false)
         .sort((x, y) => surnameKey(x.name).localeCompare(surnameKey(y.name)));
-      const planning = invited.filter((p) =>
-        ["accepted", "awaiting"].includes(W.invites.get(String(p.id))),
-      );
-      const d1 = planning.filter(
-        (p) =>
-          W.event.days === 1 ||
-          W.event.dayAvailability?.[String(p.id)]?.[1] !== false,
-      );
-      const need = +W.event.fieldSize || 0;
-      const complete = planning.length >= need;
-      const status = `${complete ? "✓ Trip field selected" : `${planning.length}/${need} trip players selected`} — ${eventDays(W.event).map(day => `Day ${day}: ${wizardPlanningPlayers(day).length} playing`).join(" · ")}. Untick a day when a golfer is resting.`;
+      const days = eventDays(W.event);
+      const playing = days.map(day =>
+        `${days.length > 1 ? `Day ${day}: ` : ""}${wizardPlanningPlayers(day).length} playing`,
+      ).join(" · ");
+      const status = `Event field selected - ${playing}. Click the red button against any player who withdraws during the Event Planning Process.`;
       const loadedList = loadedPlayerListInfo(W.event, W.invites);
       $("#wizardBody").innerHTML =
         `<div class="pageHead"><div><h3>Choose players</h3><p class="hint">Invite golfers, record their response and build the confirmed field.</p></div><div class="card targetCard"><b>${W.event.fieldSize}</b><small>TARGET FIELD</small></div></div>
@@ -7557,17 +7234,6 @@ Count-back if tied
         if (!list) return alert("Choose a named Player List first.");
         W.event.loadedPlayerLists ||= [];
         const loaded = {id:String(list.id),name:String(list.name)};
-        if(list.demoBatch){
-          if(!W.event.demoBatch && !W.newEvent && (W.event.previewPublishedAt || W.event.publishedAt || store.cloud?.eventId))return alert("Start a separate event for the DEMO list. A published genuine event cannot be converted into a DEMO event.");
-          const incompatible=[...W.invites.keys()].some(id=>!playerMatchesEventRoster(player(id)||{}, {demoBatch:list.demoBatch}));
-          if(incompatible && !confirm("Switch this draft to the DEMO list? Selected genuine players are removed from this draft only. Their master profiles and saved events are unchanged."))return;
-          if(incompatible){
-            W.invites.clear();W.event.loadedPlayerLists=[];W.event.dayAvailability={};
-            for(const key of ["confirmed","invited","invitationStatus","dayFields","sharedPositions","playerSubstitutions","gaHandicaps","gaCategories","teeHandicaps","teeHandicapSources","dailyHandicaps","proposedHandicaps","groupSetup","capTeams","scoring"])delete W.event[key];
-            W.event.scorecardsChecked=false;
-          }
-          W.event.demoBatch=list.demoBatch;W.event.demonstration=true;
-        } else if(W.event.demoBatch)return alert("Open a separate event to use a genuine player list. This draft is reserved for DEMO players.");
         const rosterIssue=eventRosterIssue(W.event,[...W.invites.keys(),...(list.playerIds||[])]);
         if(rosterIssue)return alert(rosterIssue);
         const existingIndex = W.event.loadedPlayerLists.findIndex(item=>String(item.id)===loaded.id);
@@ -7617,8 +7283,8 @@ Count-back if tied
         available
           .map((p) =>
             p.system
-              ? `<div class="playerRow noPartnerRow"><div><b>${playerIdentityHtml(p)}</b><small>Use only when one playing position cannot be filled</small></div><button class="invite" data-winvite="${p.id}">Invite</button></div>`
-              : `<div class="playerRow"><div><b>${playerIdentityHtml(p)}</b><small>${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-wpinfo="${p.id}">i</button><button class="invite" data-winvite="${p.id}">Invite</button><button class="danger miniMinus" title="Delete or make inactive" data-wpinactive="${p.id}">−</button></div></div>`,
+              ? `<div class="playerRow noPartnerRow"><div><b>${esc(p.name)}</b><small>Use only when one playing position cannot be filled</small></div><button class="invite" data-winvite="${p.id}">Invite</button></div>`
+              : `<div class="playerRow"><div><b>${esc(p.name)}</b><small>${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-wpinfo="${p.id}">i</button><button class="invite" data-winvite="${p.id}">Invite</button><button class="danger miniMinus" title="Make inactive" data-wpinactive="${p.id}">−</button></div></div>`,
           )
           .join("") +
         (inactive.length
@@ -7626,7 +7292,7 @@ Count-back if tied
             inactive
               .map(
                 (p) =>
-                  `<div class="playerRow inactive"><div><b>${playerIdentityHtml(p)}</b><small>${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-wpinfo="${p.id}">i</button><button class="soft" data-wpreactivate="${p.id}">Reactivate</button></div></div>`,
+                  `<div class="playerRow inactive"><div><b>${esc(p.name)}</b><small>${esc(p?.noOfficialHandicap ? "No Official Handicap" : p.golfLink)}</small></div><div class="rowBtns"><button class="info" data-wpinfo="${p.id}">i</button><button class="soft" data-wpreactivate="${p.id}">Reactivate</button></div></div>`,
               )
               .join("")
           : "");
@@ -7676,58 +7342,87 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const person=player(id),label=playerIdentityLabel(person);
     return label+(person?.noOfficialHandicap&&!label.includes("No G/L Number")?" (No G/L Number)":"");
   }
-  function eventEstimateIsUsable(id) {
-    if(!player(id)?.noOfficialHandicap)return true;
-    const a=W.event.proposedHandicaps?.[id];
-    if(!a || !Number.isFinite(a.ga) || !Number.isFinite(a.handicap) || String(a.courseId)!==String(W.event['course'+a.day]) || !enabledEventTeesForCategory(W.event,a.day,a.category).includes(a.tee) || a.category!==eventGaCategory(id,W.event))return false;
-    const rating=teeRatingForDailyHandicap(a.day,a.tee,W.event,a.category);
-    return rating.valid && eventGaHandicap(id,W.event)!=="" && calculateDailyHandicap(eventGaHandicap(id,W.event),rating,a.category)===a.handicap;
+  function wizardSexButton(id,day) {
+    if(W.event.locked||W.gaUpdateOnly)return "";
+    return `<button type="button" class="soft" data-wizard-sex="${esc(id)}" data-sex-day="${day}" aria-label="Change sex for ${esc(player(id)?.name||"player")}">Change Sex</button>`;
   }
-  function openNonGolfLinkEstimates(day, allIds) {
-    const ordered=[...allIds].sort((a,b)=>surnameKey(player(a)?.name).localeCompare(surnameKey(player(b)?.name)) || String(a).localeCompare(String(b)));
-    const pending=ordered.filter(id=>!eventEstimateIsUsable(id));
-    if(!pending.length)return false;
-    const ready=ordered.filter(id=>!pending.includes(id));
-    const rows=pending.map(id=>{
-      const category=eventGaCategory(id,W.event),ga=eventGaHandicap(id,W.event),ownDay=eventDays(W.event).find(d=>wizardPlanningPlayers(d).map(String).includes(String(id)))||day;
-      return `<article class="estimateQueuePlayer"><div class="eventGaRow"><span><b>${teamPlayerIdentityHtml(player(id))}</b></span><div class="signedHcpInput" data-gasigned="${id}"><input readonly data-eventga="${id}" value="${ga===""?"":esc(Math.abs(ga).toFixed(1))}" placeholder="GA"></div><label><input type="checkbox" disabled data-eventgaplus="${id}" ${ga<0?"checked":""}>Plus</label><select data-eventgacategory="${id}"><option value="men" ${category==="men"?"selected":""}>Men</option><option value="women" ${category==="women"?"selected":""}>Women</option></select></div>${gesProposedHandicapRow(id,ownDay)}</article>`;
-    }).join("");
-    $("#modalContent").innerHTML=`<h2>Set non-GolfLink player handicaps</h2><p>${pending.length} player${pending.length===1?" needs":"s need"} an estimated GA. Set each proposed tee handicap below. Each completed player returns to the alphabetical list. Calculate handicaps becomes available when everyone has a usable estimate.</p><div class="estimateQueueList">${rows}</div><details><summary>Alphabetical player list — ${ready.length}</summary><ul>${ready.map(id=>`<li>${teamPlayerIdentityHtml(player(id))}</li>`).join("")}</ul></details><div class="rowBtns"><button class="primary" disabled>Calculate handicaps</button><button class="soft" id="closeEstimateQueue">Close</button></div>`;
-    $("#modalShade").classList.add("open");$("#modalContent").scrollTop=0;$("#modalShade").scrollTop=0;
-    $("#closeEstimateQueue").onclick=()=>$("#modalShade").classList.remove("open");
-    gesBindProposedHandicaps(day,()=>{W.handicapPlayerOrder="surname";openWizardHandicapEntry(day);});
-    return true;
+  function deemedHandicapEligible(id,event) {
+    return eventGaHandicap(id,event)==="";
   }
-  function gesProposedHandicapRow(id,day) {
-    if(!player(id)?.noOfficialHandicap)return '';
-    const anchor=W.event.proposedHandicaps?.[id],same=anchor?.day===day&&String(anchor.courseId)===String(W.event['course'+day]);
-    return `<div class="gesProposedHandicap"><small>No Official Handicap · event estimate only</small><div><label>Set Handicap for this tee<select data-proposedtee="${esc(id)}">${enabledEventTeesForCategory(W.event,day,eventGaCategory(id,W.event)).map(tee=>`<option value="${tee}" ${same&&anchor.tee===tee?'selected':''}>${EVENT_TEE_LABELS[tee]} — ${esc(teeMarkerColour(tee,course(W.event['course'+day])))}</option>`).join('')}</select></label><label>Proposed handicap<input type="number" min="-10" max="54" step="1" data-proposedhcp="${esc(id)}" value="${same?esc(anchor.handicap):''}" placeholder="e.g. 19"></label><button type="button" class="soft" data-estimatega="${esc(id)}" data-estimateday="${day}">Set estimated GA</button></div><small data-estimatestatus="${esc(id)}" role="status">${same?`Day ${day}: ${esc(teeMarkerColour(anchor.tee,course(anchor.courseId)))} tee · ${esc(anchor.handicap)} hcp · estimated GA ${esc(anchor.ga)}`:'Choose a tee and proposed handicap, then set the estimated GA.'}</small></div>`;
+  function deemedHandicapRound(id,day) {
+    const playsOn=round=>wizardPlanningPlayers(round).map(String).includes(String(id));
+    return playsOn(day)?day:eventDays(W.event).find(playsOn)||day;
   }
-  function gesBindProposedHandicaps(day, onEstimated = null) {
-    $$('[data-eventgaplus]').forEach(control=>{if(player(control.dataset.eventgaplus)?.noOfficialHandicap)control.disabled=true;});
-    $$('[data-eventgacategory]').forEach(control=>{if(!player(control.dataset.eventgacategory)?.noOfficialHandicap)return;const existing=control.onchange;control.onchange=()=>{existing?.();const id=control.dataset.eventgacategory;delete W.event.gaHandicaps[id];if(W.event.proposedHandicaps)delete W.event.proposedHandicaps[id];$(`[data-eventga="${id}"]`).value='';$(`[data-estimatestatus="${id}"]`).textContent='Category changed. Press Set estimated GA again.';};});
-    $$('[data-estimatega]').forEach(button=>button.onclick=()=>{
-      const estimateDay=+button.dataset.estimateday||day;
-      const id=button.dataset.estimatega,status=$(`[data-estimatestatus="${id}"]`);
-      try {
-        const tee=$(`[data-proposedtee="${id}"]`).value,raw=$(`[data-proposedhcp="${id}"]`).value;
-        if(raw.trim()==='')throw Error('Enter the proposed handicap.');
-        const category=$(`[data-eventgacategory="${id}"]`).value,handicap=Number(raw),rating=teeRatingForDailyHandicap(estimateDay,tee,W.event,category);
-        const ga=estimateEventGa(handicap,rating,category,calculateDailyHandicap);
-        W.event.gaHandicaps[id]=ga;W.event.gaCategories[id]=category;
-        W.event.proposedHandicaps=W.event.proposedHandicaps||{};W.event.proposedHandicaps[id]={day:estimateDay,courseId:W.event['course'+estimateDay],tee,handicap,category,ga};
-        const input=$(`[data-eventga="${id}"]`);input.value=Math.abs(ga).toFixed(1);$(`[data-eventgaplus="${id}"]`).checked=ga<0;$(`[data-gasigned="${id}"]`).classList.toggle('plus',ga<0);
-        status.textContent=`Day ${estimateDay}: ${rating.teeColour} tee · ${handicap} hcp · estimated GA ${ga.toFixed(1)}. Calculate Event Handicaps applies this across the event.`;
-        if(onEstimated)onEstimated();
-      }catch(error){status.textContent=error.message;}
-    });
-    $$('[data-proposedtee],[data-proposedhcp]').forEach(input=>input.onchange=()=>{const id=input.dataset.proposedtee||input.dataset.proposedhcp;delete W.event.gaHandicaps[id];if(W.event.proposedHandicaps)delete W.event.proposedHandicaps[id];$(`[data-eventga="${id}"]`).value='';$(`[data-estimatestatus="${id}"]`).textContent='Proposed handicap changed. Press Set estimated GA again.';});
+  function readDeemedHandicapInput(input) {
+    return {id:input.dataset.deemedId,day:Number(input.dataset.deemedRound),value:input.value,
+      plus:input.closest(".deemedHcpRow").querySelector("[data-deemed-plus]").checked};
   }
-
-  function gesCheckEstimates(ids) {
-    const pending=ids.filter(id=>!eventEstimateIsUsable(id));
-    if(pending.length){alert("Set non-GolfLink player handicaps first: "+pending.map(handicapPlayerName).join(", "));return false;}
-    return true;
+  function deemedHandicapRows(day, ids, category, orderControl = "") {
+    const entries=ids.filter(id=>eventGaCategory(id,W.event)===category && deemedHandicapEligible(id,W.event));
+    if(W.event.locked||W.gaUpdateOnly||!entries.length)return "";
+    return `<section class="eventGaEntry"><div class="eventGaHeading deemedHcpHeading"><h3>Deemed handicaps</h3>${orderControl}</div><p>Use the selected playing tee for each player. ${W.event.genericHandicap18?"Leave an entry blank to keep its current handicap or the generic 18.":"Leave unknown handicaps blank."}</p>
+      <details class="deemedPaste"><summary>Paste Hcp from Excel</summary>
+        <label>Full Name and Handicap<textarea id="deemedSpreadsheetPaste" rows="5" placeholder="Paste both columns from Excel"></textarea></label>
+        <div class="rowBtns"><button type="button" class="soft" id="previewDeemedPaste">Check matches</button>
+        <button type="button" class="primary" id="applyDeemedPaste">Fill matched handicaps</button></div>
+        <div id="deemedPastePreview" role="status"></div>
+      </details>
+      <div class="deemedHcpList">${entries.map(id=>{
+        const round=deemedHandicapRound(id,day);
+        const category=eventGaCategory(id,W.event),tee=selectedEventTee(round,W.event,category);
+        const name=player(id)?.name||"Player", anchor=W.event.proposedHandicaps?.[id];
+        const prior=anchor?.day===round&&anchor.tee===tee&&anchor.category===category&&String(anchor.courseId)===String(W.event["course"+round])?anchor.handicap:null;
+        const value=W.event.deemedHandicapDraft?.[id]??prior;
+        const usesGeneric=value==null&&W.event.genericHandicap18===true&&
+          !Number.isFinite(W.event.strokeSuppliedHandicaps?.[id])&&
+          [undefined,"generic"].includes(W.event.teeHandicapSources?.["day"+round]?.[tee]?.[id]);
+        return `<div class="deemedHcpRow"><b>${esc(name)}${usesGeneric?` <span class="genericPlanningHcp">(Generic 18)</span>`:value==null?" (No Hcp)":""}</b>
+          <label>Deemed Hcp <input type="number" min="0" max="54" step="1" inputmode="numeric" enterkeyhint="next"
+          aria-label="${esc(name)} deemed handicap" data-deemed-id="${esc(id)}" data-deemed-round="${round}" value="${esc(handicapMagnitude(value))}" ${usesGeneric?'class="genericPlanningPlaceholder" placeholder="18"':""}></label>
+          <label><input type="checkbox" data-deemed-plus ${value<0?"checked":""}> Plus</label>${wizardSexButton(id,round)}</div>`;
+      }).join("")}</div><div class="rowBtns"><button type="button" class="primary" id="setDeemedHandicaps">Set Handicap</button><button type="button" class="soft" id="saveDeemedDraft">Save Draft</button></div><p id="deemedStatus" role="status"></p></section>`;
+  }
+  function deemedHandicapAnchor(event,id,day,handicap,category=eventGaCategory(id,event)) {
+    const tee=selectedEventTee(day,event,category);
+    const name=player(id)?.name||"Player";
+    if(!enabledEventTeesForCategory(event,day,category).includes(tee))
+      throw Error(name+": select a playing tee for this category in Event Setup first.");
+    if(!Number.isInteger(handicap)||Math.abs(handicap)>54)
+      throw Error(name+": enter a whole playing handicap from plus 54 to 54.");
+    return {day,courseId:event["course"+day],tee,handicap,category};
+  }
+  function saveDeemedHandicapAnchor(event,id,anchor) {
+    (event.proposedHandicaps ||= {})[id]=anchor;
+    delete event.gaHandicaps?.[id];
+  }
+  function applyDeemedHandicapBatch(event, entries) {
+    const pending=entries.filter(entry=>entry.value!==""&&deemedHandicapEligible(entry.id,event)).map(({id,day,value,plus})=>
+      [id,deemedHandicapAnchor(event,id,day,Number(value)*(plus?-1:1))]);
+    for(const [id,anchor] of pending)saveDeemedHandicapAnchor(event,id,anchor);
+    if(pending.length)applyCalculatedEventHandicaps(event);
+    return pending.length;
+  }
+  function changeWizardHandicapSex(event,id,day,typedHandicap) {
+    const from=eventGaCategory(id,event),category=from==="men"?"women":"men";
+    const existing=event.proposedHandicaps?.[id];
+    const supplied=event.strokeSuppliedHandicaps?.[id];
+    const oldTee=selectedEventTee(day,event,from);
+    const oldSource=event.teeHandicapSources?.["day"+day]?.[oldTee]?.[id];
+    const manual=oldSource==="manual"?event.teeHandicaps?.["day"+day]?.[oldTee]?.[id]:null;
+    const quoted=typedHandicap??existing?.handicap??supplied??manual;
+    const hasOfficialGA=!deemedHandicapEligible(id,event);
+    const anchor=!hasOfficialGA&&Number.isFinite(quoted)?deemedHandicapAnchor(event,id,day,quoted,category):null;
+    (event.gaCategories ||= {})[id]=category;
+    for(const key of Object.keys(event.teeHandicaps||{})){
+      for(const [tee,map] of Object.entries(event.teeHandicaps[key])){
+        if(event.teeHandicapSources?.[key]?.[tee]?.[id]==="club-confirmed")continue;
+        delete map[id];
+        if(event.teeHandicapSources?.[key]?.[tee])delete event.teeHandicapSources[key][tee][id];
+      }
+    }
+    if(anchor)saveDeemedHandicapAnchor(event,id,anchor);
+    applyCalculatedEventHandicaps(event);
+    return category;
   }
 
   function bindEventGaControls(gaInputs, storeGaValue, afterBulkChange = null) {
@@ -7792,15 +7487,19 @@ function estimateEventGa(handicap, rating, category, calculate) {
     });
     return matches.length===1 ? {label:"Matching player list",names:[matches[0].name],id:matches[0].id} : {label:"Player list",names:[],id:""};
   }
-  function openWizardHandicapEntry(day) {
-    if(isMatchplay(W.event))return renderMpPlayers();
-    const ids = handicapDisplayOrder(wizardPlanningPlayers(day).filter((id) => id !== NO_PARTNER_ID)),
-      c = course(W.event["course" + day], Boolean(W.event.locked)),
-      key = "day" + day;
+  function openWizardHandicapEntry(day, { focusFirst = true, gaOpen = false } = {}) {
+    const c = course(W.event["course" + day]), key = "day" + day;
+    const playingToday = new Set(wizardPlanningPlayers(day).map(String));
+    const allIds = handicapDisplayOrder([...new Set(
+      Array.from({ length: W.event.days || 1 }, (_, index) =>
+        wizardPlanningPlayers(index + 1),
+      ).flat().filter(id => id !== NO_PARTNER_ID),
+    )]);
+    const ids = allIds.filter(id => playingToday.has(String(id)));
     ensureEventTeePlanning(W.event);
     ensureEventGaHandicaps(W.event);
+    if(W.event.genericHandicap18===true&&!W.event.locked&&!W.gaUpdateOnly)applyCalculatedEventHandicaps(W.event);
     const activeCategory = W.handicapCategory === "women" ? "women" : "men";
-    captureEventTeeNames(W.event, day, activeCategory, c, Boolean(W.event.locked));
     const tees = enabledEventTeesForCategory(W.event, day, activeCategory);
     const initialDay1 = JSON.parse(
       JSON.stringify(W.event.teeHandicaps.day1 || {}),
@@ -7814,15 +7513,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
             d2[id] = d1[id];
         }),
       );
-    const allIds = handicapDisplayOrder([...new Set(
-      Array.from({ length: W.event.days || 1 }, (_, index) =>
-        wizardPlanningPlayers(index + 1),
-      ).flat().filter((id) => id !== NO_PARTNER_ID),
-    )]);
-    if(openNonGolfLinkEstimates(day,allIds))return;
     const categoryIds = ids.filter(id => eventGaCategory(id,W.event) === activeCategory);
+    const rosterIssue = eventRosterIssue(W.event,allIds);
     const teeHead = tees.map(
-      (tee) => `<span>${esc(eventTeeDisplayName(day,tee,W.event,activeCategory,c))}</span><span>Plus</span>`,
+      (tee) => `<span>${esc(teeMarkerColour(tee,c,activeCategory))}</span><span>Plus</span>`,
     ).join("");
     const gaRows = allIds
       .filter((id) => eventGaCategory(id, W.event) === activeCategory)
@@ -7830,7 +7524,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       const value = eventGaHandicap(id, W.event),
         plus = Number(value) < 0,
         category = eventGaCategory(id, W.event);
-      return `<div class="eventGaRow"><span><b>${teamPlayerIdentityHtml(player(id))}</b></span><div class="signedHcpInput ${plus ? "plus" : ""}" data-gasigned="${id}"><input type="number" inputmode="decimal" min="0" max="54" step="0.1" ${player(id)?.noOfficialHandicap ? "readonly" : ""} data-eventga="${id}" data-gaindex="${index}" value="${value === "" || value == null ? "" : esc(Math.abs(+value).toFixed(1))}" placeholder="GA"></div><label class="quickPlusCheck"><input type="checkbox" data-eventgaplus="${id}" ${plus ? "checked" : ""}><span>Plus</span></label><select data-eventgacategory="${id}" aria-label="Handicap category for ${esc(player(id)?.name || "player")}"><option value="men" ${category !== "women" ? "selected" : ""}>Men</option><option value="women" ${category === "women" ? "selected" : ""}>Women</option></select></div>${gesProposedHandicapRow(id,day)}`;
+      return `<div class="eventGaRow"><span><b>${teamPlayerIdentityHtml(player(id))}</b></span><div class="signedHcpInput ${plus ? "plus" : ""}" data-gasigned="${id}"><input type="number" inputmode="decimal" min="0" max="54" step="0.1" data-eventga="${id}" data-gaindex="${index}" value="${value === "" || value == null ? "" : esc(Math.abs(+value).toFixed(1))}" placeholder="GA"></div><label class="quickPlusCheck"><input type="checkbox" data-eventgaplus="${id}" ${plus ? "checked" : ""}><span>Plus</span></label><select data-eventgacategory="${id}" aria-label="Handicap category for ${esc(player(id)?.name || "player")}"><option value="men" ${category !== "women" ? "selected" : ""}>Men</option><option value="women" ${category === "women" ? "selected" : ""}>Women</option></select></div>`;
       }).join("");
     const rows = categoryIds
       .map((id) => {
@@ -7840,14 +7534,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
             source = W.event.teeHandicapSources?.[key]?.[tee]?.[id] || (value === "" || value == null ? "" : "manual");
           if (source && !W.event.teeHandicapSources[key][tee][id])
             W.event.teeHandicapSources[key][tee][id] = source;
-          return `<div class="teeHcpValue"><div class="signedHcpInput ${plus ? "plus" : ""}" data-teesigned="${tee}|${id}"><input type="number" inputmode="numeric" min="0" max="54" step="1" data-teequickhcp="${tee}|${id}" value="${esc(handicapMagnitude(value))}" placeholder="Hcp"></div><small data-hcpsource="${tee}|${id}" class="hcpSource ${source}">${source === "calculated" ? "Calculated" : source === "manual" ? "Manual" : "Not set"}</small></div><label class="quickPlusCheck"><input type="checkbox" data-teequickplus="${tee}|${id}" ${plus ? "checked" : ""}><span>+</span></label>`;
+          return `<div class="teeHcpValue"><div class="signedHcpInput ${plus ? "plus" : ""}" data-teesigned="${tee}|${id}"><input type="number" inputmode="numeric" min="0" max="54" step="1" data-teequickhcp="${tee}|${id}" value="${esc(handicapMagnitude(value))}" class="${value===""||value==null?"missingTeeHandicap":""}" placeholder="No Hcp" ${deferredStrokeHandicaps(W.event)&&eventGaHandicap(id,W.event)===""?"readonly":""}></div><small data-hcpsource="${tee}|${id}" class="hcpSource ${source}">${source === "calculated" ? "Calculated" : source === "manual" ? "Manual" : source === "deemed" ? "Deemed" : source === "generic" ? "Generic" : source === "late-stated" ? "Supplied" : "Not set"}</small></div><label class="quickPlusCheck"><input type="checkbox" data-teequickplus="${tee}|${id}" ${plus ? "checked" : ""}><span>+</span></label>`;
         }).join("");
-        return `<div class="multiTeeHcpRow ${W.invites.get(String(id)) === "awaiting" ? "awaitingPlayer" : ""}"><span><b>${teamPlayerIdentityHtml(player(id))}</b>${W.invites.get(String(id)) === "awaiting" ? "<small>Awaiting reply</small>" : ""}</span>${cells}</div>`;
+        return `<div class="multiTeeHcpRow ${W.invites.get(String(id)) === "awaiting" ? "awaitingPlayer" : ""}"><span><b>${teamPlayerIdentityHtml(player(id))}</b>${W.invites.get(String(id)) === "awaiting" ? "<small>Awaiting reply</small>" : ""}</span>${cells}${wizardSexButton(id,day)}</div>`;
       })
       .join("");
-    const availableTees=courseEventTees(day,W.event,activeCategory,c);
-    const teeChoices=availableTees.map(tee=>`<label class="eventTeeChoice"><input type="checkbox" data-categorytee="${tee}" ${tees.includes(tee)?"checked":""}><span>${esc(eventTeeDisplayName(day,tee,W.event,activeCategory,c))}</span></label>`).join("");
-    $("#modalContent").innerHTML = `<div class="handicapEntryHead"><div><h2>${day > 1 ? `Review Day ${day}` : "Set"} Event Handicaps — ${esc(c?.name || "Course")}</h2><p>Enter each player's GA Handicap and category. Calculate and save the selected Men's and Women's tee handicaps separately.</p></div><div class="handicapCategorySwitch"><b>Calculate Hcps</b><button type="button" class="${activeCategory==="men"?"primary":"soft"}" data-hcpcategory="men">Men</button><button type="button" class="${activeCategory==="women"?"primary":"soft"}" data-hcpcategory="women">Women</button></div></div><section class="eventGaEntry"><div class="eventGaHeading"><div><h3>GA Handicaps — fixed for this event</h3><small>${W.event.gaHandicapSetAt ? `Last calculated ${esc(australianDate(W.event.gaHandicapSetAt))}` : "Enter GA figures, including one decimal place."}</small></div></div><div class="eventGaActions"><button type="button" class="soft" id="changeAllGaCategories">Change All Men to Women</button><button type="button" class="soft" id="pasteGaSpreadsheet">Paste GA Handicaps</button><label class="handicapSort">Player order<select id="handicapPlayerOrder"><option value="surname">Surname A–Z</option><option value="first">First name A–Z</option><option value="selected">Selection order</option></select></label></div><div class="eventGaColumns"><span>Player</span><span>GA Handicap</span><span>Plus</span><span>Category</span></div><div class="eventGaList">${gaRows || "<p>No selected players yet.</p>"}</div></section><section class="categoryTeePlanner"><div><h3>${activeCategory==="women"?"Women's":"Men's"} tee positions</h3><p>Choose ${activeCategory==="women"?"Women's":"Men's"} tee positions (Max 3)</p></div><div class="categoryTeeChoices">${teeChoices||"<span>No completed tee cards are available for this category.</span>"}</div></section><h3 class="dailyHcpHeading">Day ${day} Handicaps — ${esc(c?.name || "Course")} · ${activeCategory==="women"?"Women":"Men"}</h3><div class="multiTeeHcpWrap"><div class="multiTeeHcpColumns"><span>Player</span>${teeHead}</div><div class="quickHandicapList">${rows || `<p>No ${activeCategory==="women"?"women":"men"} are currently selected for this event.</p>`}</div></div><div class="rowBtns handicapEntryActions"><button type="button" class="primary" id="calculateEventHandicaps">Calculate ${activeCategory==="women"?"Women's":"Men's"} Hcps</button><button class="primary" id="saveQuickHandicaps">Save ${activeCategory==="women"?"Women's":"Men's"} Hcps</button><button class="soft" id="closeQuickHandicaps">Cancel</button></div>`;
+    const availableTees=deferredStrokeHandicaps(W.event)?tees:courseEventTees(day,W.event,activeCategory);
+    const teeChoices=availableTees.map(tee=>`<label class="eventTeeChoice"><input type="checkbox" data-categorytee="${tee}" ${tees.includes(tee)?"checked":""}><span>${esc(teeMarkerColour(tee,c,activeCategory))}</span></label>`).join("");
+    const orderControl = `<label class="handicapSort">Player order<select id="handicapPlayerOrder"><option value="surname">Surname A–Z</option><option value="first">First name A–Z</option><option value="selected">Selection order</option></select></label>`;
+    const deemedRows = deemedHandicapRows(day,allIds,activeCategory,orderControl);
+    const dailyHeading = (W.event.days > 1 ? `Day ${day} ` : "") +
+      `Handicaps — ${c?.name || "Course"} · ${activeCategory==="women"?"Women":"Men"}`;
+    $("#modalContent").innerHTML = `<div class="handicapEntryHead"><div><h2>${day > 1 ? `Review Day ${day}` : "Set"} Event Handicaps — ${esc(c?.name || "Course")}</h2><p>Enter each player's GA Handicap and category. Calculate and save the selected Men's and Women's tee handicaps separately.</p></div><div class="handicapCategorySwitch"><b>Calculate Hcps</b><button type="button" class="${activeCategory==="men"?"primary":"soft"}" data-hcpcategory="men">Men</button><button type="button" class="${activeCategory==="women"?"primary":"soft"}" data-hcpcategory="women">Women</button></div></div>${rosterIssue ? `<p role="alert">${esc(rosterIssue)}</p>` : ""}${deemedRows||`<div class="eventGaHeading">${orderControl}</div>`}<details id="wizardGaHandicaps" class="eventGaEntry" ${gaOpen?"open":""}><summary>GA Handicaps</summary><div class="eventGaHeading"><div><small>${W.event.gaHandicapSetAt ? `Last calculated ${esc(australianDate(W.event.gaHandicapSetAt))}` : "Enter GA figures, including one decimal place."}</small></div></div><div class="eventGaActions"><button type="button" class="soft" id="changeAllGaCategories">Change All Men to Women</button><button type="button" class="soft" id="pasteGaSpreadsheet">Paste GA Handicaps</button></div><div class="eventGaColumns"><span>Player</span><span>GA Handicap</span><span>Plus</span><span>Category</span></div><div class="eventGaList">${gaRows || "<p>No selected players yet.</p>"}</div></details><section class="categoryTeePlanner"><div><h3>${activeCategory==="women"?"Women's":"Men's"} tee positions</h3></div><div class="categoryTeeChoices">${teeChoices||"<span>No completed tee cards are available for this category.</span>"}</div></section><h3 class="dailyHcpHeading">${esc(dailyHeading)}</h3><div class="multiTeeHcpWrap ${W.event.locked||W.gaUpdateOnly?"":"withSexChange"}" style="--handicap-columns:${tees.map(()=>"82px 48px").join(" ")} auto"><div class="multiTeeHcpColumns"><span>Player</span>${teeHead}${W.event.locked||W.gaUpdateOnly?"":"<span>Sex</span>"}</div><div class="quickHandicapList">${rows || `<p>No ${activeCategory==="women"?"women":"men"} are currently selected for this event.</p>`}</div></div><p id="wizardSexStatus" role="status"></p><div class="rowBtns handicapEntryActions"><button type="button" class="primary" id="calculateEventHandicaps">Calculate ${activeCategory==="women"?"Women's":"Men's"} Hcps</button><button class="primary" id="saveQuickHandicaps">Save ${activeCategory==="women"?"Women's":"Men's"} Hcps</button><button class="soft" id="closeQuickHandicaps">Cancel</button></div>`;
     const bulkCategoryButton = $("#changeAllGaCategories");
     if (bulkCategoryButton)
       bulkCategoryButton.textContent = activeCategory === "women"
@@ -7861,15 +7559,26 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#modalShade").classList.add("open");
     const inputs = tees.flatMap((tee) => categoryIds.map((id) => $(`[data-teequickhcp="${tee}|${id}"]`))).filter(Boolean);
     const gaInputs = $$('[data-eventga]');
+    const changedGaIds=new Set();
     const storeGaValue = (inp) => {
       const id = String(inp.dataset.eventga),
         plus = $(`[data-eventgaplus="${id}"]`)?.checked,
         raw = Number(inp.value);
-      if (inp.value === "" || !Number.isFinite(raw))
-        delete W.event.gaHandicaps[id];
-      else W.event.gaHandicaps[id] = plus ? -Math.abs(raw) : Math.abs(raw);
-      W.event.gaCategories[id] = $(`[data-eventgacategory="${id}"]`)?.value || "men";
+      const category=$(`[data-eventgacategory="${id}"]`)?.value || "men";
+      const signed=plus ? -Math.abs(raw) : Math.abs(raw);
+      inp.setCustomValidity(signed < -10 ? "Enter a GA from plus 10 to 54." : "");
+      if(inp.value===""){
+        const anchor=W.event.proposedHandicaps?.[id];
+        if(anchor&&anchor.category!==category)changeWizardHandicapSex(W.event,id,anchor.day);
+        if(!anchor)delete W.event.gaHandicaps[id];
+      }else if(inp.validity.valid&&signed>=-10&&signed<=54){
+        if(setEventOfficialGa(W.event,id,signed))changedGaIds.add(id);
+      }
+      W.event.gaCategories[id] = category;
       $(`[data-gasigned="${id}"]`)?.classList.toggle("plus", Boolean(plus));
+    };
+    const recalculateChangedGa=()=>{
+      if(changedGaIds.size)applyCalculatedEventHandicaps(W.event,null,changedGaIds);
     };
     const storeValue = (inp, markManual = true) => {
       const [tee, id] = inp.dataset.teequickhcp.split("|"),
@@ -7913,20 +7622,158 @@ function estimateEventGa(handicap, rating, category, calculate) {
           if (inp) storeGaValue(inp);
         }),
     );
-    if($("#pasteGaSpreadsheet"))$("#pasteGaSpreadsheet").onclick=()=>{gaInputs.forEach(storeGaValue);inputs.forEach(inp=>storeValue(inp,false));openGaSpreadsheetImport(day,handicapDisplayOrder(allIds),()=>openWizardHandicapEntry(day));};
+    if($("#pasteGaSpreadsheet"))$("#pasteGaSpreadsheet").onclick=()=>{gaInputs.forEach(storeGaValue);inputs.forEach(inp=>storeValue(inp,false));recalculateChangedGa();openGaSpreadsheetImport(day,handicapDisplayOrder(allIds),()=>openWizardHandicapEntry(day));};
     $("#handicapPlayerOrder").value = W.handicapPlayerOrder || "surname";
     $("#handicapPlayerOrder").onchange = (event) => {
       gaInputs.forEach(storeGaValue);
       inputs.forEach(input => storeValue(input, false));
       W.handicapPlayerOrder = event.target.value;
-      openWizardHandicapEntry(day);
+      recalculateChangedGa();
+      openWizardHandicapEntry(day,{focusFirst:false,gaOpen:$("#wizardGaHandicaps").open});
+      $("#handicapPlayerOrder").focus({preventScroll:true});
     };
-    gesBindProposedHandicaps(day);
+    const deemedInputs=$$("[data-deemed-id]");
+    const stageDeemed=input=>{
+      if(!input.validity.valid)return;
+      const {id,value,plus}=readDeemedHandicapInput(input);
+      if(value==="")delete W.event.deemedHandicapDraft?.[id];
+      else (W.event.deemedHandicapDraft ||= {})[id]=Number(value)*(plus?-1:1);
+    };
+    const invalidDeemedInput=()=>deemedInputs.find(input=>!input.validity.valid);
+    deemedInputs.forEach((input,index)=>{
+      input.oninput=()=>stageDeemed(input);
+      input.closest(".deemedHcpRow").querySelector("[data-deemed-plus]").onchange=()=>stageDeemed(input);
+      input.onkeydown=event=>{
+        if(event.key!=="Enter"||event.isComposing||event.repeat)return;
+        event.preventDefault();
+        if(!input.reportValidity())return;
+        const next=deemedInputs[index+1];
+        if(next){next.focus();next.select?.();}
+        else $("#setDeemedHandicaps").focus();
+      };
+    });
+    if($("#saveDeemedDraft")) {
+      const saveButton=$("#saveDeemedDraft"), status=$("#deemedStatus");
+      saveButton.onclick=async()=>{
+        const bad=invalidDeemedInput();
+        if(bad){bad.reportValidity();return;}
+        recalculateChangedGa();
+        if(!saveWizardDraft())return;
+        const planner=window.GES_PLANNER_CONTEXT;
+        if(!planner){status.textContent="Draft saved on this device.";return;}
+        saveButton.disabled=true;
+        status.textContent="Saving draft online…";
+        try{
+          await planner.save(structuredClone(store.event));
+          status.textContent="Draft saved online.";
+        }catch(error){
+          status.textContent="Draft saved on this device. Online save could not finish. "+error.message;
+        }finally{saveButton.disabled=false;}
+      };
+    }
+    if($("#deemedSpreadsheetPaste")){
+      const paste=$("#deemedSpreadsheetPaste"), preview=$("#deemedPastePreview"), apply=$("#applyDeemedPaste");
+      paste.oninput=()=>{apply.disabled=false;preview.textContent="";};
+      const showMatches=(plan,message)=>{
+        preview.innerHTML=`<p>${esc(message)}</p>${
+          plan.errors.length?`<ul>${plan.errors.map(error=>`<li>${esc(error)}</li>`).join("")}</ul>`:""}`;
+      };
+      const checkMatches=()=>{
+        if(!paste.value.trim()){preview.textContent="Paste the player name and handicap columns first.";return;}
+        try{
+          const people=allIds.map(id=>({id,name:player(id)?.name,eligible:deemedHandicapEligible(id,W.event)}));
+          const plan=GolfSpreadsheetImport.planDeemedHandicaps(paste.value,people);
+          showMatches(plan,plan.changes.length ? `${plan.changes.length} matched for deemed handicap entry.` : "No handicaps matched. Check the pasted names and handicaps.");
+          return plan;
+        }catch(error){preview.textContent=error.message;}
+      };
+      $("#previewDeemedPaste").onclick=checkMatches;
+      apply.onclick=()=>{
+        const plan=checkMatches();
+        if(!plan?.changes.length)return;
+        const bad=invalidDeemedInput();
+        if(bad){bad.reportValidity();return;}
+        const drafts=(W.event.deemedHandicapDraft ||= {});
+        for(const {id,value} of plan.changes)drafts[id]=value;
+        const importedIds=new Set(plan.changes.map(row=>row.id));
+        for(const input of deemedInputs){
+          const id=input.dataset.deemedId;
+          if(!importedIds.has(id))continue;
+          input.value=handicapMagnitude(drafts[id]);
+          input.closest(".deemedHcpRow").querySelector("[data-deemed-plus]").checked=drafts[id]<0;
+        }
+        apply.disabled=true;
+        showMatches(plan,`${plan.changes.length} deemed handicaps filled. Choose Save Draft to keep them for later or Set Handicap to apply them.`);
+        $("#deemedStatus").textContent=`${plan.changes.length} deemed handicaps filled.`;
+        $("#saveDeemedDraft").focus({preventScroll:true});
+      };
+    }
+    $$("[data-wizard-sex]").forEach(button=>button.onclick=()=>{
+      const id=button.dataset.wizardSex, round=Number(button.dataset.sexDay);
+      const rowIndex=deemedInputs.findIndex(input=>input.dataset.deemedId===id);
+      const typed=rowIndex>=0?readDeemedHandicapInput(deemedInputs[rowIndex]):null;
+      const teeList=button.closest(".quickHandicapList");
+      const list=teeList||button.closest(".deemedHcpList");
+      const listScroll=list?.scrollTop;
+      const nextId=deemedInputs[rowIndex+1]?.dataset.deemedId;
+      const modal=$("#modalShade");
+      const modalScroll=modal.scrollTop;
+      const teeListTop=teeList?.getBoundingClientRect().top;
+      const teeButtons=teeList ? [...teeList.querySelectorAll("[data-wizard-sex]")] : [];
+      const teeButtonIndex=teeButtons.indexOf(button);
+      try {
+        if(typed?.value&&!deemedInputs[rowIndex].reportValidity())return;
+        const handicap=typed?.value ? Number(typed.value)*(typed.plus?-1:1) : W.event.deemedHandicapDraft?.[id];
+        const changed=changeWizardHandicapSex(W.event,id,round,handicap);
+        delete W.event.deemedHandicapDraft?.[id];
+        openWizardHandicapEntry(day,{focusFirst:false,gaOpen:$("#wizardGaHandicaps").open});
+        if(teeList){
+          const refreshedList=$(".quickHandicapList");
+          refreshedList.scrollTop=listScroll;
+          modal.scrollTop=modalScroll;
+          modal.scrollTop+=refreshedList.getBoundingClientRect().top-teeListTop;
+          const buttons=refreshedList.querySelectorAll("[data-wizard-sex]");
+          (buttons[teeButtonIndex]||buttons[teeButtonIndex-1])?.focus({preventScroll:true});
+        }else if(list){
+          const refreshedList=$(".deemedHcpList");
+          if(refreshedList)refreshedList.scrollTop=listScroll;
+          const next=$$("[data-deemed-id]").find(input=>input.dataset.deemedId===nextId);
+          if(next){next.focus();next.select?.();}
+          else $("#setDeemedHandicaps")?.focus();
+        }
+        const status=(teeList?null:$("#deemedStatus"))||$("#wizardSexStatus");
+        if(status)status.textContent=`${player(id)?.name||"Player"} moved to ${changed==="women"?"Women":"Men"}.`;
+      }catch(error){
+        ((teeList?null:$("#deemedStatus"))||$("#wizardSexStatus")).textContent=error.message;
+      }
+    });
+    if($("#setDeemedHandicaps"))$("#setDeemedHandicaps").onclick=()=>{
+      const bad=invalidDeemedInput();
+      if(bad){bad.reportValidity();return;}
+      try{
+        gaInputs.filter(input=>!input.readOnly).forEach(storeGaValue);
+        const entries=deemedInputs.map(readDeemedHandicapInput);
+        const visibleIds=new Set(entries.map(entry=>entry.id));
+        for(const id of allIds.map(String)){
+          const value=W.event.deemedHandicapDraft?.[id];
+          if(visibleIds.has(id)||!Number.isFinite(value)||!deemedHandicapEligible(id,W.event))continue;
+          entries.push({id,day:deemedHandicapRound(id,day),value:String(Math.abs(value)),plus:value<0});
+        }
+        const count=applyDeemedHandicapBatch(W.event,entries);
+        for(const {id} of entries)delete W.event.deemedHandicapDraft?.[id];
+        if(!count)recalculateChangedGa();
+        if(count)openWizardHandicapEntry(day);
+        const status=$("#deemedStatus")||$("#wizardSexStatus");
+        status.textContent=count?`${count} deemed handicap${count===1?"":"s"} set for this event.`:"Enter at least one deemed handicap.";
+      }catch(error){$("#deemedStatus").textContent=error.message;}
+    };
     bindEventGaControls(gaInputs, storeGaValue, (target) => {
+      recalculateChangedGa();
       W.handicapCategory = target;
       openWizardHandicapEntry(day);
     });
-    $$('[data-hcpcategory]').forEach(button=>button.onclick=()=>{gaInputs.forEach(storeGaValue);W.handicapCategory=button.dataset.hcpcategory;openWizardHandicapEntry(day);});
+    $$('[data-hcpcategory]').forEach(button=>button.onclick=()=>{gaInputs.forEach(storeGaValue);recalculateChangedGa();W.handicapCategory=button.dataset.hcpcategory;openWizardHandicapEntry(day);});
+    $$('[data-categorytee]').forEach(box=>{if(deferredStrokeHandicaps(W.event))box.disabled=true;});
     $$('[data-categorytee]').forEach(box=>box.onchange=()=>{
       const selected=$$('[data-categorytee]:checked').map(input=>input.dataset.categorytee);
       if(selected.length>3){box.checked=false;return alert("Choose no more than three tee positions.");}
@@ -7936,10 +7783,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       openWizardHandicapEntry(day);
     });
     $("#calculateEventHandicaps").onclick = () => {
-      if(openNonGolfLinkEstimates(day,allIds))return;
-      gaInputs.forEach(storeGaValue);
+        gaInputs.forEach(storeGaValue);
       const missingGa = categoryIds.filter((id) => eventGaHandicap(id, W.event) === "");
-      if (missingGa.length)
+      if (missingGa.length && !deferredStrokeHandicaps(W.event))
         return alert(`Enter a GA Handicap for: ${missingGa.map((id) => player(id)?.name || "Player").join(", ")}.`);
       const ratingIssues = [];
       for(let d=1;d<=(W.event.days||1);d++)for(const tee of enabledEventTeesForCategory(W.event,d,activeCategory)){
@@ -7966,7 +7812,17 @@ function estimateEventGa(handicap, rating, category, calculate) {
       $("#modalShade").classList.remove("open");
     $("#saveQuickHandicaps").onclick = () => {
       gaInputs.forEach(storeGaValue);
+      const invalidGa=gaInputs.find(input=>!input.validity.valid);
+      if(invalidGa){
+        invalidGa.closest("details").open=true;
+        invalidGa.reportValidity();
+        return;
+      }
       inputs.forEach((inp) => storeValue(inp, false));
+      if(changedGaIds.size){
+        const issues=applyCalculatedEventHandicaps(W.event,null,changedGaIds);
+        if(issues.length){alert(issues.join("\n"));return;}
+      }
       saveEventGaToPlayerProfiles(allIds, W.event);
       if (day === 1 && W.event.days === 2 && !W.event.gaHandicapSetAt && String(W.event.course1) === String(W.event.course2))
         EVENT_TEES.forEach((tee) => {
@@ -8001,10 +7857,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       $("#modalShade").classList.remove("open");
       renderStep2();
     };
-    if (inputs[0]) inputs[0].focus();
+    if (focusFirst) (deemedInputs[0]||inputs[0])?.focus({preventScroll:true});
   }
   function openPublishedGaHandicapUpdate() {
-    if(isMatchplay())return alert("Match Play uses its saved qualifying playing handicaps. Open the event plan to review them; GA changes do not alter playoff handicaps.");
     if (!store.event) return;
     const scoreEntry = Array.from(
       { length: store.event.days || 1 },
@@ -8015,10 +7870,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
         `GA Handicaps cannot be changed because scoring has begun. ${player(scoreEntry.scorerId)?.name || "A player"} has an entry on Hole ${scoreEntry.hole}.`,
       );
     const event = JSON.parse(JSON.stringify(store.event));
-    refreshEventCourseSnapshot(event);
-    eventDays(event).forEach(day => ["men", "women"].forEach(category =>
-      captureEventTeeNames(event, day, category, authoritativeMasterCourse(event["course" + day]), true),
-    ));
     W = {
       step: 2,
       newEvent: false,
@@ -8059,7 +7910,21 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     if (t.dataset.wpinfo)
       playerInfo(t.dataset.wpinfo, W.invites.get(t.dataset.wpinfo) || "");
-    if (t.dataset.wpinactive) openRemovePlayer(t.dataset.wpinactive, renderStep2);
+    if (t.dataset.wpinactive) {
+      let p = player(t.dataset.wpinactive);
+      if (
+        p &&
+        confirm(
+          `Make ${p.name} inactive?\n\nThe player remains in Away Golf history.`,
+        )
+      ) {
+        p.rosterActive = false;
+        if(W.event.sharedPositions)delete W.event.sharedPositions[String(p.id)];
+        W.invites.delete(p.id);
+        save();
+        renderStep2();
+      }
+    }
     if (t.dataset.wpreactivate) {
       let p = player(t.dataset.wpreactivate);
       if (p) {
@@ -8206,7 +8071,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return defs;
   }
   function benefitSummary(id) {
-    let b = id === "capTeams" ? capRewardBenefit(W.benefits[id]) : W.benefits[id] || {};
+    const saved = W.benefits[id] || {};
+    if (Object.hasOwn(saved,"prizeType") && saved.mode !== "lottery") {
+      const text = competitionBenefitText(id,W.benefits);
+      return text === "Prize not set" ? "Not Yet Set" : `Currently Set at ${text}`;
+    }
+
+    const b = id === "capTeams" ? capRewardBenefit(saved) : saved;
     if (["best3of4", "yellowBall"].includes(id)) {
       const mode =
         b.mode ||
@@ -8234,24 +8105,52 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (["single","combined"].includes(id)) return stablefordBenefitsHtml();
     let b = W.benefits[id] || {},
       open = W.benefitOpen.has(id);
+    const usePrizePicker = Boolean(globalThis.window?.GES_ACCOUNT_CONFIG) &&
+      ["fourball","ambrose","yellowBall","par3","capTeams","scratch","eclectic","ntp","best3of4","teamPutts"].includes(id);
     const supportsLottery = ["best3of4", "yellowBall"].includes(id);
+    const contributionChoices = id === "yellowBall" ? [5, 10, 15, 20] : [10, 20, 30, 40, 50];
+    const fields = () => usePrizePicker
+      ? competitionPrizeFields(id,id === "capTeams" ? stablefordBenefit(id,W.benefits) : b, supportsLottery ? contributionChoices : [])
+      : prizeFields(id,b);
     const benefitMode =
       b.mode ||
       (id === "yellowBall" && (b.balls || b.plus || b.extra)
         ? "prize"
         : "");
-    const contributionChoices =
-      id === "yellowBall" ? [5, 10, 15, 20] : [10, 20, 30, 40, 50];
     const prizeModeLabel = id === "yellowBall" ? "Balls / Prize" : "Prize";
     const ambroseDrives =
       id === "ambrose"
         ? `<label class="ambroseMinimumInline"><span>Required drives per player</span><select id="ambroseMinimumDrives">${[0, 1, 2, 3, 4].map((n) => `<option value="${n}" ${+W.event.ambroseMinimumDrives === n ? "selected" : ""}>${n===0?"No minimum":n}</option>`).join("")}</select></label><label class="ambroseMinimumInline"><span>Owner of the selected ball — next fairway shot</span><select id="ambroseSelectedPlayerCanPlay"><option value="yes" ${W.event.ambroseSelectedPlayerCanPlay!==false?"selected":""}>Can play</option><option value="no" ${W.event.ambroseSelectedPlayerCanPlay===false?"selected":""}>Cannot play</option></select></label><label class="ambroseMinimumInline"><span>Second putt before everyone has putted once</span><select id="ambroseSecondPuttBeforeAll"><option value="no" ${W.event.ambroseSecondPuttBeforeAll!==true?"selected":""}>Cannot take a second putt</option><option value="yes" ${W.event.ambroseSecondPuttBeforeAll===true?"selected":""}>Can take a second putt</option></select></label>`
         : "";
     let body =
-      supportsLottery
-        ? `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid"><label>Win Benefit<select data-bmode="${id}"><option value="" ${!benefitMode ? "selected" : ""}>Not Yet Set</option><option value="lottery" ${benefitMode === "lottery" ? "selected" : ""}>Lottery Pool</option><option value="prize" ${benefitMode === "prize" ? "selected" : ""}>${prizeModeLabel}</option></select></label>${benefitMode === "lottery" ? `<label>Losing Team(s) Contribution<div class="benefitSuffix"><select data-bcontrib="${id}"><option value="">Not Yet Set</option>${contributionChoices.map((x) => `<option value="${x}" ${b.contribution == x ? "selected" : ""}>$${x}</option>`).join("")}</select><span>per team member</span></div></label>` : ""}${benefitMode === "prize" ? prizeFields(id, b) : ""}</div></div>`
-        : `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid">${prizeFields(id, b)}</div></div>`;
-    return `<div class="benefitControlRow ${id === "ambrose" ? "ambroseBenefitRow" : ""}"><button class="soft benefitBtn" data-benefit="${id}">Set/Change Win Benefit</button><div class="benefitCurrent ${benefitSummary(id) === "Not Yet Set" ? "notSet" : ""}">${benefitSummary(id)}</div>${ambroseDrives}</div>${body}`;
+      supportsLottery && !usePrizePicker
+        ? `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid"><label>Win Benefit<select data-bmode="${id}"><option value="" ${!benefitMode ? "selected" : ""}>Not Yet Set</option><option value="lottery" ${benefitMode === "lottery" ? "selected" : ""}>Lottery Pool</option><option value="prize" ${benefitMode === "prize" ? "selected" : ""}>${prizeModeLabel}</option></select></label>${benefitMode === "lottery" ? `<label>Losing Team(s) Contribution<div class="benefitSuffix"><select data-bcontrib="${id}"><option value="">Not Yet Set</option>${contributionChoices.map((x) => `<option value="${x}" ${b.contribution == x ? "selected" : ""}>$${x}</option>`).join("")}</select><span>per team member</span></div></label>` : ""}${benefitMode === "prize" ? fields() : ""}</div></div>`
+        : `<div class="benefit ${open ? "open" : ""}"><div class="benefitGrid">${fields()}</div></div>`;
+    return `<div class="benefitControlRow ${id === "ambrose" ? "ambroseBenefitRow" : ""}"><button class="soft benefitBtn" data-benefit="${id}">Set/Change Win Benefit</button><div class="benefitCurrent ${benefitSummary(id) === "Not Yet Set" ? "notSet" : ""}">${esc(benefitSummary(id))}</div>${ambroseDrives}</div>${body}`;
+  }
+  function competitionPrizeFields(id, benefit, contributions = []) {
+    const type = contributions.length && benefit.mode === "lottery" ? "lottery"
+      : benefit.prizeType ?? (benefit.plus || benefit.extra ? "legacy" : benefit.balls ? "balls" : "");
+    const choices = [["","Not Yet Set"],["balls","Golf Balls"],["cash","$"],["trophy","Trophy"],["other","Other"]];
+    if (contributions.length) choices.push(["lottery","Lottery Pool"]);
+    if (type === "legacy") choices.push(["legacy","Saved prize"]);
+    const picker = `<label>Prize<select data-bprizetype="${id}">${choices.map(([value,label]) =>
+      `<option value="${value}" ${value === type ? "selected" : ""} ${value === "legacy" ? "disabled" : ""}>${label}</option>`).join("")}</select></label>`;
+    let detail = "";
+    if (type === "balls") {
+      const counts = [6,12,24], saved = Number(benefit.balls);
+      if (saved > 0 && !counts.includes(saved)) counts.unshift(saved);
+      detail = `<label>Balls per Winner<select data-bballs="${id}"><option value="">Choose</option>${counts.map(count =>
+        `<option value="${count}" ${count === saved ? "selected" : ""}>${count}</option>`).join("")}</select></label>`;
+    }
+    if (type === "cash")
+      detail = `<label>$<input aria-label="Prize amount in dollars" inputmode="decimal" maxlength="12" data-bprizevalue="${id}" value="${esc(benefit.prizeValue || "")}" placeholder="Insert value"></label>`;
+    if (type === "other")
+      detail = `<label>Specify<input maxlength="120" data-bprizevalue="${id}" value="${esc(benefit.prizeValue || "")}" placeholder="Specify"></label>`;
+    if (type === "lottery")
+      detail = `<label>Lottery Contribution<select data-bcontrib="${id}"><option value="">Choose</option>${contributions.map(amount =>
+        `<option value="${amount}" ${Number(benefit.contribution) === amount ? "selected" : ""}>$${amount}</option>`).join("")}</select><small>Per losing team member</small></label>`;
+    return `<div class="competitionPrizeFields">${picker}${detail}</div>`;
   }
   function prizeFields(id, b, ballsOnly = false) {
     if (id === "capTeams" && !ballsOnly) return capRewardFields(b);
@@ -8321,7 +8220,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
             detail = holes.length === count
               ? `${count === 1 ? "Hole" : "Holes"} ${holes.join(" and ")}.`
               : `${count} ${count === 1 ? "hole" : "holes"} to be confirmed.`;
-            if (event.ntpJackpot) detail += event.ntpJackpotMode === "rolling"
+            if (event.ntpJackpot && ntpAllowsJackpot(benefits?.ntp)) detail += event.ntpJackpotMode === "rolling"
               ? " Unwon prizes carry to the next NTP." : " Unwon prizes carry to the final NTP.";
           }
           return {name,detail,prize:prize(id)};
@@ -8351,7 +8250,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     if (overall.length) sections.push({title:"Overall competitions",items:overall});
     if (!sections.some(section => section.items.length)) throw Error("Select a competition before printing.");
-    return {product:"Away Golf Scorer",eventName:event.name || "Golf Event",sections};
+    return {product:"Golf Event Scorer",eventName:event.name || "Golf Event",sections};
   }
   function printCompetitions(event, benefits) {
     try {
@@ -8384,7 +8283,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }, 0);
   }
   function renderStep3() {
-    if(isMatchplay(W.event))return renderMpCompetitions();
     normaliseStablefordBenefits(W.benefits);
     const setupMethods={holeByHole:"On course by players and confirmed by Markers hole-by-hole",fullCardPlayer:"After round — strokes entered hole-by-hole by a Player",finalGross:"After round — final Gross Strokes only",finalStableford:"After round — final Stableford points only"},setupMethodFor=day=>W.event.scoringMethods?.["day"+day]||"holeByHole",setupConflicts=day=>[...W.competitions].filter(id=>competitionDays(id,W.event).includes(+day)&&!finalScoreCompetitionAllowed(id,setupMethodFor(day)));
     const stablefordId = W.event.days === 1 ? "single" : "combined",
@@ -8448,7 +8346,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
             methodUnavailable = !compatibleDays.length || (competitionNeedsEverySelectedDay(c.id,W.event) && compatibleDays.length !== eventDays(W.event).length),
             disabled = c.unavailable || methodUnavailable || (ambroseOn && W.event.days === 1 && !["ambrose", "ntp"].includes(c.id)),
             methodReason = methodUnavailable ? `<div class="methodUnavailableReason">Unavailable with the selected final-score method${W.event.days > 1 ? "s" : ""}.</div>` : "";
-          return `<div class="comp ${disabled ? "unavailable" : ""}"><div class="compTop"><input type="checkbox" data-comp="${c.id}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><div><h4>${c.name}</h4><div class="hint">${c.desc}</div>${methodReason}${c.id === "combined" && on && !disabled ? `<div class="ntpBox starCompetitionBox"><b>Event Single Stableford Format</b><label><input style="width:auto" type="radio" name="singleFormat" value="daily" ${W.event.singleStablefordFormat === "daily" ? "checked" : ""}> Each selected day — a separate Single Stableford winner</label><label><input style="width:auto" type="radio" name="singleFormat" value="aggregate" ${!W.event.singleStablefordFormat || W.event.singleStablefordFormat === "aggregate" ? "checked" : ""}> Overall Event total — one overall winner only</label><label><input style="width:auto" type="radio" name="singleFormat" value="both" ${W.event.singleStablefordFormat === "both" ? "checked" : ""}> Both — daily winners plus the overall Event winner</label></div>` : ""}${on && !disabled ? (c.id === "eclectic" ? eclecticCourseChoiceHtml(W.event) : competitionScheduleHtml(c.id)) + benefitHtml(c.id) : ""}${c.id === "teamPutts" && on && !disabled ? `<div class="ntpBox puttingFormatBox"><b>Putting Competition Format</b><label><input style="width:auto" type="radio" name="puttingFormat" value="pairs" ${W.event.puttingFormat === "pairs" ? "checked" : ""}> 4BBB Pairs — the two partners' putts are added together</label><label><input style="width:auto" type="radio" name="puttingFormat" value="team" ${W.event.puttingFormat !== "pairs" ? "checked" : ""}> Four-Player Team — all four group members' putts are added together</label></div>` : ""}${c.id === "par3" && on && !disabled ? par3FormatHtml(W.event) : ""}${c.id === "ntp" && on && !disabled && W.event.days > 1 ? `<div class="ntpBox"><b>NTP Prizes</b><label><input style="width:auto" type="checkbox" id="ntpJackpot" ${W.event.ntpJackpot ? "checked" : ""}> NTP Holes Jackpot</label>${W.event.ntpJackpot ? `<div class="jackpotMode"><b>Jackpot destination</b><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="final" ${W.event.ntpJackpotMode !== "rolling" ? "checked" : ""}> Final NTP — all unclaimed prizes build the event-ending jackpot</label><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="rolling" ${W.event.ntpJackpotMode === "rolling" ? "checked" : ""}> Rolling — carry to the next NTP and reset when won</label></div>` : ""}<small class="ntpJackpotHelp">Choose a big final-hole jackpot or a rolling jackpot through the event.</small></div>` : ""}</div><span class="tag">${c.tag}</span></div></div>`;
+          return `<div class="comp ${disabled ? "unavailable" : ""}"><div class="compTop"><input type="checkbox" data-comp="${c.id}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><div><h4>${c.name}</h4><div class="hint">${c.desc}</div>${methodReason}${c.id === "combined" && on && !disabled ? `<div class="ntpBox starCompetitionBox"><b>Event Single Stableford Format</b><label><input style="width:auto" type="radio" name="singleFormat" value="daily" ${W.event.singleStablefordFormat === "daily" ? "checked" : ""}> Each selected day — a separate Single Stableford winner</label><label><input style="width:auto" type="radio" name="singleFormat" value="aggregate" ${!W.event.singleStablefordFormat || W.event.singleStablefordFormat === "aggregate" ? "checked" : ""}> Overall Event total — one overall winner only</label><label><input style="width:auto" type="radio" name="singleFormat" value="both" ${W.event.singleStablefordFormat === "both" ? "checked" : ""}> Both — daily winners plus the overall Event winner</label></div>` : ""}${on && !disabled ? (c.id === "eclectic" ? eclecticCourseChoiceHtml(W.event) : competitionScheduleHtml(c.id)) + benefitHtml(c.id) : ""}${c.id === "teamPutts" && on && !disabled ? `<div class="ntpBox puttingFormatBox"><b>Putting Competition Format</b><label><input style="width:auto" type="radio" name="puttingFormat" value="pairs" ${W.event.puttingFormat === "pairs" ? "checked" : ""}> 4BBB Pairs — the two partners' putts are added together</label><label><input style="width:auto" type="radio" name="puttingFormat" value="team" ${W.event.puttingFormat !== "pairs" ? "checked" : ""}> Four-Player Team — all four group members' putts are added together</label></div>` : ""}${c.id === "par3" && on && !disabled ? par3FormatHtml(W.event) : ""}${c.id === "ntp" && on && !disabled && W.event.days > 1 ? `<div class="ntpBox"><b>NTP Prizes</b><label><input style="width:auto" type="checkbox" id="ntpJackpot" ${ntpAllowsJackpot(W.benefits.ntp) ? W.event.ntpJackpot ? "checked" : "" : "disabled"}> NTP Holes Jackpot</label>${!ntpAllowsJackpot(W.benefits.ntp) ? '<small>The jackpot carries forward golf balls.</small>' : ""}${W.event.ntpJackpot && ntpAllowsJackpot(W.benefits.ntp) ? `<div class="jackpotMode"><b>Jackpot destination</b><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="final" ${W.event.ntpJackpotMode !== "rolling" ? "checked" : ""}> Final NTP — all unclaimed prizes build the event-ending jackpot</label><label><input style="width:auto" type="radio" name="ntpJackpotMode" value="rolling" ${W.event.ntpJackpotMode === "rolling" ? "checked" : ""}> Rolling — carry to the next NTP and reset when won</label></div>` : ""}<small class="ntpJackpotHelp">Choose a big final-hole jackpot or a rolling jackpot through the event.</small></div>` : ""}</div><span class="tag">${c.tag}</span></div></div>`;
         })
         .join("")}`;
     $("#printSetupCompetitions").onclick = () => printCompetitions({ ...W.event, competitions:[...W.competitions] }, W.benefits);
@@ -8509,11 +8407,25 @@ function estimateEventGa(handicap, rating, category, calculate) {
           renderStep3();
         }),
     );
+    const stablefordComp = $(`[data-comp="${stablefordId}"]:checked`)?.closest(".comp");
+    if (stablefordComp && window.GES_PLANNER_CONTEXT?.annualRpc) {
+      const plan = W.event;
+      const year = Number(plan.date?.slice(0,4));
+      if (year >= 2000 && year <= 2200) {
+        void Promise.all([AwayCloud.annualSeason(year), AwayCloud.annualSeason(year-1)]).then(seasons=>{
+          if (!stablefordComp.isConnected || W.event !== plan) return;
+          const season = seasons.find(item=>!item.award && item.settings && !item.settings.cancelledAt && eventDays(plan).some(day=>annualSeasonContains(item,eventDate(day,plan))));
+          if (!season) return;
+          stablefordComp.insertAdjacentHTML("beforeend",`<div class="ntpBox"><label><input type="checkbox" id="includeAnnualStableford" ${plan.annualStablefordYear===season.year?"checked":""}> Include in Annual Single Stableford Event</label></div>`);
+          $("#includeAnnualStableford").onchange = e=>{plan.annualStablefordYear=e.target.checked?season.year:null;};
+        }).catch(error=>console.warn("Could not load Annual Single Stableford settings",error));
+      }
+    }
     const ambroseComp = $('[data-comp="ambrose"]')?.closest(".comp");
     if (ambroseComp && W.competitions.has("ambrose"))
       ambroseComp.insertAdjacentHTML(
         "beforeend",
-        `<div class="ntpBox ambroseSetup"><b>Ambrose Scoring</b><small>Every team has one scorer. Choose whether every team also has a checking marker on the Groups &amp; Teams page.</small><div class="ambroseNtpChoice"><b>Nearest the Pin holes</b><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="0" ${!W.competitions.has("ntp") ? "checked" : ""}> None</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="1" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 1 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="2" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 2 ? "checked" : ""}> Two</label><small>The app selects suitable Par 3 holes automatically. You can change them on the NTP page.</small></div></div>`,
+        `<div class="ntpBox ambroseSetup"><fieldset class="ambroseScoringChoice"><legend>Ambrose Scoring</legend><label><input style="width:auto" type="radio" name="ambroseScoringMode" value="scorerOnly" ${W.event.ambroseScoringMode === "scorerOnly" ? "checked" : ""}> Scorer only</label><label><input style="width:auto" type="radio" name="ambroseScoringMode" value="scorerMarker" ${W.event.ambroseScoringMode !== "scorerOnly" ? "checked" : ""}> Scorer and checking marker</label><small>Applies to every team. Assign players to these roles on Groups &amp; Teams.</small></fieldset><div class="ambroseNtpChoice"><b>Nearest the Pin holes</b><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="0" ${!W.competitions.has("ntp") ? "checked" : ""}> None</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="1" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 1 ? "checked" : ""}> One</label><label><input style="width:auto" type="radio" name="ambroseNtpCount" value="2" ${W.competitions.has("ntp") && ntpCount(1,W.event) === 2 ? "checked" : ""}> Two</label><small>The app selects suitable Par 3 holes automatically. You can change them on the NTP page.</small></div></div>`,
       );
     const scratchComp = $('[data-comp="scratch"]')?.closest(".comp");
     const strokeComp = $('[data-comp="stroke"]')?.closest(".comp");
@@ -8546,9 +8458,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
       $("#ballPrizeTotal").value = ballPrizeTotal(plan, W.benefits, capPlayerCount);
     };
     updateBallPrizeTotal();
+    $$("[data-bprizevalue]").forEach(field => field.oninput = () => {
+      const id = field.dataset.bprizevalue;
+      W.benefits[id].prizeValue = field.value;
+      const status = field.closest(".stablefordBenefitCell, .comp").querySelector(".benefitCurrent");
+      const summary = benefitSummary(id);
+      status.textContent = summary;
+      status.classList.toggle("notSet",summary === "Not Yet Set");
+    });
     $("#wizardBody").onchange = (e) => {
       let t = e.target,
         id =
+          t.dataset.bprizetype ||
           t.dataset.breward ||
           t.dataset.bmode ||
           t.dataset.bballs ||
@@ -8647,7 +8568,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
         renderStep3();
       }
       if (id) {
-        W.benefits[id] = W.benefits[id] || {};
+        if (t.dataset.bprizetype) {
+          const contribution = W.benefits[id]?.contribution;
+          const lotteryCompetition = ["best3of4","yellowBall"].includes(id);
+          if (t.value === "lottery") W.benefits[id] = {mode:"lottery",contribution};
+          else W.benefits[id] = {prizeType:t.value,...(lotteryCompetition ? {mode:"prize",contribution} : {})};
+        }
+        else W.benefits[id] ||= {};
         if (t.dataset.breward) W.benefits[id].rewardChoice = t.value;
         if (t.dataset.bmode) W.benefits[id].mode = t.value;
         if (t.dataset.bballs) W.benefits[id].balls = +t.value || "";
@@ -8659,96 +8586,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
         return;
       }
       updateBallPrizeTotal();
-    };
-  }
-  function matchPlayHasScores(event) {
-    return GolfMatchplay.ROUNDS.some((_, round) =>
-      GolfMatchplayPlanning.roundHasStarted(event, round, GolfMatchplay));
-  }
-  function matchPlayPreferredLiesHtml(event) {
-    const P = GolfMatchplayPlanning;
-    const overrides = event.matchplay?.preferredLiesByRound || {};
-    const hasRoundChanges = Object.keys(overrides).length > 0;
-    if (hasRoundChanges || matchPlayHasScores(event)) {
-      const roundMethods = GolfMatchplay.ROUNDS.map((_, round) => P.roundPreferredLie(event, round));
-      const enabled = roundMethods.some(method => method !== "none");
-      return `<section class="ruleCard matchPlayRules">
-        ${hasRoundChanges ? `<div class="mpSetupRow">
-          <label>Default Preferred Lies<select disabled><option>${enabled ? "Yes" : "No"}</option></select></label>
-          <span>Match Committee review due to changed conditions - see * below.</span>
-        </div>` : ""}
-        <h4>Preferred Lies by Round</h4><ul>${GolfMatchplay.ROUNDS.map((name, round) =>
-          `<li><b>${esc(name)}</b> · ${esc(P.preferredLieText(roundMethods[round]))}${Object.hasOwn(overrides, round) ? " *" : ""}</li>`
-        ).join("")}</ul>
-        <p>Use <b>Edit Preferred Lies</b> on the fixed draw to update upcoming rounds.</p>
-      </section>`;
-    }
-    const plan = P.preferredLiesPlan(event);
-    const days = eventDays(event).filter(day => plan.days.includes(day));
-    const dayNames = new Intl.ListFormat("en-AU").format(days.map(day => "Day " + day));
-    const summary = plan.mode === "none" ? "No preferred lies through the playoffs" :
-      plan.mode === "all" ? "Preferred lies through the playoffs" :
-      days.length ? "Preferred lies on " + dayNames : "Choose the days with preferred lies";
-    return `<section class="ruleCard matchPlayRules">
-      <div class="mpSetupRow">
-        <label>Preferred Lies<select id="mpPreferredLies"><option value="no" ${plan.mode==="none"?"selected":""}>No</option><option value="yes" ${plan.mode!=="none"?"selected":""}>Yes</option></select></label>
-        ${plan.mode!=="none"?`<label>All rounds<select id="mpPreferredAll"><option value="yes" ${plan.mode==="all"?"selected":""}>Yes</option><option value="no" ${plan.mode==="selected"?"selected":""}>No</option></select></label>
-        <label>Preferred lie<select id="mpPreferredMethod"><option value="">Choose a method</option>${Object.entries(P.preferredLieOptions).map(([key,label])=>`<option value="${key}" ${key===plan.method?"selected":""}>${label}</option>`).join("")}</select></label>`:""}
-      </div>
-      ${plan.mode==="selected"?`<div class="mpPreferredDays">${eventDays(event).map(day=>`<label><input type="checkbox" data-mp-preferred-day="${day}" ${days.includes(day)?"checked":""}> Day ${day}</label>`).join("")}</div>`:""}
-      <p role="status">${summary}</p>
-    </section>`;
-  }
-  function bindMatchPlayPreferredLies() {
-    if (!$("#mpPreferredLies")) return;
-    const plan = GolfMatchplayPlanning.preferredLiesPlan(W.event);
-    const update = patch => {
-      W.event.matchplay.preferredLies = {...plan, ...patch};
-      renderStep4();
-    };
-    $("#mpPreferredLies").onchange = e => update({mode:e.target.value==="yes"?"all":"none"});
-    if (plan.mode === "none") return;
-    $("#mpPreferredAll").onchange = e => update({mode:e.target.value==="yes"?"all":"selected"});
-    $("#mpPreferredMethod").onchange = e => update({method:e.target.value});
-    $$("[data-mp-preferred-day]").forEach(box => box.onchange = () => {
-      update({days:$$("[data-mp-preferred-day]:checked").map(input=>Number(input.dataset.mpPreferredDay))});
-    });
-  }
-  function openMatchPlayPreferredLies() {
-    const event = store.event;
-    const P = GolfMatchplayPlanning;
-    const locked = round => P.roundHasStarted(event, round, GolfMatchplay);
-    $("#modalContent").innerHTML = `<h2>Edit Preferred Lies</h2><p>Choose the rule for each upcoming playoff round.</p>
-      ${GolfMatchplay.ROUNDS.map((name, round)=>{
-        if(round<P.firstRound(event))return "";
-        const method = P.roundPreferredLie(event, round);
-        if (locked(round)) return `<p><b>${esc(name)}</b> · ${esc(P.preferredLieText(method))}</p>`;
-        const options = {none:"No preferred lies", ...P.preferredLieOptions};
-        if (method==="unspecified") options.unspecified = "Preferred lies — method not set";
-        return `<label>${esc(name)}<select data-mp-preferred-round="${round}">${Object.entries(options).map(([key,label])=>`<option value="${key}" ${method===key?"selected":""}>${label}</option>`).join("")}</select></label>`;
-      }).join("")}
-      <div class="rowBtns"><button class="primary" id="saveMpPreferredRounds">Save Preferred Lies</button><button class="soft" id="closeMpPreferredRounds">Cancel</button></div><p role="status" id="mpPreferredSaveStatus"></p>`;
-    $("#modalShade").classList.add("open");
-    const close = () => $("#modalShade").classList.remove("open");
-    $("#closeMpPreferredRounds").onclick = close;
-    $("#saveMpPreferredRounds").onclick = () => {
-      const previous = event.matchplay.preferredLiesByRound;
-      const changes = {};
-      $$("[data-mp-preferred-round]").forEach(select => {
-        const round = Number(select.dataset.mpPreferredRound);
-        if (!locked(round) && select.value !== P.roundPreferredLie(event,round)) changes[round] = select.value;
-      });
-      if (!Object.keys(changes).length) return close();
-      event.matchplay.preferredLiesByRound = {...previous, ...changes};
-      if (!persistStore()) {
-        if (previous) event.matchplay.preferredLiesByRound = previous;
-        else delete event.matchplay.preferredLiesByRound;
-        captureCurrentEvent();
-        $("#mpPreferredSaveStatus").textContent = "Preferred lies could not be saved. Please try again.";
-        return;
-      }
-      close();
-      renderMpTeams();
     };
   }
   function renderStep4() {
@@ -8771,27 +8608,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return `<div class="ruleCard preferredCard"><h4>${W.event.days > 1 ? `Day ${day} — ${esc(courseName || "Course")}` : "Preferred Lies"}</h4><div class="preferredLine"><div class="preferredStatus ${pref ? "yes" : ""}">${pref ? "Yes" : "No"}</div><div class="preferredDefault">${pref ? `Preferred lies are in use ${W.event.days > 1 ? `on Day ${day}` : "for this event"}.` : "Play the ball as it lies."}</div><button type="button" class="soft" data-change-preferred="${day}">Change</button></div>${pref ? `<div class="prefArea"><label>Preferred Lies Apply<select data-pref-area="${day}"><option value="general" ${W.event.preferredLiesAreaByDay[key] === "general" ? "selected" : ""}>In the General Area</option><option value="fairway" ${W.event.preferredLiesAreaByDay[key] === "fairway" ? "selected" : ""}>On the closely mown part of the course</option></select></label></div>` : ""}</div>`;
     };
     $("#wizardBody").innerHTML =
-      `<div class="rulesHead operationHead"><div><h3>Operation</h3><p class="hint">How the scoring card works during play.</p></div><span class="rulesBadge">APP USE</span></div>
- <div class="ruleCard operationRules"><p>Your phone will retain every score you enter but transmission of those scores to the leaderboard may be delayed. If your score is not reflected on the leaderboard, keep playing, keep scoring and enjoy your round. The leaderboard will update.</p><p><b>Swipe left for the next hole and right for the previous hole.</b></p></div>
- <div class="rulesHead"><div><h3>Rules</h3><p class="hint">Set any conditions that differ from normal play.</p></div><span class="rulesBadge">EVENT RULES</span></div>
- ${isMatchplay(W.event) ? `<section class="ruleCard matchPlayRules">
-   <h4>Key Match Play Rules</h4>
-   <ul>
-     <li><b>General penalty.</b> The general penalty in match play is loss of hole.</li>
-     <li><b>Concessions.</b> You can concede your opponent’s next stroke before it is made. You can also concede a hole or the match before it is finished. A concession is final.</li>
-     <li><b>Order of play.</b> The player with the honour tees off first. After that, the ball farthest from the hole is played first. If you play out of turn or start a hole from outside the teeing area, your opponent can cancel the stroke and require you to replay it.</li>
-     <li><b>Wrong ball.</b> Playing the wrong ball loses the hole.</li>
-     <li><b>Putting green.</b> If your putt accidentally hits another ball at rest on the green, there is no penalty. Replace the ball that was struck on its original spot and play your own ball as it lies.</li>
-     <li><b>Honesty &amp; disputes.</b> Give the correct number of strokes when asked and tell your opponent about penalties as soon as reasonably possible. You and your opponent must never agree to ignore a known breach or penalty. Either player may independently choose to overlook an opponent’s breach.</li>
-   </ul>
- </section>` : ""}
- ${isMatchplay(W.event) ? matchPlayPreferredLiesHtml(W.event) : `<div class="preferredDayGrid ${W.event.days > 1 ? "twoDays" : ""}">${eventDays(W.event).map(preferredCard).join("")}</div>`}
+      `<div class="rulesHead"><div><h3>Rules</h3><p class="hint">Set any conditions that differ from normal play.</p></div><span class="rulesBadge">EVENT RULES</span></div>
+ <div class="preferredDayGrid ${W.event.days > 1 ? "twoDays" : ""}">${eventDays(W.event).map(preferredCard).join("")}</div>
  ${putting ? `<div class="ruleCard puttingRules"><div class="autoRuleHead"><div><h4>Putting Competition Rules</h4><p class="hint">Included automatically because Putting Competition is selected.</p></div><div class="ruleHeadBtns"><span class="autoTag">AUTOMATIC</span><button type="button" class="soft miniRuleBtn" id="editPutting">${editing ? "Done" : "Edit"}</button></div></div>${editing ? `<textarea id="puttingRulesEdit" rows="13">${esc(txt)}</textarea>` : `<div class="puttingRuleText">${esc(txt)}</div>`}</div>` : ""}
  ${W.competitions.has("scratch") ? `<div class="ruleCard scratchRules"><div class="autoRuleHead"><div><h4>Scratch Competition Rules</h4><p class="hint">Included automatically because Scratch is selected.</p></div><span class="autoTag">AUTOMATIC</span></div><div class="puttingRuleText">${esc(scratchRulesText(W.event))}</div></div>` : ""}
  ${W.competitions.has("ambrose") ? `<div class="ruleCard ambroseRules"><div class="autoRuleHead"><div><h4>Ambrose Rules</h4><p class="hint">Included automatically because Ambrose is selected.</p></div><span class="autoTag">AUTOMATIC</span></div><div class="puttingRuleText">${ambroseRulesHtml(W.event)}</div></div>` : ""}
  <div class="ruleCard"><div class="ruleSectionHead"><div><h4>Special Rules</h4><p class="hint">Add each separate instruction as a bullet point. Press Enter for the next bullet.</p></div><button type="button" class="soft miniRuleBtn" id="clearSpecial">Clear</button></div><ul id="specialRules" class="specialRulesEditor" contenteditable="true" role="textbox" aria-label="Special Rules">${specialRulesEditorHtml(W.event.specialRules)}</ul></div>
  <div class="rulesPreview ${W.rulesPreviewAck ? "acknowledged" : ""}"><div><b>Player acknowledgement</b><span>${W.rulesPreviewAck ? "Acknowledgement recorded for this preview." : "Players see the event rules before scoring begins."}</span></div><button type="button" class="gotItPreview" id="gotItPreview">${W.rulesPreviewAck ? "✓ Got It" : "Got It"}</button></div>`;
-    bindMatchPlayPreferredLies();
     $$('[data-change-preferred]').forEach((button) => {
       button.onclick = () => {
         const day = +button.dataset.changePreferred,
@@ -8835,10 +8658,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function ntpPrintCardHtml(card, event, format = "small") {
     const large=format==="scorecard";
     card={...card,lines:large?Math.max(7,Math.min(9,card.lines)):card.lines};
-    return `<article class="ntpPrintCard ${large?"ntpScorecard":""}" style="--ntp-name-lines:${card.lines};position:relative"><header><div><small>${esc(event.name||"Golf Event")}</small><strong>NTP</strong></div><img src="away-golf-mascot-mini.png" alt=""></header><h5>${esc(card.courseName)}</h5><h6>Hole ${card.hole||"—"}</h6>${large?`<table class="ntpDistanceTable"><thead><tr><th>Player name</th><th>Distance to pin (m)</th></tr></thead><tbody>${Array.from({length:card.lines},()=>"<tr><td>&nbsp;</td><td></td></tr>").join("")}</tbody></table>`:`<div class="ntpPrintLines">${Array.from({length:card.lines},()=>"<span></span>").join("")}</div>`}<small class="ntpOverflowNote">${large?"Record a new entry only when nearer to the pin. ":""}Continue on the reverse if needed.</small><span class="ntpPunchGuide" aria-label="Tee hole punch guide" style="position:absolute;right:3mm;bottom:3mm;width:4mm;height:4mm;border:1px solid currentColor;border-radius:50%;background:white;box-sizing:border-box"></span></article>`;
+    return `<article class="ntpPrintCard ${large?"ntpScorecard":""}" style="--ntp-name-lines:${card.lines};position:relative"><header><div><small>${esc(event.name||"Golf Event")}</small><strong>NTP</strong></div><img src="away-golf-mascot-mini.png" alt=""></header><h5>${esc(card.courseName)}</h5><h6>Hole ${card.hole||"—"}</h6>${large?`<table class="ntpDistanceTable"><thead><tr><th>Player name</th><th>Distance to pin (m)</th></tr></thead><tbody>${Array.from({length:card.lines},()=>"<tr><td>&nbsp;</td><td></td></tr>").join("")}</tbody></table>`:`<div class="ntpPrintLines">${Array.from({length:card.lines},()=>"<span></span>").join("")}</div>`}<small class="ntpOverflowNote">${large?"Record a new entry only when nearer to the pin. ":""}Continue on the reverse if needed.</small><span class="ntpPunchLabel">Punch here</span><span class="ntpPunchGuide" aria-label="Punch here for the marker pin" style="position:absolute;right:3mm;bottom:3mm;width:4mm;height:4mm;border:1px solid currentColor;border-radius:50%;background:white;box-sizing:border-box"></span></article>`;
   }
   function renderStep5() {
-    if(isMatchplay(W.event)){renderMatchPlayMessages();return;}
     const ntpOn = W.competitions.has("ntp");
     if (!ntpOn) {
       $("#wizardBody").innerHTML =
@@ -8900,14 +8722,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
     };
     const dayHead = (day, key) =>
       `<div class="ntpDayHeading"><h4>${W.event.days === 1 ? "NTP Hole" : `Day ${day}`}</h4><strong>${esc(startLabel(day))}</strong>${W.event.ntpSelections[key].length === 2 ? `<button type="button" class="soft" data-ntpswap="${key}">⇄ Swap NTP Order</button>` : ""}</div>`;
-    // Populate the automatic selections before constructing the printable
-    // cards. Previously the first render built the cards from an empty list;
-    // opening Change caused a second render and made them appear by accident.
-    competitionDays("ntp", W.event).forEach((day) => {
-      const key = "day" + day,
-        cid = W.event["course" + day];
-      ensure(key, cid, ntpCount(day, W.event));
-    });
+    const dayGroups = competitionDays("ntp", W.event).map(day => {
+      const key = "day" + day, cid = W.event["course" + day];
+      const count = ntpCount(day, W.event), choices = ensure(key, cid, count);
+      return `<div class="ntpDayGroup">${dayHead(day,key)}<label>Number of NTP holes<select data-ntpcount="${day}"><option value="1" ${count===1?"selected":""}>One</option><option value="2" ${count===2?"selected":""}>Two</option></select></label>${W.event.ntpSelections[key].map((_,i)=>row(`Day ${day}`,key,i,choices,cid)).join("")}</div>`;
+    }).join("");
     const printableNtpCards = competitionDays("ntp", W.event).flatMap((day) => {
       const cid = W.event["course" + day];
       return (W.event.ntpSelections?.["day" + day] || []).map((hole) => ({
@@ -8921,11 +8740,16 @@ function estimateEventGa(handicap, rating, category, calculate) {
       ? `<section class="ntpPrintSection"><div class="ntpPrintHeading"><div><h4>Printable NTP Cards</h4><p>${ntpPrintFormat==="scorecard"?"Scorecard-sized sheets (148 × 105 mm) for a fixed signing board and tape measure. Record names and distances in metres.":"Small tags for a marker moved to the nearest ball position."}</p></div><div class="ntpPrintControls"><label>Print format<select id="ntpPrintFormat"><option value="small" ${ntpPrintFormat==="small"?"selected":""}>Small tags</option><option value="scorecard" ${ntpPrintFormat==="scorecard"?"selected":""}>Scorecard-sized NTP sheets</option></select></label><button type="button" class="soft" id="printNtpCards">Print NTP Cards</button></div></div><div class="ntpPrintCards ${ntpPrintFormat==="scorecard"?"ntpScorecardLayout":""}">${printableNtpCards.map(card=>ntpPrintCardHtml(card,W.event,ntpPrintFormat)).join("")}</div></section>`
       : "";
     $("#wizardBody").innerHTML =
-      `<div class="ntpHead"><div><h3>Nearest the Pin</h3><p class="hint">The easiest-rated Par 3 holes have been selected automatically. Use Change only if you want a different hole.</p></div><span class="rulesBadge">NTP</span></div>${competitionDays("ntp", W.event).map(day=>{
-        const key="day"+day, cid=W.event["course"+day], count=ntpCount(day,W.event), choices=ensure(key,cid,count);
-        return `<div class="ntpDayGroup">${dayHead(day,key)}<label>Number of NTP holes<select data-ntpcount="${day}"><option value="1" ${count===1?"selected":""}>One</option><option value="2" ${count===2?"selected":""}>Two</option></select></label>${Array.from({length:count},(_,i)=>row(`Day ${day}`,key,i,choices,cid)).join("")}</div>`;
-      }).join("")}${ntpPrintHtml}<div class="ntpInfo"><b>During play</b><span>On each NTP hole, players can confirm that they put their name on the NTP marker. The latest confirmed entry on each hole becomes the current NTP holder.</span></div>`;
-    if ($("#printNtpCards")) $("#printNtpCards").onclick = () => window.print();
+      `<div class="ntpHead"><div><h3>Nearest the Pin</h3><p class="hint">The easiest-rated Par 3 holes have been selected automatically. Use Change only if you want a different hole.</p></div><span class="rulesBadge">NTP</span></div>${dayGroups}${ntpPrintHtml}<div class="ntpInfo"><b>During play</b><span>On each NTP hole, players can confirm that they put their name on the NTP marker. The latest confirmed entry on each hole becomes the current NTP holder.</span></div>`;
+    if ($("#printNtpCards")) $("#printNtpCards").onclick = () => {
+      $("#ntpPrintOutput")?.remove();
+      const printOutput = document.createElement("div");
+      printOutput.id = "ntpPrintOutput";
+      printOutput.append($("#wizardBody .ntpPrintCards").cloneNode(true));
+      document.body.append(printOutput);
+      window.addEventListener("afterprint", () => printOutput.remove(), {once:true});
+      window.print();
+    };
     if($("#ntpPrintFormat"))$("#ntpPrintFormat").onchange=e=>{W.event.ntpPrintFormat=e.target.value;renderStep5();};
     $$("[data-ntpcount]").forEach(input=>input.onchange=()=>{
       W.event.ntpCounts ||= {}; W.event.ntpCounts["day"+input.dataset.ntpcount]=+input.value; renderStep5();
@@ -8965,8 +8789,23 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const ordinal=n=>`${n}${n%100>=11&&n%100<=13?"th":({1:"st",2:"nd",3:"rd"}[n%10]||"th")} Tee`;
     return method==="shotgun" ? "Shotgun" : method==="two" ? `Two tees: ${holes.map(ordinal).join(" and ")}` : ordinal(holes[0]||1);
   }
+  function courseHandicapReviewItems(event) {
+    const reviews=store.courseHandicapReviews||{};
+    return [...new Set(eventDays(event).map(day=>String(event["course"+day])))].filter(id=>{
+      const review=reviews[id];
+      return review && (!review.workspaceId || review.workspaceId!==event.workspaceId);
+    }).map(id=>({id,name:course(id,true)?.name||course(id)?.name||"Course"}));
+  }
   function wizardHandicapCheck(day, event = W.event, ids = wizardPlanningPlayers(day)) {
     const missing=eventPlayerCategories(day,event).flatMap(category=>enabledEventTeesForCategory(event,day,category).filter(tee=>!teeHandicapsComplete(day,tee,event,category)).map(tee=>({category,tee,ids:ids.filter(id=>String(id)!==NO_PARTNER_ID&&eventGaCategory(id,event)===category&&(teeHandicapsFor(day,tee,event)[String(id)]==null||teeHandicapsFor(day,tee,event)[String(id)]===""))})));
+    if (deferredStrokeHandicaps(event)) {
+      const invalid=eventPlayerCategories(day,event).some(category=>{
+        const tee=enabledEventTeesForCategory(event,day,category)[0];
+        return !tee||!teeRatingForDailyHandicap(day,tee,event,category).valid;
+      });
+      if(invalid)return {ok:false,label:`Day ${day} requires a rated playing tee for each category`};
+      if(missing.length)return {ok:true,label:`Day ${day} Tee Handicaps: ${new Set(missing.flatMap(row=>row.ids)).size} pending at Player Registration`};
+    }
     const categories=[...new Set(missing.map(row=>row.category))];
     return {ok:!missing.length,label:`Day ${day} Tee Handicaps: ${missing.length?"Incomplete":"Complete"}`,day,category:categories[0],detail:missing.length?`Data required for ${categories.map(c=>c==="women"?"Female":"Male").join(" & ")}. Players → Set GA & Tee Hcps → Day ${day}. `+missing.map(row=>`${row.category==="women"?"Women":"Men"} — ${eventTeeDisplayName(day,row.tee,event,row.category)}: ${row.ids.map(id=>handicapPlayerName(id)).join(", ")}`).join("; "):""};
   }
@@ -8974,6 +8813,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const days=eventDays(event), cardsValid=days.every(day=>eventCardChecks(day,event).every(check=>check?.ok)), multi=multiDayCompetitionSummary(event);
     return [
       {ok:Boolean(event.name?.trim()),label:`Event Name: ${event.name||"Not entered"}`},
+      ...courseHandicapReviewItems(event).map(({id,name})=>({ok:false,label:name+" needs a course handicap review",courseReviewId:id})),
       ...days.map(day=>({ok:Boolean(event.date),label:`${days.length>1?"Day "+day+" · ":""}Starting Tee: ${startingTeeLabel(event,day)}`})),
       ...days.map(day=>({ok:Boolean(course(event["course"+day])),label:`Day ${day}: ${course(event["course"+day])?.name||"Not selected"} · ${australianDate(eventDate(day,event))} · ${startMethodFor(event,day)==="shotgun"?"Shotgun Time":"First Tee Time"}: ${firstEventTeeTime(day,event)}`})),
       {ok:cardsValid&&Boolean(event.scorecardsChecked),label:`Official Course Scorecards: ${cardsValid?(event.scorecardsChecked?"Confirmed":"Confirmation required"):"Course data needs correction"}`},
@@ -8986,7 +8826,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     ];
   }
   function renderStep6() {
-    if(isMatchplay(W.event))return renderMpReview();
     ensureEventTeePlanning(W.event);
     const days = eventDays(W.event), selected = compDefinitions().filter(comp=>W.competitions.has(comp.id)&&!comp.unavailable),
       summaryEvent = {...W.event, competitions:selected.map(comp=>comp.id)},
@@ -8998,10 +8837,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
       <div class="startSummaryGrid"><div class="startCard"><h4>Event</h4><b>${esc(W.event.name)}</b><p>${days.length} playing day${days.length>1?"s":""} · Trip field: ${W.event.fieldSize}</p><p>Start: ${esc(australianDate(eventDate(days[0],W.event)))} · Finish: ${esc(australianDate(eventDate(days[days.length-1],W.event)))}</p></div>
       ${days.map(day=>{const daily=dailyCompetitionSummary(day,summaryEvent).filter(comp=>!comp.aggregate);return `<div class="startCard"><h4>Day ${day}</h4><p>${esc(course(W.event["course"+day])?.name||"No course")} · ${wizardPlanningPlayers(day).length} players · ${firstEventTeeTime(day,W.event)}</p><p><b>Daily Competitions</b><br>${daily.length?daily.map(comp=>esc(comp.name)).join(" · "):"None"}</p></div>`;}).join("")}
       ${days.length>1?`<div class="startCard"><h4>Multi-day Competitions</h4>${multiDayCompetitions.length?multiDayCompetitions.map(comp=>`<p><b>${esc(comp.name)}</b>${comp.detail?`<br>${esc(comp.detail)}`:""}</p>`).join(""):"<p>None</p>"}</div>`:""}</div>
-      <div class="finalCheck"><h4>Final Check</h4><div class="checkList">${checks.map(check=>`<div class="${check.ok?"ok":"warn"}"><span>${check.ok?"✓":"!"}</span>${check.detail?`<div><strong>${esc(check.label)}</strong><p>${esc(check.detail)}</p><button class="soft" data-fixhandicaps="${check.day}|${check.category}">Set missing handicaps</button></div>`:esc(check.label)}</div>`).join("")}</div></div>
+      <div class="finalCheck"><h4>Final Check</h4><div class="checkList">${checks.map(check=>`<div class="${check.ok?"ok":"warn"}"><span>${check.ok?"✓":"!"}</span>${check.courseReviewId?`<div><strong>${esc(check.label)}</strong><button class="soft" data-review-course-hcp="${esc(check.courseReviewId)}">Course Details</button></div>`:check.detail?`<div><strong>${esc(check.label)}</strong><p>${esc(check.detail)}</p><button class="soft" data-fixhandicaps="${check.day}|${check.category}">Set missing handicaps</button></div>`:esc(check.label)}</div>`).join("")}</div></div>
       <label class="cardCheckedConfirm"><input type="checkbox" id="scorecardsChecked" ${W.event.scorecardsChecked?"checked":""} ${cardsValid?"":"disabled"}><span><b>Card checked</b> — I have checked every course scorecard against the official card.</span></label>
-      <div class="planTeeSelection"><b>Provisional Playing Tees</b>${days.map(day=>eventPlayerCategories(day,W.event).map(category=>`<div class="planTeeDay"><strong>Day ${day} · ${category==="women"?"Women":"Men"}</strong>${enabledEventTeesForCategory(W.event,day,category).map(tee=>`<button type="button" data-wizardplayingtee="${day}|${category}|${tee}" class="${selectedEventTee(day,W.event,category)===tee?"active":""}">${esc(eventTeeDisplayName(day,tee,W.event,category))}</button>`).join("")}</div>`).join("")).join("")}</div>
+      <div class="planTeeSelection"><b>Provisional Playing Tees</b>${days.map(day=>eventPlayerCategories(day,W.event).map(category=>`<div class="planTeeDay"><strong>Day ${day} · ${category==="women"?"Women":"Men"}</strong>${enabledEventTeesForCategory(W.event,day,category).map(tee=>`<button type="button" data-wizardplayingtee="${day}|${category}|${tee}" class="${selectedEventTee(day,W.event,category)===tee?"active":""}">${esc(teeMarkerColour(tee,course(W.event["course"+day]),category))}</button>`).join("")}</div>`).join("")).join("")}</div>
       <button class="soft" id="changeStartingTee">Change Course / Starting Arrangement</button><button class="startEventBig" id="startEventBig" ${allReady?"":"disabled"}>SAVE EVENT PLAN – PROCEED TO SET UP SCORING</button>`;
+    $$("[data-review-course-hcp]").forEach(button=>button.onclick=()=>openCourseHandicapReview(button.dataset.reviewCourseHcp));
     $$("[data-fixhandicaps]").forEach(button=>button.onclick=()=>{const [day,category]=button.dataset.fixhandicaps.split("|");W.handicapCategory=category;W.step=2;renderWizard();openWizardHandicapEntry(+day);});
     $("#scorecardsChecked").onchange=e=>{W.event.scorecardsChecked=e.target.checked;renderStep6();};
     $("#changeStartingTee").onclick=()=>{W.step=1;renderWizard();};
@@ -9011,6 +8851,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function finishEvent() {
     const rosterIssue=eventRosterIssue(W.event,[...new Set(eventDays(W.event).flatMap(wizardPlanningPlayers))]);
     if(rosterIssue)return alert(rosterIssue);
+    if(W.competitions.has("ambrose")&&!W.event.previewPublishedAt&&!store.cloud?.eventId)W.event.ambroseRoleOrder="last";
     if (W.newEvent) captureCurrentEvent();
     let confirmed = [...W.invites]
       .filter((x) => x[1] === "accepted")
@@ -9040,6 +8881,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       dayAvailability,
       dayFields,
       competitions: [...W.competitions],
+      annualStablefordYear: (W.competitions.has("single") || W.competitions.has("combined")) ? W.event.annualStablefordYear : null,
       benefits: W.benefits,
       status: "planned",
       locked: false,
@@ -9049,7 +8891,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     delete store.event.draftStep;
     if (W.newEvent) resetDuplicatedEventRuntime(store.event);
     normaliseTwoDaySingleStableford(store.event);
-    if(!isMatchplay()){
     store.template = {
       competitions: [...W.competitions].filter((x) => x !== "eclectic"),
       benefits: W.benefits,
@@ -9084,7 +8925,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       "awayGolfOrganiserTemplateV1",
       JSON.stringify(store.template),
     );
-    }
     // Preserve saved group arrangements. initialiseGroups only rebuilds a day
     // when that day's actual player membership has changed.
     initialiseGroups();
@@ -9107,6 +8947,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function eventRosterIssue(event, ids) {
     const people=ids.map(id=>store.players.find(p=>String(p.id)===String(id))).filter(p=>p&&!p.system&&String(p.id)!==NO_PARTNER_ID);
+    const names=new Set();
+    for(const person of new Map(people.map(person=>[String(person.id),person])).values()){
+      const key=(person.name||[person.firstName,person.lastName].filter(Boolean).join(" ")).normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();
+      if(key&&names.has(key))return `${person.name||key} appears more than once on the event roster. Is this a duplicate or are they different players? Remove the duplicate or add a middle initial to distinguish the players.`;
+      names.add(key);
+    }
     const demos=people.filter(p=>p.demoBatch),batches=new Set(demos.map(p=>String(p.demoBatch)));
     if(demos.length && (!event.demoBatch || demos.length!==people.length || batches.size>1))return "DEMO players and genuine players, or different DEMO batches, cannot share one event. Use a separate DEMO event.";
     if(event.demoBatch && people.some(p=>String(p.demoBatch||"")!==String(event.demoBatch)))return "This DEMO event can use only its own DEMO player list. Start a separate event for genuine players.";
@@ -9121,11 +8967,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function partneredCount(a, b) {
     if (String(a) === NO_PARTNER_ID || String(b) === NO_PARTNER_ID) return 0;
-    const person = store.players?.find((candidate) => String(candidate.id) === String(a));
-    const importedCount = (person?.awayGolfEventsPlayed || []).filter(
-      (entry) => entry.includeInDrawHistory && entry.importedPartnerId === String(b),
-    ).length;
-    return +(store.partnerHistory?.[pairKey(a, b)] || 0) + importedCount;
+    return +(store.partnerHistory?.[pairKey(a, b)] || 0);
   }
   function fourballDrawSignature(groups) {
     return groups
@@ -9237,9 +9079,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return values.some(v=>v==null || v==="" || !Number.isFinite(+v)) ? null : values.reduce((n,v)=>n+(+v),0);
   }
   function groupGaLabel(group, day) {
+    if (globalThis.window?.GES_ACCOUNT_CONFIG) {
+      const values=group.filter(id=>String(id)!==NO_PARTNER_ID).map(id=>playerDailyHandicap(id,day));
+      return "HCP total: "+(values.some(value=>value==null)?"Pending":formatPlayingHandicap(values.reduce((sum,value)=>sum+value,0)));
+    }
     const total=groupGaTotal(group,day);
     const includesVirtual=group.some(id=>String(id)===NO_PARTNER_ID) && store.event?.groupSetup?.["day"+day]?.groups?.includes(group);
     return total==null ? 'GA total: incomplete' : `GA total: ${total.toFixed(1)}${includesVirtual?" (incl. VP)":""}`;
+  }
+  function balanceHandicap(id, day, basis) {
+    return basis === "hcp"
+      ? store.event.strokeSuppliedHandicaps?.[sharedActualId(id, day)]
+      : groupGaTotal([id], day);
   }
   function gaBalancedDrawResult(ids, day, ga) {
     const event=store.event;
@@ -9255,20 +9106,28 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const sizes=makeGroups(ids,day).map(g=>g.filter(id=>String(id)!==NO_PARTNER_ID).length);
     return solveGaBalancedGroups(ids,sizes,ga,forbidden,ambroseIsOn(event,day)?null:NO_PARTNER_ID,ambroseIsOn(event,day),!ambroseIsOn(event,day));
   }
-  function applyGaBalancedDraw(day) {
+  function applyGaBalancedDraw(day, basis = "ga") {
     const event=store.event,setup=event.groupSetup?.['day'+day];
     if(!setup || event.locked || setup.saved || firstDayScoreEntry(day) ||
         Object.keys(event.manualScorecards?.['day'+day]?.groups || {}).length)return;
     const ids=dayFieldIds(day).filter(id=>String(id)!==NO_PARTNER_ID).map(String),ga={};
-    for(const id of ids){const value=groupGaTotal([id],day);if(value==null){alert(`Enter the GA handicap for ${eventPlayerName(id,day)} before using GA Balanced.`);return;}ga[id]=value;}
+    for(const id of ids){
+      const value=balanceHandicap(id,day,basis);
+      if(value==null||value===""||!Number.isFinite(+value)){
+        const field=basis==="hcp"?"customer-supplied Stated Hcp":"GA on the Players page";
+        alert(`${eventPlayerName(id,day)} needs a ${field} before you can balance by ${basis==="hcp"?"Hcp":"GA"}.`);
+        return;
+      }
+      ga[id]=value;
+    }
     const result=gaBalancedDrawResult(ids,day,ga);
-    if(!result){alert('No GA Balanced draw was found without repeating a 4BBB partnership. The existing teams have been kept. Review the other days or use Manual.');return;}
+    if(!result){alert('No Hcp Balanced draw was found without repeating a 4BBB partnership. The existing teams have been kept. Review the other days or use Manual.');return;}
     delete setup.providedSlots;delete setup.providedTeams;
     setup.groups=result.groups;setup.starts=defaultStarts(setup.groups,startMethodFor(event,day),day);setup.saved=false;
     // New memberships need fresh short-team assignments.
     setup.shortTeams=Object.fromEntries((result.virtualPlayers||[]).flatMap((id,i)=>id?[[String(i),{virtualPlayer:id}]]:[]));setup.virtualPlayer=null;setup.ntpExtraPlayer=null;setup.ntpExtraPlayers={};
     ensureShortTeamSelections(setup,day);
-    event.drawMode='ga';event.manualMode=false;event.swapPlayer=null;delete event.teamOrderSwap;
+    event.drawMode='ga';event.handicapBalanceBasis=basis;event.manualMode=false;event.swapPlayer=null;delete event.teamOrderSwap;
     event.gaBalanceSearch=result.exact?'exact':'bestFound';
     writeLocalStore();renderTeamsPage();
   }
@@ -9544,25 +9403,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
         courses: courses.join(" · "),
         recordedAt: new Date().toISOString(),
       };
-    const partnersByPlayer = new Map();
-    for (const day of eventDays(event)) {
-      if (!competitionIsOn("fourball", day, event)) continue;
-      for (const group of event.groupSetup?.["day" + day]?.groups || []) {
-        for (const pair of [group.slice(0, 2), group.slice(2, 4)]) {
-          if (pair.length !== 2 || pair.some((slot) => slot == null || String(slot) === NO_PARTNER_ID)) continue;
-          const people = pair.map((slot) => {
-            const base = store.players.find((person) => String(person.id) === String(slot));
-            const occupant = window.GolfPlayerSubstitution?.occupant(event, slot, base, day);
-            return { id: String(occupant?.profileId || occupant?.id || slot), name: occupant?.name || base?.name };
-          });
-          if (people.some((person) => !person.name)) continue;
-          for (const [person, partner] of [people, [...people].reverse()]) {
-            if (!partnersByPlayer.has(person.id)) partnersByPlayer.set(person.id, new Set());
-            partnersByPlayer.get(person.id).add(partner.name);
-          }
-        }
-      }
-    }
     let changed = false;
     for (const id of awayGolfEventPlayerIds(event)) {
       const person = store.players.find(
@@ -9573,13 +9413,15 @@ function estimateEventGa(handicap, rating, category, calculate) {
         ? person.awayGolfEventsPlayed
         : [];
       if (person.awayGolfEventsPlayed.some((item) => item.key === key)) continue;
-      person.awayGolfEventsPlayed.push({ ...entry, partners: [...(partnersByPlayer.get(id) || [])] });
+      person.awayGolfEventsPlayed.push({ ...entry });
       changed = true;
     }
     return changed;
   }
   function recordCompletedEventHistory(event = store.event) {
-    const historyKey = String(event?.publicationId || event?.cloudEventId || event?.pastCloudEventId || event?.workspaceId || event?.id || "");
+    if (!event?.finalResults?.confirmedAt) return false;
+    if ((event.cloudEventId || event.pastCloudEventId || (event === store.event && store.cloud?.eventId)) && !event.finalResults.cloudAcceptedAt) return false;
+    const historyKey = String(event?.publicationId || (event === store.event ? store.cloud?.eventId : "") || event?.cloudEventId || event?.pastCloudEventId || event?.workspaceId || event?.id || "");
     const receipt = historyKey && store.completedHistoryReceipts?.[historyKey];
     if (receipt) { event.historyRecordedAt ||= receipt; return false; }
     const awayGolfHistoryChanged = recordAwayGolfEventPlayed(event);
@@ -9786,35 +9628,15 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function backfillCompletedEventHistory() {
     let changed = false;
     for (const record of store.eventWorkspace || []) {
-      const event = record?.event,
-        hasPlayedScore = Object.values(event?.scoring || {}).some((rounds) =>
-          Object.values(rounds || {}).some((round) =>
-            Object.entries(round || {}).some(
-              ([hole, entry]) =>
-                /^\d+$/.test(hole) &&
-                (scoreEntered(entry?.official?.gross) ||
-                  scoreEntered(entry?.self?.gross)),
-            ),
-          ),
-        );
-      if (
-        event &&
-        (event.status === "complete" ||
-          event.status === "completed" ||
-          event.finalResults?.confirmedAt ||
-          hasPlayedScore)
-      )
+      const event = record?.event;
+      if (event?.finalResults?.confirmedAt)
         changed = recordCompletedEventHistory(event) || changed;
     }
-    const active = (store.eventWorkspace || []).find(
-      (record) =>
-        String(record.id) ===
-        String(store.event?.workspaceId || store.activeEventId || ""),
-    );
-    if (active?.event?.historyRecordedAt && store.event)
-      store.event.historyRecordedAt = active.event.historyRecordedAt;
+    const active = (store.eventWorkspace || []).find(record => String(record.id) === String(store.event?.workspaceId || store.activeEventId || ""));
+    if (active?.event?.historyRecordedAt && store.event) store.event.historyRecordedAt = active.event.historyRecordedAt;
     if (changed) writeLocalStore();
   }
+
   function shuffleCopy(arr) {
     let a = [...arr];
     for (let i = a.length - 1; i > 0; i--) {
@@ -9857,16 +9679,16 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const old=setup.groups.map((_,i)=>legacy[i]||((i*2)%18)+1);
     if(setup.groups.length>10 && setup.starts?.length===old.length && old.every((hole,i)=>+setup.starts[i]===hole))setup.starts=defaultStarts(setup.groups,"shotgun",day);
   }
-  function dayFieldIds(day) {
-    if (!store.event) return [];
+  function dayFieldIds(day, event = store.event) {
+    if (!event) return [];
     const key = "day" + day;
-    const missing = String(store.event.emergencyReplacements?.[key]?.missingPlayerId || "");
-    if (store.event.dayFields?.[key])
-      return store.event.dayFields[key].map(String).filter((id) => id !== missing);
-    const ids = (store.event.confirmed || []).map(String);
-    if (store.event.days === 1) return ids.filter((id) => id !== missing);
+    const missing = String(event.emergencyReplacements?.[key]?.missingPlayerId || "");
+    if (event.dayFields?.[key])
+      return event.dayFields[key].map(String).filter((id) => id !== missing);
+    const ids = (event.confirmed || []).map(String);
+    if (event.days === 1) return ids.filter((id) => id !== missing);
     return ids.filter(
-      (id) => store.event.dayAvailability?.[id]?.[day] !== false,
+      (id) => event.dayAvailability?.[id]?.[day] !== false,
     ).filter((id) => id !== missing);
   }
   function aggregatePar3Partner(playerId, day = store.event.days) {
@@ -9960,9 +9782,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
       // Preserve existing locked single-VP events; new draws rotate attempts by hole.
       if (setup.ntpExtraPlayer && (setup.saved || store.event.locked) && !Object.keys(setup.ntpExtraPlayers || {}).length) return;
       const order = (setup.ntpRotation || []).filter(id => eligible.includes(id));
-      if (order.length !== eligible.length || new Set(order).size !== eligible.length) setup.ntpRotation = shuffleCopy(eligible);
+      if (order.length !== eligible.length || new Set(order).size !== eligible.length) setup.ntpRotation = ambroseIsOn(store.event,day)?eligible:shuffleCopy(eligible);
       else setup.ntpRotation = order;
-      setup.ntpExtraPlayers = Object.fromEntries(ntpHolesInPlayingOrder(day).map((hole,index)=>[String(hole),setup.ntpRotation[index%eligible.length]]));
+      const priorAttempts=ambroseIsOn(store.event,day)?setup.ntpExtraPlayers:null;
+      setup.ntpExtraPlayers = Object.fromEntries(ntpHolesInPlayingOrder(day).map((hole,index)=>[
+        String(hole), eligible.includes(priorAttempts?.[hole])?priorAttempts[hole]:setup.ntpRotation[index%eligible.length]
+      ]));
       setup.ntpExtraPlayer = null;
     } else {
       setup.ntpExtraPlayer = null;
@@ -10057,7 +9882,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return historyBalancedGroups(ids,day);
   }
   function initialiseGroups() {
-    if(isMatchplay())return;
     if (!store.event) return;
     store.event.groupSetup = store.event.groupSetup || {};
     for (let day = 1; day <= store.event.days; day++) {
@@ -10076,7 +9900,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         if(current && (store.event.locked || current.saved || firstDayScoreEntry(day) || Object.keys(store.event.manualScorecards?.[key]?.groups||{}).length))continue;
         // Build the first view with the same History Balanced logic the organiser gets by pressing the button.
         // Day 2 therefore sees the newly-created Day 1 and avoids unnecessary repeats immediately.
-        const realIds=ids.filter(id=>String(id)!==NO_PARTNER_ID).map(String),ga=Object.fromEntries(realIds.map(id=>[id,groupGaTotal([id],day)]));
+        const realIds=ids.filter(id=>String(id)!==NO_PARTNER_ID).map(String),ga=Object.fromEntries(realIds.map(id=>[id,balanceHandicap(id,day,store.event.handicapBalanceBasis)]));
         const balanced=store.event.drawMode==="ga" ? gaBalancedDrawResult(realIds,day,ga) : null;
         const groups = balanced?.groups || rebuiltGroupsForMethod(ids, day, current, store.event.drawMode);
         if(store.event.drawMode==="ga"&&!balanced){store.event.drawMode="history";delete store.event.gaBalanceSearch;}
@@ -10204,22 +10028,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       2 + par + stablefordStrokeCount(indexValue, handicap) - gross,
     );
   }
-  function grossScoresAgree(day, playerId, hole, leftGross, rightGross, event = store.event) {
-    if (!scoreEntered(leftGross) || !scoreEntered(rightGross)) return false;
-    if (String(leftGross).toUpperCase() === String(rightGross).toUpperCase()) return true;
-    // Events needing an actual gross score must match exactly. For a
-    // Stableford-only result, a pick-up and a numeric zero-point score are
-    // equivalent outcomes for the hole.
-    if (["stroke", "scratch", "eclectic"].some((id) => competitionIsOn(id, day, event))) return false;
-    if (!["single", "combined", "fourball", "best3of4", "par3", "yellowBall", "capTeams"].some((id) => competitionIsOn(id, day, event))) return false;
-    const card = eventCourseScorecard(day, event, playerId),
-      index = +hole - 1,
-      par = +(card?.par?.[index] || 0),
-      strokeIndex = card?.index?.[index] ?? "",
-      handicap = playerDailyHandicap(playerId, day);
-    return stablefordPoints(leftGross, par, strokeIndex, handicap) === 0 &&
-      stablefordPoints(rightGross, par, strokeIndex, handicap) === 0;
-  }
   function scoreSequence(start) {
     start = +start || 1;
     return Array.from({ length: 18 }, (_, i) => ((start - 1 + i) % 18) + 1);
@@ -10247,11 +10055,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
   const scoreEntered = (value) => value !== "" && value != null;
   function firstDayScoreEntry(day, rounds = store.event?.scoring?.["day" + day] || {}) {
     for (const [scorerId, round] of Object.entries(rounds)) {
-      if (round?._finalScore?.confirmedAt) return {scorerId:String(scorerId),hole:null,finalTotal:true};
+      if (round?._finalScore?.confirmedAt || round?._meta?.finalisedAt) return {scorerId:String(scorerId),hole:null,finalTotal:true};
       for (const [hole, rec] of Object.entries(round || {})) {
         if (!/^([1-9]|1[0-8])$/.test(hole)) continue;
         if (
-          [
+          rec?.ambrose?.drivePlayerId || [
             rec?.self?.gross,
             rec?.self?.putts,
             rec?.official?.gross,
@@ -10266,16 +10074,15 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function dayHasScoreEntries(day) {
     return Boolean(firstDayScoreEntry(day));
   }
-  function groupHasScoreEntries(day, groupIndex) {
-    const group = store.event?.groupSetup?.["day" + day]?.groups?.[groupIndex] || [],
-      scorerIds = new Set(group.map(String).filter((id) => id !== NO_PARTNER_ID)),
-      rounds = store.event?.scoring?.["day" + day] || {};
+  function groupHasScoreEntries(day, groupIndex, event = store.event, rounds = event?.scoring?.["day" + day] || {}) {
+    const group = event?.groupSetup?.["day" + day]?.groups?.[groupIndex] || [],
+      scorerIds = new Set(group.map(String).filter((id) => id !== NO_PARTNER_ID));
     for (const [scorerId, round] of Object.entries(rounds)) {
       if (!scorerIds.has(String(scorerId))) continue;
-      if (round?._finalScore?.confirmedAt) return {scorerId:String(scorerId),hole:null,finalTotal:true};
+      if (round?._finalScore?.confirmedAt || round?._meta?.finalisedAt) return {scorerId:String(scorerId),hole:null,finalTotal:true};
       for (const [hole, rec] of Object.entries(round || {})) {
         if (!/^([1-9]|1[0-8])$/.test(hole)) continue;
-        if ([rec?.self?.gross, rec?.self?.putts, rec?.official?.gross, rec?.official?.putts].some(scoreEntered))
+        if (rec?.ambrose?.drivePlayerId || rec?.ntp?.confirmedAt || [rec?.self?.gross, rec?.self?.putts, rec?.official?.gross, rec?.official?.putts].some(scoreEntered))
           return { scorerId: String(scorerId), hole: +hole };
       }
     }
@@ -10286,7 +10093,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       ids = event === store.event ? dayFieldIds(day) : wizardPlanningPlayers(day);
     return ids
       .filter((id) => String(id) !== NO_PARTNER_ID)
-      .filter((id) => !category || eventGaCategory(id,event) === category)
+      .filter((id) => !category || eventCourseCategory(day,event,id) === category)
       .every((id) => map[String(id)] !== "" && map[String(id)] != null);
   }
   function scratchHandicapLimit(event = store.event) {
@@ -10435,7 +10242,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
         offGross = off?.gross ?? "";
       if (!off || !scoreEntered(selfGross) || !scoreEntered(offGross))
         return true;
-      const scoreMatch = grossScoresAgree(day, playerId, h, offGross, selfGross),
+      const scoreMatch =
+          String(offGross).toUpperCase() === String(selfGross).toUpperCase(),
         puttsMatch =
           !puttsRequired ||
           (scoreEntered(off.putts) &&
@@ -10453,7 +10261,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       if (!off || !scoreEntered(self.gross) || !scoreEntered(off.gross))
         return true;
       return !(
-        grossScoresAgree(day, playerId, h, off.gross, self.gross) &&
+        String(off.gross).toUpperCase() === String(self.gross).toUpperCase() &&
         (!puttsRequired ||
           (scoreEntered(off.putts) &&
             scoreEntered(self.putts) &&
@@ -10469,7 +10277,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       official = officialCardProgress(day, playerId),
       entered = official.entered,
       mine = scoringDayStore(day)?.[String(playerId)] || {},
-      eventComplete = store.event.status === "complete",
+      eventComplete = store.event.status === "complete" && (!store.cloud?.eventId || Boolean(store.event.finalResults?.cloudAcceptedAt)),
       verificationIssues = official.complete
         ? verificationIssueCount(day, playerId)
         : 0,
@@ -10494,13 +10302,16 @@ function estimateEventGa(handicap, rating, category, calculate) {
           (x) => String(x.playerId) === String(playerId),
         )?.joined,
       );
+    const roles=ctx&&ambroseIsOn(store.event,day)?ambroseRoles(day,ctx.groupIndex):null;
+    const role=roles?(String(playerId)===roles.scorerId?"Team scorer":
+      String(playerId)===roles.markerId?"Checking marker":"Team member · read-only card"):"";
     const manualCard = ctx
       ? submittedManualCard(day, ctx.groupIndex)
       : null;
     if (manualCard) {
       return {
         playerId: String(playerId),
-        joined,
+        joined, role,
         entered: 18,
         finalised: true,
         issues: 0,
@@ -10510,38 +10321,40 @@ function estimateEventGa(handicap, rating, category, calculate) {
         group: ctx.groupIndex + 1,
       };
     }
-    if (ambroseIsOn(store.event, day) && ctx) {
+    if (roles) {
       const checks = Array.from({ length: 18 }, (_, index) =>
           ambroseHoleAgreement(day, ctx.groupIndex, index + 1),
         ),
         ambroseEntered = checks.filter((check) => check.scorerDone).length,
         ambroseIssues = checks.filter((check) => check.mismatch).length,
-        ambroseFinalised = ambroseTeamAccepted(day, ctx.groupIndex) && ambroseTeamComplete(day, ctx.groupIndex);
+        ambroseFinalised =
+          store.event.status === "complete" ||
+          (ambroseTeamComplete(day,ctx.groupIndex) && ambroseTeamAccepted(day,ctx.groupIndex));
       let ambroseState = "notStarted",
-        ambroseLabel = "Not started",
-        ambroseDetail = joined ? "Connected · ready to start" : "Phone not joined";
+        ambroseLabel = "Team not started",
+        ambroseDetail = "No team scores entered";
       if (ambroseEntered) {
         ambroseState = "playing";
-        ambroseLabel = "Playing";
+        ambroseLabel = "Team scoring";
         ambroseDetail = `${ambroseEntered} of 18 team scores entered`;
       }
       if (ambroseIssues) {
         ambroseState = "attention";
-        ambroseLabel = "Attention";
+        ambroseLabel = "Team card needs attention";
         ambroseDetail = `${ambroseIssues} hole${ambroseIssues === 1 ? "" : "s"} need checking`;
       }
       if (ambroseTeamComplete(day, ctx.groupIndex) && !ambroseFinalised) {
         ambroseState = "ready";
-        ambroseLabel = "Ready to finalise";
+        ambroseLabel = "Team ready to finalise";
         ambroseDetail = "Team score and selected drives are complete";
       }
       if (ambroseFinalised) {
         ambroseState = "finalised";
-        ambroseLabel = "Complete";
+        ambroseLabel = "Team card complete";
         ambroseDetail = "Ambrose team card complete";
       }
       return {
-        playerId: String(playerId), joined, entered: ambroseEntered,
+        playerId: String(playerId), joined, role, entered: ambroseEntered,
         finalised: ambroseFinalised, issues: ambroseIssues,
         state: ambroseState, label: ambroseLabel, detail: ambroseDetail,
         group: ctx.groupIndex + 1,
@@ -10693,13 +10506,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function openEmergencyRecovery() {
     const day = Math.min(
       store.event.days || 1,
-      +(store.event.liveControlDay || 1),
+      +(store.event.liveControlDay || store.event.activeGroupDay || 1),
     );
-    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>ORGANISER ONLY</small><h2>Emergency Score Recovery</h2><p>Use this only when normal phone scoring cannot be completed.</p></div><div class="emergencyChoices"><button type="button" id="finaliseAgreedPlayer"><b>Finalise Player’s Card</b><span>Use when all scores agree, including putts if putting is a competition.</span></button><button type="button" id="recoverSelfScores"><b>Phone Failed During Play</b><span>Copy a player's available self-check scores into the official card their failed marker could not finish.</span></button><button type="button" id="enterVirtualCard"><b>Enter Player–Marker Card</b><span>Enter all 18 holes from MiScore or a manually completed card.</span></button><button type="button" id="correctOfficialHole"><b>Correct One Official Hole</b><span>Fix an isolated accepted score or missing putts after checking the manual card.</span></button></div><button class="soft emergencyClose" id="closeEmergencyRecovery">Close</button>`;
+    if (ambroseIsOn(store.event,day)) return openAmbrosePaperCard(day,true);
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>ORGANISER ONLY</small><h2>Emergency Score Recovery</h2><p>Use this only when normal phone scoring cannot be completed.</p></div><div class="emergencyChoices"><button type="button" id="finaliseAgreedPlayer"><b>Finalise Player’s Card</b><span>Use when scores and required putts agree.</span></button><button type="button" id="recoverSelfScores"><b>Phone Failed During Play</b><span>Copy a player's available self-check scores into the official card their failed marker could not finish.</span></button><button type="button" id="enterVirtualCard"><b>Enter Player–Marker Card</b><span>Enter all 18 gross scores; putts only if putting is a competition.</span></button><button type="button" id="correctOfficialHole"><b>Correct One Official Hole</b><span>Fix an official score, or putts when putting is a competition, after checking the manual card.</span></button></div><button class="soft emergencyClose" id="closeEmergencyRecovery">Close</button>`;
     $("#modalShade").classList.add("open");
     $("#correctOfficialHole b").textContent = "Correct a Player’s Card";
     $("#correctOfficialHole span").textContent =
-      "Select a player, work through every unconfirmed hole and save authoritative organiser corrections.";
+      "Select a player and hole. Enter gross strokes, plus putts only when putting is a competition.";
     $("#closeEmergencyRecovery").onclick = closeEmergencyRecovery;
     $("#finaliseAgreedPlayer").onclick = () => openAgreedCardFinalisation(day);
     $("#recoverSelfScores").onclick = () =>
@@ -10729,7 +10543,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
       correction = organiserCorrectionFor(day, playerId, hole),
       official = correction || location?.record?.official || {},
       unconfirmed = verificationIssueHoles(day, playerId);
-    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>ORGANISER CORRECTION · DAY ${day}</small><h2>Correct a Player’s Card</h2><p>Use the signed card to correct an official entry. Organiser corrections are kept separately so an older phone upload cannot replace them.</p></div><div class="correctionWorklist"><label class="correctionHolePick">Select Hole<select id="correctionHole">${Array.from({ length: 18 }, (_, i) => `<option value="${i + 1}" ${i + 1 === hole ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label><div class="unconfirmedHoles"><small>UNCONFIRMED HOLES</small><b>${unconfirmed.length ? unconfirmed.join(", ") : "None — all holes agree"}</b></div></div><div class="officialCorrectionGrid"><label>Player<select id="correctionPlayer">${ids.map((id) => `<option value="${esc(id)}" ${id === playerId ? "selected" : ""}>${esc(player(id)?.name || "Player")}</option>`).join("")}</select></label><label>Gross strokes<input id="correctionGross" inputmode="text" maxlength="2" value="${esc(official.gross ?? "")}" placeholder="1–20 or P"></label><label>Putts<input id="correctionPutts" inputmode="numeric" maxlength="1" value="${esc(official.putts ?? "")}" placeholder="0–9"></label></div>${correction ? '<p class="recoveryNotice"><b>Authoritative organiser correction saved for this hole.</b></p>' : location ? `<p class="recoveryNotice">Current official entry found. Marker device: ${esc(player(location.scorerId)?.name || "Organiser recovery")}</p>` : '<p class="emergencyWarning"><b>No official entry is currently stored for this hole.</b><span>Select the correct player and hole, then enter the signed-card values.</span></p>'}<div class="emergencyActions"><button class="soft" id="backEmergency">← Back</button><button class="primary" id="saveOfficialCorrection">Save Organiser Correction</button></div>`;
+    const puttsRequired = competitionIsOn("teamPutts", day);
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><small>ORGANISER CORRECTION · DAY ${day}</small><h2>Correct a Player’s Card</h2><p>Use the signed card to correct an official entry. Organiser corrections are kept separately so an older phone upload cannot replace them.</p></div><div class="correctionWorklist"><label class="correctionHolePick">Select Hole<select id="correctionHole">${Array.from({ length: 18 }, (_, i) => `<option value="${i + 1}" ${i + 1 === hole ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label><div class="unconfirmedHoles"><small>UNCONFIRMED HOLES</small><b>${unconfirmed.length ? unconfirmed.join(", ") : "None — all holes agree"}</b></div></div><div class="officialCorrectionGrid"><label>Player<select id="correctionPlayer">${ids.map((id) => `<option value="${id}" ${id === playerId ? "selected" : ""}>${esc(player(id)?.name || "Player")}</option>`).join("")}</select></label><label>Gross strokes<input id="correctionGross" inputmode="text" maxlength="2" value="${esc(official.gross ?? "")}" placeholder="1–20 or P"></label>${puttsRequired ? `<label>Putts<input id="correctionPutts" inputmode="numeric" maxlength="1" value="${esc(official.putts ?? "")}" placeholder="0–9"></label>` : ""}</div>${correction ? '<p class="recoveryNotice"><b>Authoritative organiser correction saved for this hole.</b></p>' : location ? `<p class="recoveryNotice">Current official entry found. Marker device: ${esc(player(location.scorerId)?.name || "Organiser recovery")}</p>` : '<p class="emergencyWarning"><b>No official entry is currently stored for this hole.</b><span>Select the correct player and hole, then enter the signed-card values.</span></p>'}<div class="emergencyActions"><button class="soft" id="backEmergency">← Back</button><button class="primary" id="saveOfficialCorrection">Save Organiser Correction</button></div>`;
     $("#correctionPlayer").onchange = (event) =>
       renderOfficialHoleCorrection(day, event.target.value, hole);
     $("#correctionHole").onchange = (event) =>
@@ -10737,21 +10552,17 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#backEmergency").onclick = openEmergencyRecovery;
     $("#saveOfficialCorrection").onclick = async () => {
       let gross = $("#correctionGross").value.trim().toUpperCase(),
-        putts = $("#correctionPutts").value.trim();
+        putts = puttsRequired ? $("#correctionPutts").value.trim() : "";
       if (gross === "-" || gross === "–") gross = "P";
       if (
         !scoreEntered(gross) ||
-        !scoreEntered(putts) ||
         (gross !== "P" && (!Number.isInteger(+gross) || +gross < 1 || +gross > 20)) ||
-        !Number.isInteger(+putts) ||
-        +putts < 0 ||
-        +putts > 9 ||
-        (gross !== "P" && +putts > +gross)
+        (puttsRequired && (!scoreEntered(putts) || !Number.isInteger(+putts) || +putts < 0 || +putts > 9 || (gross !== "P" && +putts > +gross)))
       )
-        return alert("Enter gross strokes from 1–20 (or P) and putts from 0–9.");
+        return alert(puttsRequired ? "Enter gross strokes from 1–20 (or P) and putts from 0–9." : "Enter gross strokes from 1–20, or P for a pickup.");
       if (
         !confirm(
-          `Record ${player(playerId)?.name || "Player"} — Hole ${hole}: ${gross} strokes, ${putts} putts as the official organiser correction?`,
+          `Record ${player(playerId)?.name || "Player"} — Hole ${hole}: ${gross} strokes${puttsRequired ? `, ${putts} putts` : ""} as the official organiser correction?`,
         )
       )
         return;
@@ -10769,13 +10580,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
         ...(target.record.official || {}),
         playerId,
         gross,
-        putts: +putts,
+        ...(puttsRequired ? { putts: +putts } : {}),
         organiserCorrected: true,
         correctedAt: new Date().toISOString(),
       };
       recordOrganiserCorrection(day, playerId, hole, {
         gross,
-        putts: +putts,
+        ...(puttsRequired ? { putts: +putts } : {}),
         scorerId: String(target.scorerId),
         correctedAt: target.record.official.correctedAt,
       });
@@ -10791,7 +10602,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         scorerId: target.scorerId,
         hole,
         gross,
-        putts: +putts,
+        ...(puttsRequired ? { putts: +putts } : {}),
       });
       writeLocalStore();
       await flushCloudRound(day, target.scorerId);
@@ -10912,7 +10723,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         alert(`${marked?.name || "Player"}'s missing official scores have been recovered.`);
       };
   }
-  function virtualCardWarnings(values, puttsRequired) {
+  function virtualCardWarnings(values, puttsRequired = true) {
     const warnings = [];
     values.forEach((row) => {
       [
@@ -10954,10 +10765,15 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#virtualScorer").onchange = (e) =>
       renderVirtualCard(day, e.target.value);
     $("#backEmergency").onclick = openEmergencyRecovery;
+    const entryCount = puttsRequired ? 72 : 36;
+    $("#virtualCardCheck").textContent = `0 of ${entryCount} entries completed`;
     const inputs = $$('[data-vcard]');
+    $(".fastEntryHelp").textContent = puttsRequired
+      ? "Enter gross strokes for both cards and putts for the Putting Competition. Zero putts is valid. Enter P or – for a pickup."
+      : "Enter gross strokes for both cards. Putts are not required because putting is not a competition today. Enter P or – for a pickup.";
     const updateCount = () => {
       const n = inputs.filter((x) => x.value.trim() !== "").length;
-      $("#virtualCardCheck").textContent = `${n} of ${inputs.length} entries completed`;
+      $("#virtualCardCheck").textContent = `${n} of ${entryCount} entries completed`;
     };
     inputs.forEach((input, i) => {
       input.oninput = () => {
@@ -11006,18 +10822,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
         rec.self = {
           playerId: scorer,
           gross: r.selfGross,
-          putts: puttsRequired ? +r.selfPutts : "",
+          ...(puttsRequired ? { putts: +r.selfPutts } : {}),
           emergencyEntered: true,
         };
         rec.official = {
           playerId: String(targetId),
           gross: r.officialGross,
-          putts: puttsRequired ? +r.officialPutts : "",
+          ...(puttsRequired ? { putts: +r.officialPutts } : {}),
           emergencyEntered: true,
         };
         recordOrganiserCorrection(day, targetId, r.h, {
           gross: r.officialGross,
-          putts: puttsRequired ? +r.officialPutts : "",
+          ...(puttsRequired ? { putts: +r.officialPutts } : {}),
           scorerId: String(scorer),
           emergencyEntered: true,
         });
@@ -11046,7 +10862,158 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const shots = Object.entries(ntpExtraPlayers || {}).map(([hole, id]) => `${player(id)?.name || "A player"} has been randomly selected to have 2 shots on the NTP hole ${hole}.`);
     return [base, ...shots].join(" ");
   }
+  function ambroseMissingPlayerOptions(event, day, missingId, rounds) {
+    const key = "day" + day, setup = event.groupSetup?.[key];
+    if (!setup?.groups || !ambroseIsOn(event, day) || event.pastEventReadOnly || event.finalResults?.confirmedAt || event.cancelledRounds?.[key]) return null;
+    const eligible = index => !groupHasScoreEntries(day, index, event, rounds) &&
+      !event.manualScorecards?.[key]?.groups?.[index];
+    const groupIndex = setup.groups.findIndex(group => group.map(String).includes(missingId));
+    if (groupIndex < 0 || !dayFieldIds(day, event).includes(missingId) || !eligible(groupIndex)) return null;
+    const remaining = ambroseTeam(day, groupIndex, event).filter(id => id !== missingId);
+    const needsPlayer = remaining.length < 3;
+    const donors = needsPlayer && remaining.length === 2 ? setup.groups.flatMap((_, index) => {
+      const players = ambroseTeam(day, index, event);
+      return index !== groupIndex && players.length === 4 && eligible(index) ? [{index,players}] : [];
+    }) : [];
+    return {groupIndex, remaining, needsPlayer, donors};
+  }
+  function ambroseMissingPlayerPlan(event, day, missingId, transferId, rounds) {
+    const options = ambroseMissingPlayerOptions(event, day, missingId, rounds);
+    if (!options) throw Error("This team has changed or started scoring. Reopen Missing Player.");
+    const {groupIndex, remaining, needsPlayer, donors} = options;
+    const donor = donors.find(row => row.players.includes(transferId));
+    if (needsPlayer && !donor) throw Error("Select a player from an eligible four-player team.");
+    const plan = structuredClone(event), key = "day" + day, setup = plan.groupSetup[key];
+    setup.groups[groupIndex] = needsPlayer ? [...remaining, transferId] : remaining;
+    const affected = [groupIndex];
+    if (needsPlayer) {
+      setup.groups[donor.index] = donor.players.filter(id => id !== transferId);
+      affected.push(donor.index);
+    }
+    const holes = ntpHolesInPlayingOrder(day, plan), stamp = new Date().toISOString();
+    setup.shortTeams ||= {};
+    const notices = ((plan.starterTeamNotices ||= {})[key] ||= {});
+    const roles = ((plan.ambroseRoleAssignments ||= {})[key] ||= {});
+    for (const index of affected) {
+      const players = setup.groups[index];
+      setup.shortTeams[index] = {virtualPlayer:null, ntpExtraPlayer:null, ntpRotation:players.slice(),
+        ntpExtraPlayers:Object.fromEntries(holes.map((hole,i)=>[hole,players[i%players.length]]))};
+      roles[index] = resolveAmbroseRoles(players,roles[index],plan.ambroseScoringMode,usesLastAmbroseRoles(plan));
+      for (const id of players) notices[id] = {stamp,team:setup.providedTeams?.[index]?.name||"Group "+(index+1),
+        hole:providedSlotLabel(setup,index)||groupStartingHole(plan,day,index)};
+    }
+    setup.virtualPlayer = null;
+    setup.ntpExtraPlayer = null;
+    setup.ntpExtraPlayers = Object.values(setup.shortTeams)[0]?.ntpExtraPlayers || {};
+    (plan.dayFields ||= {})[key] = dayFieldIds(day,event).filter(id => id !== missingId);
+    const registration = ((plan.starterRegistration ||= {})[key] ||= {});
+    registration[missingId] = {...registration[missingId],present:false,withdrew:true};
+    const starterTeams = plan.starterDraw?.[key]?.teams;
+    if (starterTeams) {
+      for (const team of starterTeams) team.seats = team.seats.map(id =>
+        id === missingId || (needsPlayer && id === transferId) ? null : id);
+      if (needsPlayer) {
+        const target = starterTeams.find(team => remaining.every(id=>team.seats.includes(id)));
+        if (target) target.seats[target.seats.indexOf(null)] = transferId;
+      }
+    }
+    return plan;
+  }
+  async function saveAmbroseMissingPlayer(day, event, baseline, missingId, transferId) {
+    if (store.event!==event || starterRegistrationBasis(day,event)!==baseline)
+      throw Error("The round changed. Reopen Missing Player.");
+    const connection = store.cloud;
+    if (!connection?.eventId) {
+      store.event = ambroseMissingPlayerPlan(event,day,missingId,transferId);
+      if (persistStore()===false) {
+        store.event = event;
+        captureCurrentEvent();
+        throw Error("This device could not save the team change.");
+      }
+      return;
+    }
+    if (connection.role!=="organiser") throw Error("Organiser access is required.");
+    const health = GolfSafeCloud.saveHealth(connection.eventId);
+    if (health.pendingPlans || health.conflicts) throw Error("Sync or review the saved event plan before changing teams.");
+    const bundle = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+    const row = bundle?.event, payload = row?.event_data, remote = payload?.event;
+    if (store.cloud!==connection || store.event!==event || !remote || !["setup","locked"].includes(row.status) ||
+        starterRegistrationBasis(day,remote)!==baseline || starterRegistrationBasis(day,event)!==baseline)
+      throw Error("The published teams changed. Refresh Round Progress and reopen Missing Player.");
+    // Check both local pending entries and accepted phone scores before moving either team.
+    const local = ambroseMissingPlayerOptions(event,day,missingId);
+    if (!local || (local.needsPlayer && !local.donors.some(donor=>donor.players.includes(transferId))))
+      throw Error("One of the teams has already started scoring on this device.");
+    const rounds = Object.fromEntries((bundle.scores||[]).filter(score=>+score.day===day)
+      .map(score=>[score.scorer_player_id,score.score_data]));
+    const plan = ambroseMissingPlayerPlan(remote,day,missingId,transferId,rounds), key = "day" + day;
+    const receipt = await cloudTimeout(AwayCloud.updateEventAtRevision(connection.eventId,{...payload,event:plan},row.status,row.revision));
+    const accepted = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+    const saved = accepted?.event?.event_data?.event;
+    if (store.cloud!==connection || !saved || JSON.stringify(saved.groupSetup?.[key]?.groups)!==JSON.stringify(plan.groupSetup[key].groups) ||
+        !saved.starterRegistration?.[key]?.[missingId]?.withdrew)
+      throw Error("The team change could not be confirmed. Refresh Round Progress before retrying.");
+    AwayCloud.safeReconcileAcknowledged(connection.eventId,"event",accepted.event.event_data,accepted.event.revision??receipt.revision);
+    connection.restorePublished = true;
+    applyRemoteCloud(accepted);
+    setCloudMessage("Ambrose team change saved");
+  }
+  function openAmbroseMissingPlayer(day) {
+    const event = store.event, baseline = starterRegistrationBasis(day,event);
+    const ids = dayFieldIds(day,event).filter(id=>id!==NO_PARTNER_ID);
+    const name = id => eventPlayerName(id,day);
+    const teamName = index => event.groupSetup?.["day"+day]?.providedTeams?.[index]?.name||"Team "+(index+1);
+    const options = ids.map(id=>`<option value="${esc(id)}" ${ambroseMissingPlayerOptions(event,day,id)?"":"disabled"}>${esc(name(id))}</option>`).join("");
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><h2>Missing Player — Ambrose</h2><p>Choose the absent player before their team starts scoring.</p></div><label class="emergencySelect">Missing player<select id="ambroseMissing"><option value="">Choose player…</option>${options}</select></label><div id="ambroseMissingPreview"></div><div class="emergencyActions"><button class="soft" id="cancelAmbroseMissing">Cancel</button><button class="primary" id="saveAmbroseMissing" disabled>Update teams</button></div><p id="ambroseMissingStatus" role="status"></p>`;
+    $("#modalShade").classList.add("open");
+    const select = $("#ambroseMissing"), preview = $("#ambroseMissingPreview"), save = $("#saveAmbroseMissing");
+    const status = $("#ambroseMissingStatus");
+    select.onchange = () => {
+      status.textContent = "";
+      const info = ambroseMissingPlayerOptions(event,day,select.value);
+      save.disabled = !info || info.needsPlayer;
+      if (!info) { preview.innerHTML = ""; return; }
+      const {groupIndex,remaining,needsPlayer,donors} = info;
+      if (!needsPlayer) {
+        const holes = ntpHolesInPlayingOrder(day,event);
+        const attempts = holes.map((hole,i)=>`<span>Hole ${esc(hole)} NTP extra attempt: ${esc(name(remaining[i%remaining.length]))}</span>`).join("");
+        preview.innerHTML = `<div class="emergencyWarning"><b>${esc(teamName(groupIndex))} will play with three players.</b><span>The team handicap will use the three remaining players.</span>${attempts}</div>`;
+        return;
+      }
+      const choices = donors.map(({index})=>`<option value="${index}">${esc(teamName(index))}</option>`).join("");
+      const unavailable = remaining.length===2
+        ? "No four-player team is available to transfer from. The draw needs to be revised before this team can play."
+        : "This team needs more than one additional player. Revise the draw before it can play.";
+      preview.innerHTML = `<div class="emergencyWarning"><b>${esc(teamName(groupIndex))} needs ${remaining.length===2?"an additional player":"additional players"}.</b></div>`+
+        (donors.length?`<label class="emergencySelect">Transfer from a four-player team<select id="ambroseDonor"><option value="">Choose team…</option>${choices}</select></label><label class="emergencySelect">Player to transfer<select id="ambroseTransfer" disabled><option value="">Choose player…</option></select></label>`:`<p>${unavailable}</p>`);
+      if (!donors.length) return;
+      const donorSelect = $("#ambroseDonor"), transferSelect = $("#ambroseTransfer");
+      donorSelect.onchange = () => {
+        const donor = donors.find(row=>String(row.index)===donorSelect.value);
+        transferSelect.innerHTML = '<option value="">Choose player…</option>' +
+          (donor?.players||[]).map(id=>`<option value="${esc(id)}">${esc(name(id))}</option>`).join("");
+        transferSelect.disabled = !donor;
+        save.disabled = true;
+      };
+      transferSelect.onchange = () => {save.disabled = !transferSelect.value;};
+    };
+    $("#cancelAmbroseMissing").onclick = () => $("#modalShade").classList.remove("open");
+    save.onclick = async () => {
+      const missingId = select.value, transferId = $("#ambroseTransfer")?.value || "";
+      if (!confirm(`Remove ${name(missingId)} from this round${transferId?" and transfer "+name(transferId):""}?`)) return;
+      save.disabled = true;
+      try {
+        await saveAmbroseMissingPlayer(day,event,baseline,missingId,transferId);
+        $("#modalShade").classList.remove("open");
+        renderHome(); renderTeamsPage(); renderPlayerExperience();
+      } catch (error) {
+        status.textContent = error.message;
+        save.disabled = false;
+      }
+    };
+  }
   function openMissingPlayerReplacement(day) {
+    if(ambroseIsOn(store.event,day))return openAmbroseMissingPlayer(day);
     initialiseGroups();
     const key = "day" + day, setup = store.event.groupSetup?.[key];
     if (!setup || store.event.emergencyReplacements?.[key]) {
@@ -11099,6 +11066,37 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (!root[key] && create)
       root[key] = { groups: {}, ntp: {}, status: "draft" };
     return root[key] || null;
+  }
+  function retainManualCardDrafts(remote, local) {
+    const days = {...remote};
+    for (const [day, saved] of Object.entries(local)) {
+      const drafts = Object.entries(saved.groups || {}).filter(([, card]) => card.status === "draft");
+      if (!drafts.length || days[day]?.completedAt) continue;
+      const groups = {...days[day]?.groups};
+      for (const [index, card] of drafts) {
+        if (groups[index]?.status !== "submitted") groups[index] = card;
+      }
+      days[day] = {status: "draft", ntp: {}, ...days[day], groups};
+    }
+    return days;
+  }
+  function prefillManualConfirmedCards(day, card, req) {
+    const confirmed = new Set();
+    if (card.status === "submitted") return confirmed;
+    for (const id of req.ids) {
+      if (!roundFinalisedFor(day, id) || !officialCardProgress(day, id).complete) continue;
+      const holes = Array.from({length: 18}, (_, i) => findOfficialForPlayer(day, id, i + 1));
+      setManualValue(card, `players.${id}.fullGross`, Object.fromEntries(
+        holes.map((record, i) => [i + 1, String(record.gross)]),
+      ));
+      if (req.putting) {
+        const total = holes.reduce((sum, record) => sum + Number(record.putts), 0);
+        setManualValue(card, `players.${id}.fullPuttsTotal`, String(total));
+      }
+      confirmed.add(id);
+    }
+    if (confirmed.size) card.fullCardsOpen = true;
+    return confirmed;
   }
   function manualDayFinalised(day) {
     const dayStore = manualDayStore(day, false);
@@ -11278,7 +11276,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         );
       });
       const putts = card.players?.[id]?.fullPuttsTotal;
-      if (putts !== "" && putts != null)
+      if (req.putting && putts !== "" && putts != null)
         setManualValue(card, `players.${id}.putts.total`, String(+putts || 0));
     });
     if (req.yellowBall) deriveManualYellowBall(day, groupIndex, card, points);
@@ -11304,7 +11302,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const puttValues = req.ids.map(
       (id) => card.players?.[id]?.fullPuttsTotal,
     );
-    if (puttValues.some((value) => value !== "" && value != null)) {
+    if (req.putting && puttValues.some((value) => value !== "" && value != null)) {
       const total = puttValues.reduce(
         (sum, value) => sum + (value === "" || value == null ? 0 : +value || 0),
         0,
@@ -11317,8 +11315,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
       .querySelectorAll("[data-manual]")
       .forEach((input) => {
         if (
-          input.dataset.manual.includes(".fullGross.") ||
-          input.dataset.manual.endsWith(".fullPuttsTotal")
+          !input.readOnly && (input.dataset.manual.includes(".fullGross.") ||
+          input.dataset.manual.endsWith(".fullPuttsTotal"))
         )
           return;
         const value = manualValue(card, input.dataset.manual, "");
@@ -11355,7 +11353,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return Boolean(card);
   }
   function bindManualInputs(card, day, groupIndex, req) {
-    const inputs = [...$("#modalContent").querySelectorAll("[data-manual]")];
+    const inputs = [...$("#modalContent").querySelectorAll("[data-manual]")].filter(input => !input.readOnly);
     inputs.forEach((input, index) => {
       input.oninput = () => {
         input.classList.remove("manualMissing");
@@ -11390,6 +11388,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       comps = [],
       summarySection = (title, body, note = "") =>
         `<section class="manualEntrySection"><h3>${title}</h3>${note ? `<p>${note}</p>` : ""}${body}</section>`;
+    const confirmed = prefillManualConfirmedCards(day, card, req);
     deriveManualFullCards(day, groupIndex, card, req);
     const playerLabel = (id) =>
         `${esc(player(id)?.name || "Player")}${id === req.virtualId ? " <small>(VIRTUAL PLAYER)</small>" : ""}`,
@@ -11400,8 +11399,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
               `<span class="manualPairPlayer">${playerLabel(id)}</span>`,
           )
           .join('<span class="manualPairAnd"> &amp; </span>'),
+      fullCardPutting = req.putting ? `<div class="manualFullPutting"><h3>Team Putting</h3><div class="manualFullPuttingGrid" style="--manual-putting-count:${req.ids.length + 1}">${req.ids.map((id) => `<label><span>${playerLabel(id)}</span><input inputmode="numeric" pattern="[0-9]*" data-required ${confirmed.has(id) ? "readonly" : ""} data-manual="players.${id}.fullPuttsTotal" value="${esc(card.players?.[id]?.fullPuttsTotal ?? "")}"></label>`).join("")}<label class="manualPuttingTotal"><span>Total</span><input readonly data-manual="team.putts.total" value="${esc(card.team?.putts?.total ?? "")}" aria-label="Team putting total"></label></div></div>` : "",
       fullCardEntry = card.fullCardsOpen
-          ? `<section class="manualEntrySection manualFullCards"><div class="manualFullCardTitle"><div><h3>Individual Score Cards</h3><p>${req.shortTeam ? "Enter gross strokes from the three signed cards and the selected virtual player's card." : "Enter gross strokes from each player's signed card."} Enter P for a pickup.</p></div><div class="manualFullCardControls"><span>Calculated automatically</span><button type="button" class="soft" id="closeManualFullCards">Close Score Cards</button></div></div><div class="manualFullCardGrid" style="--manual-player-count:${req.ids.length}"><span class="manualPar3Corner" style="grid-column:1;grid-row:1">Hole</span><span class="manualPar3Corner" style="grid-column:2;grid-row:1">Par</span>${req.ids.map((id, playerIndex) => `<strong class="manualPar3Player" style="grid-column:${playerIndex + 3};grid-row:1">${playerLabel(id)}</strong>`).join("")}${Array.from({ length: 18 }, (_, index) => `<b class="manualPar3Hole" style="grid-column:1;grid-row:${index + 2}">${index + 1}</b><b class="manualFullCardPar" style="grid-column:2;grid-row:${index + 2}">${esc(playingVersion.par?.[index] ?? "–")}</b>`).join("")}${req.ids.map((id, playerIndex) => Array.from({ length: 18 }, (_, index) => `<input style="grid-column:${playerIndex + 3};grid-row:${index + 2}" inputmode="text" maxlength="2" data-required data-manual="players.${id}.fullGross.${index + 1}" value="${esc(card.players?.[id]?.fullGross?.[index + 1] ?? "")}" aria-label="${esc(player(id)?.name || "Player")} Hole ${index + 1} gross score, par ${esc(playingVersion.par?.[index] ?? "unknown")}">`).join("")).join("")}</div><div class="manualFullPutting"><h3>Team Putting</h3><div class="manualFullPuttingGrid" style="--manual-putting-count:${req.ids.length + 1}">${req.ids.map((id) => `<label><span>${playerLabel(id)}</span><input inputmode="numeric" pattern="[0-9]*" data-required data-manual="players.${id}.fullPuttsTotal" value="${esc(card.players?.[id]?.fullPuttsTotal ?? "")}"></label>`).join("")}<label class="manualPuttingTotal"><span>Total</span><input readonly data-manual="team.putts.total" value="${esc(card.team?.putts?.total ?? "")}" aria-label="Team putting total"></label></div></div></section>`
+          ? `<section class="manualEntrySection manualFullCards"><div class="manualFullCardTitle"><div><h3>Individual Score Cards</h3><p>${req.shortTeam ? "Enter gross strokes from the three signed cards and the selected virtual player's card." : "Enter gross strokes from each player's signed card."} Enter P for a pickup.</p></div><div class="manualFullCardControls"><span>Calculated automatically</span>${confirmed.size ? "" : '<button type="button" class="soft" id="closeManualFullCards">Close Score Cards</button>'}</div></div><div class="manualFullCardGrid" style="--manual-player-count:${req.ids.length}"><span class="manualPar3Corner" style="grid-column:1;grid-row:1">Hole</span><span class="manualPar3Corner" style="grid-column:2;grid-row:1">Par</span>${req.ids.map((id, playerIndex) => `<strong class="manualPar3Player" style="grid-column:${playerIndex + 3};grid-row:1">${playerLabel(id)}${confirmed.has(id) ? " <small>· Confirmed</small>" : ""}</strong>`).join("")}${Array.from({ length: 18 }, (_, index) => `<b class="manualPar3Hole" style="grid-column:1;grid-row:${index + 2}">${index + 1}</b><b class="manualFullCardPar" style="grid-column:2;grid-row:${index + 2}">${esc(playingVersion.par?.[index] ?? "–")}</b>`).join("")}${req.ids.map((id, playerIndex) => Array.from({ length: 18 }, (_, index) => `<input style="grid-column:${playerIndex + 3};grid-row:${index + 2}" inputmode="text" maxlength="2" data-required ${confirmed.has(id) ? "readonly" : ""} data-manual="players.${id}.fullGross.${index + 1}" value="${esc(card.players?.[id]?.fullGross?.[index + 1] ?? "")}" aria-label="${esc(player(id)?.name || "Player")} Hole ${index + 1} gross score, par ${esc(playingVersion.par?.[index] ?? "unknown")}">`).join("")).join("")}</div>${fullCardPutting}</section>`
           : `<button type="button" class="primary manualOpenFullCards" id="openManualFullCards">Open Individual Score Cards</button>`;
     if (req.single)
       comps.push(
@@ -11501,7 +11501,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       ? '<div class="manualConflict"><b>Phone scores already exist for this team.</b><span>Submitting this paper card makes its summary results authoritative. The underlying phone scores are retained.</span></div>'
       : "";
     $("#modalContent").innerHTML = `<div class="emergencyHead manualEntryHead"><small>RECORD ALL SCORES · DAY ${day}</small><h2>Team ${groupIndex + 1} Paper Card</h2><p>${req.ids.map(playerLabel).join(" · ")}</p></div>${phoneWarning}<p class="manualAdaptiveNote">Only fields required by this event's selected competitions are shown.</p>${fullCardEntry}<div class="manualEntryBody">${comps.join("")}</div><div class="manualStickyActions"><span id="manualSavedState">${card.updatedAt ? "Saved on this device ✓" : "Not yet saved"}</span><div><button class="soft" id="backManualDashboard">← Teams</button><button class="soft" id="saveManualDraft">Save Draft</button><button class="primary" id="submitManualCard">${card.status === "submitted" ? "Update Submitted Card" : "Submit Team Card"}</button></div></div>`;
-    bindManualInputs(card, day, groupIndex, req);
     if ($("#manualYellowBallLoss")) $("#manualYellowBallLoss").onchange = e => {
       card.team.yellowBall.lossHole = e.target.value;
       card.status = "draft";
@@ -11521,6 +11520,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
             input.classList.add("manualCalculated");
           }
         });
+    bindManualInputs(card, day, groupIndex, req);
     if ($("#openManualFullCards"))
       $("#openManualFullCards").onclick = () => {
         card.fullCardsOpen = true;
@@ -11544,6 +11544,20 @@ function estimateEventGa(handicap, rating, category, calculate) {
       $("#manualSavedState").textContent = "Saved on this device ✓";
     };
     $("#submitManualCard").onclick = async () => {
+      if (manualGroupCard(day, groupIndex, false) !== card) {
+        renderManualTeamCard(day, groupIndex);
+        return alert("The saved team card changed. Review the latest scores before submitting.");
+      }
+      const latestConfirmed = prefillManualConfirmedCards(day, card, req);
+      if (latestConfirmed.size || confirmed.size) {
+        deriveManualFullCards(day, groupIndex, card, req);
+        syncManualCalculatedInputs(card);
+        const missingOnForm = [...latestConfirmed].some(id => !confirmed.has(id));
+        if (missingOnForm) {
+          renderManualTeamCard(day, groupIndex);
+          return alert("More players have confirmed their cards. Review the updated scores before submitting.");
+        }
+      }
       if (!validateManualCard(card, $("#modalContent"))) return;
       if (
         !confirm(
@@ -11647,11 +11661,109 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#closeManualScores").onclick = () =>
       $("#modalShade").classList.remove("open");
   }
-  function openManualScores(day = 1) {
-    if (ambroseIsOn(store.event, day)) {
-      alert("Ambrose paper-card entry will use its dedicated team score and selected-drives card in the next stage.");
-      return;
+  function ambrosePaperCardPlan(event, day, groupIndex, roles, entries) {
+    const key = "day" + day, next = structuredClone(event);
+    const ids = [roles.scorerId,roles.markerId].filter(Boolean);
+    const rounds = ((next.scoring ||= {})[key] ||= {});
+    for (const {hole,gross,drive} of entries) {
+      for (const id of ids) {
+        const round = rounds[id] ||= {};
+        const record = round[hole] ||= {};
+        record.self = {...record.self,gross};
+        record.ambrose = {...record.ambrose,drivePlayerId:drive};
+      }
     }
+    const drives = Object.fromEntries(roles.team.map(id=>[id,0]));
+    const primary = rounds[roles.scorerId] || {};
+    const complete = scoreSequence(1).every(hole=>{
+      const entry = primary[hole], drive = entry?.ambrose?.drivePlayerId;
+      if (!Object.hasOwn(drives,drive) || !scoreEntered(entry?.self?.gross)) return false;
+      drives[drive]++;
+      return ids.every(id=>+rounds[id]?.[hole]?.self?.gross===+entry.self.gross && rounds[id]?.[hole]?.ambrose?.drivePlayerId===drive);
+    });
+    const compliant = Object.values(drives).every(count=>count>=(+event.ambroseMinimumDrives||0));
+    if (complete) {
+      const at = new Date().toISOString();
+      for (const id of ids) rounds[id]._meta = {...rounds[id]._meta,finalisedAt:at,ambroseTeam:groupIndex,ambroseDriveCompliant:compliant};
+    }
+    return {next,ids,complete,compliant};
+  }
+  function openAmbrosePaperCard(day, recovery = false, selected = null) {
+    const event = store.event, key = "day"+day, setup = event?.groupSetup?.[key];
+    if (!event?.locked || event.pastEventReadOnly || event.finalResults?.confirmedAt || !ambroseIsOn(event,day) || !setup?.groups.length || event.cancelledRounds?.[key] ||
+        (store.cloud?.eventId && store.cloud.role!=="organiser")) return;
+    const teamChoices = setup.groups.flatMap((_,i)=>ambroseTeam(day,i).length>=3?[i]:[]);
+    if (!teamChoices.length) return alert("Set up the Ambrose teams before entering team scores.");
+    const groupIndex = teamChoices.includes(selected)?selected:teamChoices[0];
+    const roles = ambroseRoles(day,groupIndex);
+    const teamLabel = i=>setup.providedTeams?.[i]?.name||"Team "+(i+1);
+    const formBasis = () => {
+      const current = store.event;
+      const assignments = ambroseRoles(day,groupIndex,current);
+      return JSON.stringify([current.workspaceId,current.name,current.cancelledRounds?.[key],current.courseLayouts?.[key]?.revision,
+        assignments,[assignments.scorerId,assignments.markerId].filter(Boolean).map(id=>current.scoring?.[key]?.[id]||{})]);
+    };
+    const baseline = formBasis();
+    const holes = scoreSequence(groupStartingHole(event,day,groupIndex));
+    const scores = event.scoring?.[key]?.[roles.scorerId] || {};
+    const rows = holes.map(hole=>{
+      const record = scores[hole], gross = record?.self?.gross ?? "", drive = record?.ambrose?.drivePlayerId ?? "";
+      return `<tr><th scope="row">${hole}</th><td><input type="number" min="1" max="20" step="1" inputmode="numeric" aria-label="Hole ${hole} gross strokes" data-ambrose-paper-gross="${hole}" value="${esc(gross)}"></td><td><select aria-label="Hole ${hole} selected drive" data-ambrose-paper-drive="${hole}"><option value="">Choose player…</option>${roles.team.map(id=>`<option value="${esc(id)}" ${id===drive?"selected":""}>${esc(eventPlayerName(id,day))}</option>`).join("")}</select></td><td><input type="checkbox" aria-label="Confirm Hole ${hole} from the signed card" data-ambrose-paper-confirm="${hole}"></td></tr>`;
+    }).join("");
+    $("#modalContent").innerHTML = `<div class="emergencyHead"><h2>${recovery?"Emergency Score Recovery — Ambrose":"Record All Scores — Ambrose"}</h2><p>Use the signed team card. Enter the gross score and selected drive for each hole you’re recording or correcting. Tick Confirm for an unchanged score verified on the signed card. Saved entries apply to both scoring roles when a checking marker is assigned.</p></div><label class="emergencySelect">Team<select id="ambrosePaperTeam">${teamChoices.map(i=>`<option value="${i}" ${i===groupIndex?"selected":""}>${esc(teamLabel(i))}</option>`).join("")}</select></label><div class="emergencyTableWrap"><table class="emergencyTable"><thead><tr><th>Hole</th><th>Gross strokes</th><th>Selected drive</th><th>Confirm</th></tr></thead><tbody>${rows}</tbody></table></div><p id="ambrosePaperStatus" role="status"></p><div class="emergencyActions"><button class="soft" id="closeAmbrosePaper">Close</button><button class="primary" id="saveAmbrosePaper">Review and Save Team Scores</button></div>`;
+    $("#modalShade").classList.add("open");
+    $("#ambrosePaperTeam").onchange = e=>openAmbrosePaperCard(day,recovery,+e.target.value);
+    $("#closeAmbrosePaper").onclick = ()=>$("#modalShade").classList.remove("open");
+    const button = $("#saveAmbrosePaper"), status = $("#ambrosePaperStatus");
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        if (formBasis()!==baseline) throw Error("The team card changed. Reopen it to see the latest scores.");
+        const entries = holes.flatMap(hole=>{
+          const input = $(`[data-ambrose-paper-gross="${hole}"]`), raw = input.value, drive = $(`[data-ambrose-paper-drive="${hole}"]`).value;
+          const original = scores[hole], oldGross = String(original?.self?.gross??""), oldDrive = original?.ambrose?.drivePlayerId??"";
+          if (!$(`[data-ambrose-paper-confirm="${hole}"]`).checked && !input.validity.badInput && raw===oldGross && drive===oldDrive) return [];
+          if (input.validity.badInput || !raw || !Number.isInteger(+raw) || +raw<1 || +raw>20 || !roles.team.includes(drive))
+            throw Error("Hole "+hole+": enter gross strokes from 1 to 20 and select the player whose drive was used.");
+          return [{hole,gross:+raw,drive}];
+        });
+        if (!entries.length) throw Error("Enter or correct at least one hole on the team card.");
+        const preview = ambrosePaperCardPlan(store.event,day,groupIndex,roles,entries);
+        const result = preview.complete ? (preview.compliant ? "The team card will be finalised." : "The team card will be finalised as non-compliant because the minimum drives were not met.") : "The team card will remain open.";
+        if (!confirm(`Save ${entries.length} hole${entries.length===1?"":"s"} from the signed card for ${teamLabel(groupIndex)}? ${result}`)) return;
+        if (store.cloud?.eventId && !await syncCloudNow()) throw Error("Online refresh did not complete. Try again while connected.");
+        if (formBasis()!==baseline) throw Error("The team card changed. Reopen it to see the latest scores.");
+        const previous = store.event, plan = ambrosePaperCardPlan(previous,day,groupIndex,roles,entries);
+        const connection = store.cloud, pendingBefore = store.pendingAmbroseSubmissions;
+        store.event = plan.next;
+        if (connection?.eventId && plan.complete) {
+          store.pendingAmbroseSubmissions = {...pendingBefore};
+          for (const id of plan.ids) store.pendingAmbroseSubmissions[`${connection.eventId}:${day}:${id}`] = plan.next.scoring[key][id]._meta.finalisedAt;
+        }
+        if (writeLocalStore()===false) {
+          store.event=previous;
+          store.pendingAmbroseSubmissions=pendingBefore;
+          throw Error("This device could not save the team card.");
+        }
+        let synced = true;
+        if (connection?.eventId) {
+          plan.ids.forEach(id=>queueCloudRound(day,id));
+          const results = await Promise.all(plan.ids.map(id=>flushCloudRound(day,id)));
+          synced = store.cloud===connection && results.every(Boolean);
+        }
+        renderHome(); renderLeaderboard();
+        openAmbrosePaperCard(day,recovery,groupIndex);
+        const feedback = $("#ambrosePaperStatus");
+        if (feedback) feedback.textContent = synced ? "Team scores saved." : "Team scores saved on this device. Check Round Progress for online sync.";
+      } catch(error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+  function openManualScores(day = 1) {
+    if (ambroseIsOn(store.event,day)) return openAmbrosePaperCard(day);
     const selectedDay = Math.max(
         1,
         Math.min(store.event?.days || 1, +day || 1),
@@ -11667,53 +11779,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return;
     }
     renderManualScoresDashboard(selectedDay);
-  }
-
-  function renderMatchplayRoster(host) {
-    const roster = [...(store.cloudPlayers || [])].sort((a, b) => a.name.localeCompare(b.name));
-    const joined = roster.filter(player => player.joined).length;
-    const fieldSize = store.event.fieldSize || roster.length;
-    host.innerHTML = `<section class="liveControlCard">
-      <div class="liveControlHead">
-        <div><h2>Match Play players</h2><p>See who has joined the published event.</p></div>
-        <div class="rowBtns">
-          <button class="soft" id="releaseAllMatchplayPhones" ${joined ? "" : "disabled"}>Release All Phones</button>
-          <button class="soft" id="refreshMatchplayRoster">Refresh</button>
-        </div>
-      </div>
-      ${roster.length ? `<div class="liveCounters"><div><small>JOINED</small><b>${joined}<em>/${fieldSize}</em></b></div></div>
-        <div class="livePlayerList">${roster.map(player => `<div class="livePlayerRow matchplayPlayerRow">
-          <div class="livePlayerName"><i class="${player.joined ? "connected" : ""}"></i><b>${esc(player.name)}</b></div>
-          <div class="livePlayerState">
-            ${player.joined ? `Joined <button class="soft" data-releaseplayer="${esc(player.playerId)}"
-              aria-label="Release Phone for ${esc(player.name)}">Release Phone</button>` : "Not joined"}
-          </div>
-        </div>`).join("")}</div>` : '<p class="leaderEmpty">Published player list unavailable. Refresh to try again.</p>'}
-      <div id="matchplayRosterStatus" role="status"></div>
-    </section>`;
-    host.querySelector("#refreshMatchplayRoster").onclick = async (event) => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      try { await syncCloudNow(); }
-      finally { button.disabled = false; }
-    };
-    const bindRelease = (button, release) => {
-      button.onclick = async () => {
-        button.disabled = true;
-        try {
-          if (await release()) {
-            const status = host.querySelector("#matchplayRosterStatus");
-            if (status) status.textContent = cloudMessage;
-          }
-        } finally {
-          button.disabled = false;
-        }
-      };
-    };
-    if (joined) bindRelease(host.querySelector("#releaseAllMatchplayPhones"), resetCloudPlayers);
-    for (const button of host.querySelectorAll("[data-releaseplayer]")) {
-      bindRelease(button, () => releaseCloudPlayer(button.dataset.releaseplayer));
-    }
   }
 
   function cancelledRoundHistory(day, cards = store.event?.scoring?.["day" + day], summaries = store.event) {
@@ -11794,13 +11859,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       basic.style.display = "none";
       return;
     }
-    if (store.event?.eventType === "matchplay" && awayMatchplayEnabled()) {
-      basic.style.display = "none";
-      if (store.cloud?.role === "organiser" && store.cloud.eventId)
-        renderMatchplayRoster(host);
-      else host.innerHTML = "";
-      return;
-    }
     if (!store.event?.locked || isPlayerDevice() || isSpectatorDevice()) {
       host.innerHTML = "";
       basic.style.display = "";
@@ -11813,7 +11871,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         +(store.event.liveControlDay || store.event.activeGroupDay || 1),
       ),
       ids = dayFieldIds(day)
-        .filter((id) => String(id) !== NO_PARTNER_ID)
+        .filter((id) => String(id) !== NO_PARTNER_ID && !store.event.starterRegistration?.["day"+day]?.[id]?.withdrew)
         .map(String),
       rows = ids
         .map((id) => livePlayerStatus(day, id))
@@ -11833,7 +11891,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       allFinal = Boolean(rows.length && finalised === rows.length),
       scoringOpen = scoringIsOpen(day);
     scheduleScoringOpening(day);
-    host.innerHTML = `<section class="liveControlCard"><div class="liveControlHead"><div><small>${store.event.ridgeTestMode ? "RIDGE 16-PLAYER TEST" : store.event.testMode ? "OATLANDS TEST EVENT" : "ORGANISER'S LIVE EVENT CONTROL"}</small><h2>${days === 1 ? "Round Progress" : `Day ${day} Round Progress`}</h2><p>See who is connected, playing, waiting for a score check or finished.</p></div><div class="liveControlActions"><button class="soft" id="liveOrganiserInstructions">Organiser Instructions</button><button class="soft" id="liveCourseLayout">Course Layout</button><button class="manualScoresBtn" id="recordAllScores">Record All Scores</button><button class="emergencyRecoveryBtn" id="replaceRealPlayer">${store.event.realPlayerSubstitutionPending ? "Retry Substitute Update" : "Replace Player"}</button><button class="emergencyRecoveryBtn" id="missingPlayerReplacement">Missing Player</button><button class="emergencyRecoveryBtn" id="emergencyRecovery">Emergency Score Recovery</button><button class="soft" id="refreshLiveControl">Refresh</button></div></div>${dayTabs("liveday", day)}<div class="liveCounters"><div><small>JOINED</small><b>${joined}<em>/${rows.length}</em></b></div><div><small>PLAYING</small><b>${playing}</b></div><div class="${attention ? "warn" : ""}"><small>ATTENTION</small><b>${attention}</b></div><div class="${allFinal ? "done" : ""}"><small>COMPLETE</small><b>${finalised}<em>/${rows.length}</em></b></div></div>${allFinal ? `<div class="prizeReady"><div><b>✓ Prize Giving Ready</b><span>${days === 1 ? "Every scorecard" : `Every Day ${day} scorecard`} is complete.</span></div><button class="primary" id="openPrizeSummary">Open Results Summary</button></div>` : `<div class="resultsWaiting"><b>Results remain In Progress</b><span>${rows.length - finalised} player${rows.length - finalised === 1 ? "" : "s"} still to complete${days === 1 ? "." : ` Day ${day}.`}</span></div>`}<div class="livePlayerList">${rows.map((r) => `<div class="livePlayerRow ${r.state}"><div class="livePlayerName"><i class="${r.joined ? "connected" : ""}"></i><span><b>${esc(eventPlayer(r.playerId, day)?.name || "Player")}</b><small>Group ${r.group} · ${r.joined ? "Phone joined" : "Not joined"}</small></span></div><div class="liveProgress"><span><i style="width:${Math.round((r.entered / 18) * 100)}%"></i></span><small>${r.entered}/18</small></div><div class="livePlayerState"><b>${esc(r.label)}</b><small>${esc(r.detail)}</small></div></div>`).join("") || '<p class="leaderEmpty">No players are assigned for this day.</p>'}</div><p class="liveControlNote">Progress follows each player's official marker card. Attention means a complete official card still has a player/marker discrepancy requiring review. <button class="testToolsLink" id="testEventTools">Testing Tools</button></p></section>`;
+    host.innerHTML = `<section class="liveControlCard"><div class="liveControlHead"><div><small>${store.event.ridgeTestMode ? "RIDGE 16-PLAYER TEST" : store.event.testMode ? "OATLANDS TEST EVENT" : "ORGANISER'S LIVE EVENT CONTROL"}</small><h2>${days === 1 ? "Round Progress" : `Day ${day} Round Progress`}</h2><p>See who is connected, playing, waiting for a score check or finished.</p></div><div class="liveControlActions"><button class="soft" id="liveOrganiserInstructions">Organiser Instructions</button><button class="soft" id="liveCourseLayout">Course Layout</button><button class="manualScoresBtn" id="recordAllScores">Record All Scores</button><button class="emergencyRecoveryBtn" id="replaceRealPlayer">${store.event.realPlayerSubstitutionPending ? "Retry Substitute Update" : "Replace Player"}</button><button class="emergencyRecoveryBtn" id="missingPlayerReplacement">Missing Player</button><button class="emergencyRecoveryBtn" id="emergencyRecovery">Emergency Score Recovery</button><button class="soft" id="refreshLiveControl">Refresh</button></div></div>${dayTabs("liveday", day)}<div class="liveCounters"><div><small>JOINED</small><b>${joined}<em>/${rows.length}</em></b></div><div><small>${ambroseIsOn(store.event,day)?"ON TEAMS IN PLAY":"PLAYING"}</small><b>${playing}</b></div><div class="${attention ? "warn" : ""}"><small>ATTENTION</small><b>${attention}</b></div><div class="${allFinal ? "done" : ""}"><small>COMPLETE</small><b>${finalised}<em>/${rows.length}</em></b></div></div>${allFinal ? `<div class="prizeReady"><div><b>✓ Prize Giving Ready</b><span>${days === 1 ? "Every scorecard" : `Every Day ${day} scorecard`} is complete.</span></div><button class="primary" id="openPrizeSummary">Open Results Summary</button></div>` : `<div class="resultsWaiting"><b>Results remain In Progress</b><span>${rows.length - finalised} player${rows.length - finalised === 1 ? "" : "s"} still to complete${days === 1 ? "." : ` Day ${day}.`}</span></div>`}<div class="livePlayerList">${rows.map((r) => `<div class="livePlayerRow ${r.state}"><div class="livePlayerName"><i class="${r.joined ? "connected" : ""}"></i><span><b>${esc(eventPlayer(r.playerId, day)?.name || "Player")}</b><small>Group ${r.group} · ${r.joined ? "Phone joined" : "Phone not joined"}</small>${r.role?`<small>${esc(r.role)}</small>`:""}</span></div><div class="liveProgress"><span><i style="width:${Math.round((r.entered / 18) * 100)}%"></i></span><small>${r.entered}/18</small></div><div class="livePlayerState"><b>${esc(r.label)}</b><small>${esc(r.detail)}</small></div></div>`).join("") || '<p class="leaderEmpty">No players are assigned for this day.</p>'}</div><p class="liveControlNote">Progress follows each player's official marker card. Attention means a complete official card still has a player/marker discrepancy requiring review. <button class="testToolsLink" id="testEventTools">Testing Tools</button></p></section>`;
     const cancelled = store.event.cancelledRounds?.["day" + day];
     if (cancelled) {
       host.querySelector(".liveControlHead p").textContent = "Round Cancelled";
@@ -11843,7 +11901,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     } else if (!scoringOpen) {
       const actions = host.querySelector(".liveControlActions");
       actions?.insertAdjacentHTML("afterbegin", '<button class="emergencyRecoveryBtn" id="openScoringNow">Open Scoring Now</button>');
-      host.querySelector(".liveControlHead p").textContent = `Scoring opens at ${scoringOpeningLabel(day)}, 15 minutes before the first tee time.`;
+      host.querySelector(".liveControlHead p").textContent = scoringOpeningMessage(day);
     }
     $$("[data-liveday]").forEach(
       (b) =>
@@ -11875,20 +11933,20 @@ function estimateEventGa(handicap, rating, category, calculate) {
     $("#liveCourseLayout").onclick = () => openCourseLayout(day);
     const handicapLocked = dailyHandicapLocked(day, store.event);
     host.querySelector(".liveControlActions")?.insertAdjacentHTML("beforeend",
-      '<button class="soft" id="liveDailyHandicaps"' + (handicapLocked ? ' disabled' : '') + '>Daily Handicaps</button>');
+      '<button class="soft" id="liveDailyHandicaps"' + (handicapLocked ? ' disabled' : '') + ' aria-label="Daily Handicaps">Daily Hcp</button>');
     if ($("#liveDailyHandicaps"))
-      $("#liveDailyHandicaps").onclick = () => openDailyHandicapOverride(day);
+      $("#liveDailyHandicaps").onclick = () => openDailyHandicapMenu(day);
     $("#liveOrganiserInstructions").onclick = openOrganiserInstructions;
     if ($("#openScoringNow"))
       $("#openScoringNow").onclick = async () => {
         if (!confirm(`Open all Day ${day} scorecards now?`)) return;
-        store.event.scoringOpenedEarly = store.event.scoringOpenedEarly || {};
-        store.event.scoringOpenedEarly["day" + day] = true;
-        persistStore();
-        if (store.cloud?.role === "organiser" && store.cloud.eventId)
-          await updateCloudEvent();
-        renderLiveEventControl();
-        renderPlayerExperience();
+        const button=$("#openScoringNow");
+        button.disabled=true;
+        try{
+          await saveStarterRegistration(day,starterRegistrationBasis(day,store.event),[],starterOpeningMode(day),true);
+          renderHome();
+          renderPlayerExperience();
+        }catch(error){alert(error.message);button.disabled=false;}
       };
     if ($("#openPrizeSummary"))
       $("#openPrizeSummary").onclick = () => {
@@ -11899,8 +11957,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
 
   function closeCloudConnection() {
-    awayMatchplayClient?.client?.stop();
-    awayMatchplayClient=null;
     cloudBusy = false;
     clearTimeout(cloudReloadTimer);
     cloudReloadTimer = null;
@@ -11930,7 +11986,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     const cancelled = store.event.status === "cancelled";
     $("#modalContent").innerHTML =
-      `<h2>Event Options</h2><p><b>${esc(store.event.name)}</b></p><p>${cancelled ? "This event is already cancelled. You may retain it for reference or delete it from this device." : "Continue planning, cancel an event that will not proceed, or permanently delete an unwanted design/draft event."}</p><div class="eventOptionActions">${cancelled ? "" : '<button class="primary" id="continueEventSetup">Continue Event Setup</button>'}${!cancelled&&store.event.locked&&+store.event.days>1?'<button class="primary" id="modifyFutureRounds">Modify Future Rounds</button>':""}${cancelled ? "" : `<button class="danger" id="cancelCurrentEvent">Cancel Event</button>`}<button class="danger" id="deleteCurrentEvent">${window.AwayTestPurge?.isTest(store.event.name)?"Delete TEST Event Permanently":"Delete Event from This Device"}</button><button class="danger clearTestsBtn" id="clearPreviousTests">Clear All Previous Test Events</button><button class="soft" id="preparePlayerDevice">Prepare This Device for Player Use</button><button class="soft" id="closeEventOptions">Keep Event and Close</button></div><p class="backupSafetyNote"><b>Device-only cleanup:</b> Preparing this device for player use removes its local organiser-event list only. It cannot alter Supabase, another phone or tablet, or the organiser PC.</p>`;
+      `<h2>Event Options</h2><p><b>${esc(store.event.name)}</b></p><p>${cancelled ? "This event is already cancelled. You may retain it for reference or delete it from this device." : "Continue planning, cancel an event that will not proceed, or permanently delete an unwanted design/draft event."}</p><div class="eventOptionActions">${cancelled ? "" : '<button class="primary" id="continueEventSetup">Continue Event Setup</button>'}${!cancelled&&store.event.locked&&+store.event.days>1?'<button class="primary" id="modifyFutureRounds">Modify Future Rounds</button>':""}${cancelled ? "" : `<button class="danger" id="cancelCurrentEvent">Cancel Event</button>`}<button class="danger" id="deleteCurrentEvent">Delete Event from This Device</button><button class="danger clearTestsBtn" id="clearPreviousTests">Clear All Previous Test Events</button><button class="soft" id="preparePlayerDevice">Prepare This Device for Player Use</button><button class="soft" id="closeEventOptions">Keep Event and Close</button></div><p class="backupSafetyNote"><b>Device-only cleanup:</b> Preparing this device for player use removes its local organiser-event list only. It cannot alter Supabase, another phone or tablet, or the organiser PC.</p>`;
     $("#modalShade").classList.add("open");
     if ($("#cancelCurrentEvent"))
       $("#cancelCurrentEvent").onclick = cancelCurrentEvent;
@@ -11955,25 +12011,35 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const key = "day" + day;
     const manual = event.manualScorecards?.[key];
     return Boolean(event.pastEventReadOnly || event.finalResults?.confirmedAt ||
-      event.awardedResults?.finishedAt || event.cancelledAt ||
+      event.awardedResults?.finishedAt || event.cancelledAt || event.cancelledRounds?.[key] ||
       ["complete", "completed", "archived", "cancelled"].includes(event.status) ||
       firstDayScoreEntry(day, rounds) || manual?.completedAt ||
       Object.keys(manual?.groups || {}).length || Object.keys(event.finalScores?.[key] || {}).length);
   }
+  function checkEventHandicapRow(event,day,courseId,{id, category, tee, previous, generic}) {
+    const key = "day" + day;
+    const currentTee = event.teeSelectionByCategory?.[key]?.[category] || event.teeSelection?.[key] || "middle";
+    const current = event.teeHandicaps?.[key]?.[tee]?.[id] ?? event.dailyHandicaps?.[key]?.[id] ?? "";
+    if (String(event["course" + day]) !== courseId || !dayFieldIds(day,event).includes(id) || event.dayAvailability?.[id]?.[day]===false ||
+        eventCourseCategory(day,event,id)!==category || currentTee!==tee || String(current)!==String(previous)||
+        (generic===true&&event.teeHandicapSources?.[key]?.[tee]?.[id]!=="generic"))
+      throw Error("The player, course, tee or handicap changed. Reopen Daily Hcp to check the latest figures.");
+  }
+  function clubHandicapReviewApplies(event,day,{id,tee,previous,value,ga}) {
+    const source=event.teeHandicapSources?.["day"+day]?.[tee]?.[id];
+    return previous!=="" && previous!==value &&
+      (source==="calculated" || (!source && ga!=="" && ga!=null && Number.isFinite(+ga)));
+  }
   function clubHandicapPlan(event, day, courseId, changes) {
     const plan = structuredClone(event), key = "day" + day;
-    const field = (event.dayFields?.[key] || event.confirmed || []).map(String);
-    if (String(event["course" + day]) !== courseId)
-      throw Error("The course changed. Reopen Daily Handicaps and check the figures with the club.");
-    for (const {id, category, tee, previous, value} of changes) {
-      const currentTee = event.teeSelectionByCategory?.[key]?.[category] ||
-        event.teeSelection?.[key] || "middle";
-      const current = event.teeHandicaps?.[key]?.[tee]?.[id] ?? event.dailyHandicaps?.[key]?.[id] ?? "";
-      if (!field.includes(id) || event.dayAvailability?.[id]?.[day] === false ||
-          String(event.emergencyReplacements?.[key]?.missingPlayerId || "") === id ||
-          eventCourseCategory(day, event, id) !== category || currentTee !== tee ||
-          String(current) !== String(previous))
-        throw Error("The player, tee or daily handicap changed. Reopen Daily Handicaps and check the update.");
+    for (const change of changes) {
+      checkEventHandicapRow(event,day,courseId,change);
+      const {id,category,tee,previous,value}=change;
+      if (previous==="" || previous===value) continue;
+      if (clubHandicapReviewApplies(event,day,change)) {
+        const review=((plan.courseHandicapReviewSignals ||= {})[courseId] ||= {});
+        review[category+"|"+tee]=true;
+      }
       ((plan.teeHandicaps ||= {})[key] ||= {})[tee] ||= {};
       ((plan.teeHandicapSources ||= {})[key] ||= {})[tee] ||= {};
       ((plan.dailyHandicaps ||= {})[key] ||= {})[id] = value;
@@ -11982,91 +12048,1001 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     return plan;
   }
-  function openDailyHandicapOverride(day) {
-    const event = store.event, connection = store.cloud, key = "day" + day;
-    if (!event?.locked || (connection?.eventId && connection.role !== "organiser")) return;
-    if (dailyHandicapLocked(day, event)) return alert("Day " + day + " handicaps are locked once scoring starts.");
-    const courseId = String(event["course" + day]);
-    const layoutRevision = event.courseLayouts?.[key]?.revision;
-    const rows = dayFieldIds(day).filter(id => id !== NO_PARTNER_ID).map(id => {
-      const category = eventCourseCategory(day, event, id),
-        tee = selectedEventTee(day, event, category),
-        ga = eventGaHandicap(sharedActualId(id, day), event),
-        previous = playerDailyHandicap(id, day) ?? "";
-      return {id, category, tee, previous, ga};
-    });
-    if (!rows.length) return;
-    $("#modalContent").innerHTML = `<h2>Day ${day} Daily Handicaps</h2>
-      <p>${esc(course(courseId)?.name || "Course")}</p>
-      <p>Enter a daily handicap confirmed by the pro shop for the listed tee. Leave the field blank to keep the current figure. Enter +2 for a plus-two handicap.</p>
-      <div class="layoutTable"><table><thead><tr><th scope="col">Player</th><th scope="col">GA</th><th scope="col">Playing tee</th><th scope="col">Current</th><th scope="col">Club handicap</th></tr></thead>
-      <tbody>${rows.map(({id, category, tee, previous, ga}) => `<tr><th scope="row">${esc(eventPlayerName(id, day))}</th>
-        <td>${ga === "" || ga == null ? "—" : esc(formatGaHandicap(ga))}</td>
-        <td>${esc(teeMarkerColour(tee, course(courseId), category))}</td>
-        <td>${esc(formatPlayingHandicap(previous) || "—")}${event.teeHandicapSources?.[key]?.[tee]?.[id] === "club-confirmed" ? " · Club confirmed" : ""}</td>
-        <td><input data-club-handicap maxlength="3" aria-label="${esc(eventPlayerName(id, day))} club handicap"></td></tr>`).join("")}</tbody></table></div>
-      <p id="clubHandicapStatus" role="alert"></p>
-      <div class="rowBtns"><button class="soft" id="cancelClubHandicap">Cancel</button><button class="primary" id="saveClubHandicap">Save Daily Handicaps</button></div>`;
-    $("#modalShade").classList.add("open");
-    const button = $("#saveClubHandicap"), cancel = $("#cancelClubHandicap"), status = $("#clubHandicapStatus");
-    const fields = $$("[data-club-handicap]");
-    cancel.onclick = () => $("#modalShade").classList.remove("open");
-    button.onclick = async () => {
-      button.disabled = cancel.disabled = true;
-      status.textContent = "";
-      try {
-        const changes = rows.flatMap((row, index) => {
-          const input = fields[index].value.trim();
-          if (!input) return [];
-          const value = input.startsWith("+") ? -Number(input.slice(1)) : Number(input);
-          if (!/^[+-]?\d{1,2}$/.test(input) || value < -20 || value > 54)
-            throw Error("Enter a whole daily handicap from +20 to 54.");
-          return [{...row, value}];
-        });
-        if (!changes.length) throw Error("Enter at least one club handicap.");
-        if (store.cloud !== connection || String(store.event?.["course" + day]) !== courseId ||
-            dailyHandicapLocked(day, store.event)) throw Error("The round changed or scoring has started. Refresh and check Day " + day + ".");
-        if (connection?.eventId) {
-          const health = GolfSafeCloud.saveHealth(connection.eventId);
-          if (health.pendingPlans || health.conflicts)
-            throw Error("Sync or review the saved event plan before changing daily handicaps.");
-          const bundle = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
-          const row = bundle?.event, payload = row?.event_data;
-          const rounds = Object.fromEntries((bundle?.scores || []).filter(score => +score.day === day)
-            .map(score => [score.scorer_player_id, score.score_data]));
-          if (row?.status !== "locked" || !payload?.event || store.cloud !== connection ||
-              payload.event.courseLayouts?.[key]?.revision !== layoutRevision ||
-              dailyHandicapLocked(day, payload.event, rounds) || dailyHandicapLocked(day, store.event))
-            throw Error("The round changed or scoring has started. Refresh and check Day " + day + ".");
-          const next = clubHandicapPlan(payload.event, day, courseId, changes);
-          const saved = await cloudTimeout(AwayCloud.updateEventAtRevision(
-            connection.eventId, {...payload, event: next}, "locked", row.revision,
-          ));
-          if (store.cloud !== connection) throw Error("The event changed on this device. Reopen the event to see the saved update.");
-          const accepted = await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
-          if (store.cloud !== connection || !accepted?.event?.event_data?.event || !changes.every(({id, value, tee}) =>
-            accepted.event.event_data.event.teeHandicaps?.[key]?.[tee]?.[id] === value &&
-            accepted.event.event_data.event.dailyHandicaps?.[key]?.[id] === value))
-            throw Error("The save could not be confirmed. Refresh Scores before retrying.");
-          AwayCloud.safeReconcileAcknowledged(connection.eventId, "event", accepted.event.event_data, accepted.event.revision ?? saved.revision);
-          connection.restorePublished = true;
-          applyRemoteCloud(accepted);
-          setCloudMessage("Daily handicaps published");
-        } else {
-          const previous = store.event;
-          store.event = clubHandicapPlan(previous, day, courseId, changes);
-          if (writeLocalStore() === false) {
-            store.event = previous;
-            throw Error("This device could not save the daily handicaps.");
-          }
-          renderHome();
-        }
-        $("#modalShade").classList.remove("open");
-      } catch (error) {
-        status.textContent = error.message;
-      } finally {
-        button.disabled = cancel.disabled = false;
+  function starterRegistrationLocked(day, event, rounds) {
+    return Boolean(event.cancelledRounds?.["day"+day] || dailyHandicapLocked(day,event,rounds) ||
+      (deferredStrokeHandicaps(event) && event.locked && scoringIsOpen(day,event)));
+  }
+  function starterOpeningMode(day, event = store.event) {
+    return event?.scoringOpeningMode?.["day"+day]==="organiser"?"organiser":"automatic";
+  }
+  function starterOpeningFixed(day,event) {
+    if (deferredStrokeHandicaps(event)) return Boolean(event.locked && scoringIsOpen(day,event));
+    if(event.scoringOpenedEarly?.["day"+day]===true)return true;
+    const opens=scoringOpeningTime(day,event);
+    return Boolean(event.locked&&starterOpeningMode(day,event)==="automatic"&&opens&&Date.now()>=opens.getTime());
+  }
+  function starterRegistrationBasis(day, event) {
+    const key="day"+day;
+    return JSON.stringify([
+      event["course"+day],event.courseLayouts?.[key]?.revision,event.locked===true,
+      event.dayFields?.[key]||event.confirmed,event.groupSetup?.[key]?.groups,
+      event.teeSelectionByCategory?.[key],event.teeSelection?.[key],event.gaCategories,event.gaHandicaps||{},
+      event.starterRegistration?.[key],event.starterDraw?.[key],event.teeHandicaps?.[key],event.dailyHandicaps?.[key],
+      starterOpeningMode(day,event),event.scoringOpenedEarly?.[key]===true,event.starterReady?.[key],
+      event.ambroseScoringMode,event.ambroseRoleOrder,event.ambroseRoleAssignments?.[key],
+    ],(_,value)=>value&&typeof value==="object"&&!Array.isArray(value)
+      ?Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)))
+      :value);
+  }
+  function starterHandicap(day, id, kind, input, event, category = eventCourseCategory(day,event,id)) {
+    const text=String(input).trim();
+    if(!text) return null;
+    const ga=kind==="ga";
+    const pattern=ga?/^[+-]?\d{1,2}(?:\.\d)?$/:/^[+-]?\d{1,2}$/;
+    const value=text.startsWith("+")?-Number(text.slice(1)):Number(text);
+    if(!pattern.test(text)||value<(ga?-10:-20)||value>54)
+      throw Error(ga?"Enter a GA from +10 to 54 with up to one decimal place.":"Enter a whole playing handicap from +20 to 54.");
+    const tee=selectedEventTee(day,event,category);
+    const playing=ga?calculateDailyHandicap(value,teeRatingForDailyHandicap(day,tee,event,category),category):value;
+    if(playing===null)throw Error("The selected tee needs a complete course rating before a GA can be used.");
+    return {kind,value,playing,category,tee};
+  }
+  function starterRegistrationFields(day, id, event, saved) {
+    const actual = sharedActualId(id,day,event), person = eventPlayer(actual,day);
+    let ga = saved?.kind === "ga" ? saved.value : null;
+    if(saved?.kind!=="ga"&&!event.proposedHandicaps?.[actual]){
+      if(Object.hasOwn(event.gaHandicaps||{},actual))ga=eventGaHandicap(actual,event);
+      else if(!person?.noOfficialHandicap)ga=person?.profileId?person.ga:eventGaHandicap(actual,event);
+    }
+    const stated = saved?.kind === "ga" && deferredStrokeHandicaps(event) ? "" :
+      saved?.kind === "stated" ? formatPlayingHandicap(saved.value) :
+      formatPlayingHandicap(event.strokeSuppliedHandicaps?.[id]);
+    let playing = formatPlayingHandicap(playerDailyHandicap(id,day));
+    const formattedGa = formatGaHandicap(ga);
+    if (!playing && stated) playing = stated;
+    if (!playing && formattedGa) {
+      const category = eventCourseCategory(day,event,id), tee = selectedEventTee(day,event,category);
+      playing = formatPlayingHandicap(calculateDailyHandicap(ga,teeRatingForDailyHandicap(day,tee,event,category),category));
+    }
+    const generic=isGenericPlayingHandicap(id,day,event);
+    return {ga:formattedGa, stated, playing,...(generic?{generic}:{})};
+  }
+  function isGenericPlayingHandicap(id, day, event = store.event) {
+    const tee=selectedEventTee(day,event,eventCourseCategory(day,event,id));
+    return event.teeHandicapSources?.["day"+day]?.[tee]?.[id]==="generic";
+  }
+  function starterRegistrationHandicap(day,id,change,event,initial) {
+    if(!change)return null;
+    const original=eventCourseCategory(day,event,id), category=change.category||original;
+    if(category!==original){
+      const tee=selectedEventTee(day,event,category);
+      if(!enabledEventTeesForCategory(event,day,category).includes(tee)||!teeRatingForDailyHandicap(day,tee,event,category).valid||
+          !validateCourseScorecard(course(event["course"+day]),tee,category).ok)
+        throw Error("Set a rated playing tee and confirm its scorecard for this category in Event Setup.");
+      if(!change.input){
+        const anchor=event.proposedHandicaps?.[sharedActualId(id,day,event)];
+        if(initial.ga)return starterHandicap(day,id,"ga",initial.ga,event,category);
+        const stated=initial.stated||formatPlayingHandicap(anchor?.handicap);
+        if(stated)return starterHandicap(day,id,"stated",stated,event,category);
       }
+    }
+    return starterHandicap(day,id,change.kind,change.input,event,category);
+  }
+  function starterRegistrationChange(id, draft, initial) {
+    const kind = draft.kind === "ga" ? "ga" : "stated";
+    const value = draft[kind].trim();
+    const changed = value !== initial[kind] || (kind === "ga" && initial.stated) ||
+      (initial.generic && draft.kind === "stated" && value !== "");
+    return {id, present:draft.present, kind, input:changed ? value : "",...(draft.withdrew===undefined?{}:{withdrew:draft.withdrew}),...(draft.category?{category:draft.category}:{})};
+  }
+  function starterTeamPositions(event,day) {
+    const key="day"+day,setup=event.groupSetup?.[key];
+    return event.starterDraw?.[key]?.teams||setup?.groups.map((group,index)=>({
+      seats:Array.from({length:4},(_,i)=>group[i]&&String(group[i])!==NO_PARTNER_ID?String(group[i]):null),
+      hole:setup.starts?.[index]||groupStartingHole(event,day,index),
+      slot:setup.providedSlots?.[index]||null,
+      label:setup.providedTeams?.[index]||null,
+    }))||[];
+  }
+  function starterSwapSeats(teams,first,second) {
+    const a=teams[first.team].seats,b=teams[second.team].seats;
+    [a[first.seat],b[second.seat]]=[b[second.seat],a[first.seat]];
+  }
+  function starterAmbroseNtpAssignments(event, day, players) {
+    const setup=event.groupSetup?.["day"+day];
+    const index=setup?.groups.findIndex(group=>group.length===players.length&&group.every(id=>players.includes(String(id))));
+    const previous=index>=0?setupForTeam(setup,index):null;
+    const rotation=previous?.ntpRotation?.length===players.length&&previous.ntpRotation.every(id=>players.includes(id))
+      ? previous.ntpRotation : players;
+    const holes=competitionIsOn("ntp",day,event)?ntpHolesInPlayingOrder(day,event):[];
+    return {rotation, attempts:Object.fromEntries(holes.map((hole,i)=>{
+      const saved=previous?.ntpExtraPlayers?.[hole]||previous?.ntpExtraPlayer;
+      return [hole,players.includes(saved)?saved:rotation[i%rotation.length]];
+    }))};
+  }
+  function threePlayerAmbroseNotice(event, day, players) {
+    const attempts=Object.entries(starterAmbroseNtpAssignments(event,day,players.map(String)).attempts);
+    const heading="Three-player Ambrose team.";
+    const handicap="Team handicap uses the three playing handicaps divided by 6.";
+    const name=id=>eventPlayerName(id,day);
+    const ntp=attempts.length===2&&attempts[0][1]!==attempts[1][1]
+      ? `${name(attempts[0][1])} and ${name(attempts[1][1])} get a second tee shot on NTP holes ${attempts[0][0]} and ${attempts[1][0]} respectively.`
+      : attempts.map(([hole,id])=>`${name(id)} gets a second tee shot on NTP hole ${hole}.`).join(" ");
+    return {heading,detail:[handicap,ntp].filter(Boolean).join(" ")};
+  }
+  function applyStarterTeams(plan,event,day,teams) {
+    const key="day"+day,setup=plan.groupSetup[key],previous=event.groupSetup[key];
+    const input=starterTeamPositions(event,day);
+    const field=positions=>positions.flatMap(team=>team.seats.filter(Boolean)).sort();
+    if(JSON.stringify(field(teams))!==JSON.stringify(field(input))||teams.some((t,i)=>t.hole!==input[i]?.hole||t.slot!==input[i]?.slot))
+      throw Error("The planned teams changed. Reopen Player Registration.");
+    const present=plan.starterRegistration?.[key]||{};
+    const active=teams.map(team=>({...team,seats:team.seats.map(id=>id&&present[id]?.present?id:null)}))
+      .filter(team=>team.seats.some(Boolean));
+    if(!active.length)throw Error("Check in the players before restructuring the draw.");
+    const ambrose=ambroseIsOn(event,day);
+    if(active.some(team=>team.seats.filter(Boolean).length<3))
+      throw Error("A team still has fewer than three players. Use manual changes to redistribute players before saving.");
+    const ids=active.flatMap(team=>team.seats.filter(Boolean));
+    const borrowed=new Set(),shortTeams={};
+    for(const [index,team] of active.entries()){
+      const real=team.seats.filter(Boolean);
+      if(real.length===4)continue;
+      const candidates=ids.filter(id=>!real.includes(id)&&!borrowed.has(id));
+      const virtualPlayer=ambrose?null:chooseRandom(candidates);
+      if(!ambrose&&!virtualPlayer)throw Error("There is no eligible Virtual Golfer for one of the short teams.");
+      if(virtualPlayer)borrowed.add(virtualPlayer);
+      const holes=competitionIsOn("ntp",day,event)?ntpHolesInPlayingOrder(day,event):[];
+      const rotation=ambrose?null:shuffleCopy(real);
+      const assignments=ambrose?starterAmbroseNtpAssignments(event,day,real):
+        {rotation,attempts:Object.fromEntries(holes.map((hole,i)=>[hole,rotation[i%rotation.length]]))};
+      shortTeams[index]={virtualPlayer,ntpExtraPlayer:null,ntpRotation:assignments.rotation,
+        ntpExtraPlayers:assignments.attempts};
+    }
+    const groups=active.map(team=>ambrose?team.seats.filter(Boolean):team.seats.map(id=>id||NO_PARTNER_ID));
+    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+    const stamp=new Date().toISOString();
+    const notices=((plan.starterTeamNotices ||= {})[key] ||= {});
+    const roles=plan.ambroseRoleAssignments?.[key];
+    const nextRoles={};
+    for(const [index,group] of groups.entries()){
+      const previousIndex=previous.groups.findIndex((members,i)=>same(members,group)&&previous.starts?.[i]===active[index].hole);
+      if(roles?.[previousIndex])nextRoles[index]=roles[previousIndex];
+      for(const id of group.filter(id=>id!==NO_PARTNER_ID)){
+        const oldIndex=previous.groups.findIndex(members=>members.map(String).includes(id));
+        const oldLabel=previous.providedTeams?.[oldIndex]?.name||"Group "+(oldIndex+1);
+        const newLabel=active[index].label?.name||"Group "+(index+1);
+        if(oldIndex<0||oldLabel!==newLabel||!same(previous.groups[oldIndex],group)||
+          (previous.starts?.[oldIndex]||groupStartingHole(event,day,oldIndex))!==active[index].hole){
+          notices[id]={stamp,team:newLabel,hole:active[index].slot||active[index].hole};
+        }
+      }
+    }
+    if(roles)plan.ambroseRoleAssignments[key]=nextRoles;
+    const first=Object.values(shortTeams)[0];
+    Object.assign(setup,{groups,starts:active.map(t=>t.hole),providedSlots:active.some(t=>t.slot)?active.map(t=>t.slot):undefined,
+      providedTeams:active.some(t=>t.label)?active.map(t=>t.label):undefined,shortTeams,saved:true,
+      virtualPlayer:first?.virtualPlayer||null,ntpExtraPlayer:null,ntpExtraPlayers:first?.ntpExtraPlayers||{}});
+    ((plan.dayFields ||= {})[key])=ids;
+    ((plan.starterDraw ||= {})[key])={teams:structuredClone(teams)};
+  }
+  function starterRegistrationPlan(event, day, changes, mode, openNow, teamChanges, roleChanges=[]) {
+    const plan=structuredClone(event),key="day"+day;
+    if(openNow&&!event.locked)throw Error("Send the Final Update before opening scoring.");
+    if(openNow&&!event.teeSelectionFinalised?.[key])throw Error("Finalise the playing tee before opening scoring.");
+    if(mode!==starterOpeningMode(day,event)){
+      if(starterOpeningFixed(day,event)) throw Error("Scoring is already open for this round.");
+      (plan.scoringOpeningMode ||= {})[key]=mode;
+    }
+    if(changes.length){
+      const field=new Set((event.starterDraw?.[key]?.teams.flatMap(team=>team.seats.filter(Boolean))||event.dayFields?.[key]||event.confirmed||[]).map(String));
+      const registration=((plan.starterRegistration ||= {})[key] ||= {});
+      for(const change of changes){
+        const {id,present,withdrew,category:chosen}=change;
+        if(!field.has(id)||event.dayAvailability?.[id]?.[day]===false||
+          String(event.emergencyReplacements?.[key]?.missingPlayerId||"")===id)
+          throw Error("The playing field changed. Reopen Player Registration.");
+        const original=eventCourseCategory(day,event,id);
+        if(chosen&&!["men","women"].includes(chosen))throw Error("Choose M or F for the player.");
+        const handicap=chosen&&chosen!==original
+          ? starterRegistrationHandicap(day,id,change,event,starterRegistrationFields(day,id,event,event.starterRegistration?.[key]?.[id]))
+          : starterHandicap(day,id,change.kind,change.input,event);
+        const row=registration[id]={...registration[id],...(present===undefined?{}:{present}),...(withdrew===undefined?{}:{withdrew}),...(chosen?{category:chosen}:{})};
+        if(chosen&&chosen!==original&&!handicap){
+          if(plan.dailyHandicaps?.[key])delete plan.dailyHandicaps[key][id];
+          for(const maps of [plan.teeHandicaps?.[key],plan.teeHandicapSources?.[key]])
+            for(const map of Object.values(maps||{}))delete map[id];
+          if(plan.genericHandicap18===true){
+            ((plan.dailyHandicaps ||= {})[key] ||= {})[id]=18;
+            const ratings=((plan.teeHandicaps ||= {})[key] ||= {}), sources=((plan.teeHandicapSources ||= {})[key] ||= {});
+            for(const tee of enabledEventTeesForCategory(plan,day,chosen)){
+              (ratings[tee] ||= {})[id]=18;
+              (sources[tee] ||= {})[id]="generic";
+            }
+          }
+        }
+        if(!handicap)continue;
+        const {category,tee,value,playing,kind}=handicap;
+        row.kind=kind;
+        row.value=value;
+        ((plan.dailyHandicaps ||= {})[key] ||= {})[id]=playing;
+        const ratings=((plan.teeHandicaps ||= {})[key] ||= {}),sources=((plan.teeHandicapSources ||= {})[key] ||= {});
+        for(const alternate of new Set([tee,...enabledEventTeesForCategory(event,day,category)])){
+          const forTee=kind==="ga"?calculateDailyHandicap(value,teeRatingForDailyHandicap(day,alternate,event,category),category):value;
+          if(forTee===null){
+            if(ratings[alternate]) delete ratings[alternate][id];
+            if(sources[alternate]) delete sources[alternate][id];
+            continue;
+          }
+          (ratings[alternate] ||= {})[id]=forTee;
+          // Registration sets this round's handicap, including when the tee is reselected.
+          (sources[alternate] ||= {})[id]="club-confirmed";
+        }
+      }
+    }
+    if(teamChanges){
+      if(event.emergencyReplacements?.[key])throw Error("This round already has an emergency replacement. Use the existing round controls.");
+      applyStarterTeams(plan,event,day,teamChanges);
+    }else if(event.starterDraw?.[key]&&changes.some(({id,present})=>
+      present!==undefined&&present!==Boolean(event.starterRegistration?.[key]?.[id]?.present)))
+      throw Error("Choose a team action to update the saved draw with the changed attendance.");
+    if(roleChanges.length){
+      if(!ambroseIsOn(plan,day))throw Error("Ambrose scoring roles are available only for Ambrose.");
+      const original=teamChanges||starterTeamPositions(event,day);
+      const groups=plan.groupSetup[key].groups;
+      const target=(plan.ambroseRoleAssignments ||= {})[key] ||= {};
+      for(const {team,scorerId,markerId} of roleChanges){
+        const groupIndex=groups.findIndex(ids=>ids.includes(scorerId));
+        const seats=original[team]?.seats||[];
+        if(groupIndex<0||!seats.includes(scorerId)||plan.starterRegistration?.[key]?.[scorerId]?.withdrew||
+          (plan.ambroseScoringMode!=="scorerOnly"&&(!markerId||markerId===scorerId||!seats.includes(markerId)||
+            !groups[groupIndex].includes(markerId)||plan.starterRegistration?.[key]?.[markerId]?.withdrew)))
+          throw Error("Check the Ambrose scorer and checking marker after changing the team or attendance.");
+        target[groupIndex]={scorerId,markerId:plan.ambroseScoringMode==="scorerOnly"?"":markerId};
+      }
+    }
+    if(plan.ambroseRoleOrder==="last"&&(teamChanges||roleChanges.length||openNow))materialiseAmbroseRoles(plan,day);
+    if (deferredStrokeHandicaps(plan)) {
+      const registered=plan.starterRegistration?.[key]||{};
+      const original=starterTeamPositions(plan,day).flatMap(team=>team.seats.filter(Boolean));
+      const active=plan.groupSetup?.[key]?.groups||[];
+      const activeIds=active.flat().filter(id=>String(id)!==NO_PARTNER_ID);
+      const checkedIn=original.filter(id=>registered[id]?.present);
+      const absent=original.some(id=>!registered[id]?.present&&!registered[id]?.withdrew);
+      const matchingField=activeIds.length===checkedIn.length&&activeIds.every(id=>registered[id]?.present);
+      const assigned=activeIds.every(id=>{
+        const category=eventCourseCategory(day,plan,id),tee=selectedEventTee(day,plan,category);
+        const hcp=plan.teeHandicaps?.[key]?.[tee]?.[id];
+        return hcp!==null&&hcp!==undefined&&hcp!==""&&Number.isFinite(+hcp);
+      });
+      const groupsReady=!ambroseIsOn(plan,day)||active.every(team=>team.length>=3&&team.length<=4);
+      const ready=activeIds.length>0&&!absent&&matchingField&&assigned&&groupsReady;
+      (plan.starterReady ||= {})[key]=ready;
+      if(openNow&&!ready)throw Error("Complete check-in and playing handicaps, and save the revised teams before opening scoring.");
+    }
+    if(openNow) {
+      const groups=plan.groupSetup?.[key]?.groups||[];
+      if(groups.some(group=>group.filter(id=>id&&String(id)!==NO_PARTNER_ID&&!plan.starterRegistration?.[key]?.[id]?.withdrew).length<3 ||
+        group.some(id=>plan.starterRegistration?.[key]?.[id]?.withdrew))&&ambroseIsOn(plan,day))
+        throw Error("Finalise the revised Ambrose teams with at least three players each before scoring opens.");
+      (plan.scoringOpenedEarly ||= {})[key]=true;
+    }
+    return plan;
+  }
+  async function saveStarterRegistration(day, baseline, changes, mode, openNow, teamChanges, roleChanges=[]) {
+    const connection=store.cloud,key="day"+day;
+    if(!store.event||starterRegistrationLocked(day,store.event)||starterRegistrationBasis(day,store.event)!==baseline)
+      throw Error("The round changed or scoring started. Reopen Player Registration.");
+    if(!connection?.eventId){
+      const previous=store.event;
+      store.event=starterRegistrationPlan(previous,day,changes,mode,openNow,teamChanges,roleChanges);
+      if(writeLocalStore()===false){store.event=previous;throw Error("This device could not save registration.");}
+      return;
+    }
+    if(connection.role!=="organiser")throw Error("Organiser access is required.");
+    const health=GolfSafeCloud.saveHealth(connection.eventId);
+    if(health.conflicts)throw Error("This device has a saved copy that needs review. Use Review Saved Copies on the event before saving here.");
+    if(health.pendingPlans)throw Error("An earlier event-plan update is waiting to upload. Choose Retry Plan Upload, then save again.");
+    const bundle=await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+    const row=bundle?.event,payload=row?.event_data;
+    const rounds=Object.fromEntries((bundle?.scores||[]).filter(score=>+score.day===day)
+      .map(score=>[score.scorer_player_id,score.score_data]));
+    if(store.cloud!==connection||!payload?.event||!["setup","locked"].includes(row.status)||
+      starterRegistrationLocked(day,payload.event,rounds)||starterRegistrationLocked(day,store.event)||
+      starterRegistrationBasis(day,payload.event)!==baseline)
+      throw Error("The published round changed. Refresh Scorer and reopen Player Registration.");
+    const next=starterRegistrationPlan(payload.event,day,changes,mode,openNow,teamChanges,roleChanges);
+    const receipt=await cloudTimeout(AwayCloud.updateEventAtRevision(connection.eventId,{...payload,event:next,players:payload.players?.filter(p=>!withdrawnFromEvent(String(p.id),next))},row.status,row.revision));
+    const accepted=await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+    const verified=accepted?.event?.event_data?.event;
+    if(store.cloud!==connection||!verified||starterOpeningMode(day,verified)!==mode||
+      (openNow&&verified.scoringOpenedEarly?.[key]!==true)||
+      (teamChanges&&JSON.stringify(verified.groupSetup?.[key]?.groups)!==JSON.stringify(next.groupSetup[key].groups))||
+      ((roleChanges.length||next.ambroseRoleOrder==="last")&&Object.entries(next.ambroseRoleAssignments?.[key]||{}).some(([group,roles])=>
+        verified.ambroseRoleAssignments?.[key]?.[group]?.scorerId!==roles.scorerId||
+        verified.ambroseRoleAssignments?.[key]?.[group]?.markerId!==roles.markerId))||changes.some(({id})=>{
+        const actual=verified.starterRegistration?.[key]?.[id],expected=next.starterRegistration[key][id];
+        return actual?.present!==expected.present||actual?.withdrew!==expected.withdrew||actual?.category!==expected.category||actual?.kind!==expected.kind||actual?.value!==expected.value||
+          verified.dailyHandicaps?.[key]?.[id]!==next.dailyHandicaps?.[key]?.[id];
+      }))
+      throw Error("The save could not be confirmed. Refresh Scorer before retrying.");
+    AwayCloud.safeReconcileAcknowledged(connection.eventId,"event",accepted.event.event_data,accepted.event.revision??receipt.revision);
+    connection.restorePublished=true;
+    applyRemoteCloud(accepted);
+    setCloudMessage(openNow?"Scoring is open":"Starter registration saved");
+  }
+  function openStarterRegistration(day) {
+    let event=store.event;
+    const key="day"+day,setup=event.groupSetup?.[key];
+    if(!setup||starterRegistrationLocked(day,event)||(store.cloud?.eventId&&store.cloud.role!=="organiser"))return;
+    let baseline=starterRegistrationBasis(day,event);
+    const originalTeams=starterTeamPositions(event,day);
+    const deferred=deferredStrokeHandicaps(event), ambrose=ambroseIsOn(event,day);
+    let teams=structuredClone(originalTeams),selectedSeat=null,replacement=null;
+    const removedWithdrawals=new Set();
+    let saved=event.starterRegistration?.[key]||{};
+    const edits=new Map(),roleEdits=new Map();
+    const fields = new Map(originalTeams.flatMap(team => team.seats.filter(Boolean)
+      .map(id => [id,starterRegistrationFields(day,id,event,saved[id])])));
+    const present=id=>Boolean(id&&(edits.get(id)?.present??saved[id]?.present));
+    const withdrew=id=>Boolean(id&&(edits.get(id)?.withdrew??saved[id]?.withdrew));
+    const eligibleSeats=team=>team.seats.filter(id=>id&&!withdrew(id));
+    const teamMinimumWarning=(index,count)=>`Team ${index+1} needs at least ${3-count} additional player${count===2?"":"s"}.`;
+    const teamLabel=(team,index)=>team.label?.name||"Group "+(index+1);
+    const manual=()=>$("#starterTeamAction").value==="manual";
+    $("#modalContent").innerHTML=`<h2>${deferred?esc(event.name)+" Player Registration":"Player Registration"}${+event.days>1?` · Day ${day}`:""}</h2>
+      <p>${esc(course(event["course"+day])?.name||"Course")} · ${deferred?"Mark each player Present or Withdrew. Enter their GA under Calculated Hcp or their playing handicap under Stated Hcp.":"Mark each player Present or Withdrew. GA and playing handicap come from player setup. Enter a new GA or a stated handicap only when it needs changing."}</p>
+      <div class="starterRegistrationToolbar"><label>Scoring opens<select id="starterOpening" ${starterOpeningFixed(day,event)?"disabled":""}><option value="automatic">15 mins before tee time</option><option value="organiser">Open by Organiser</option></select></label>
+      <label>Sort by<select id="starterSort"><option value="name">Alphabetical</option><option value="team">Teams</option><option value="hcp">Hcp</option></select></label>
+      <label>Find a player<input id="starterSearch" type="search"></label><div class="starterCount" role="status"><div id="starterPlayerCount"></div><div id="starterFullTeamCount"></div></div></div>
+      <div class="starterShortTeams" role="group" aria-labelledby="starterShortTeamsHeading"><div id="starterShortTeamsHeading">Short teams</div><div class="starterShortTeamControls"><span id="starterShortTeamCount" role="status"></span><button class="soft" id="starterHighlight" type="button" aria-pressed="false">Click to Highlight teams with fewer than 4 players</button>
+      <select id="starterTeamAction" aria-label="Short team action"><option value="">Review only</option>${ambrose?"":`<option value="virtual">Allocate a Virtual Golfer to teams one player short</option>`}<option value="manual">Allow manual team changes</option></select></div></div>
+      <div class="starterImport">
+        <button type="button" class="soft" id="starterImportToggle" aria-expanded="false" aria-controls="starterImportPanel">Import Handicaps</button>
+        <section id="starterImportPanel" aria-label="Import Handicaps" hidden>
+          <p>Use Full Name and Handicap columns on the first sheet. For GA, you can also match by GolfLink.</p>
+          <label>Handicap type<select id="starterImportType"><option value="stated">Playing handicap</option><option value="ga">GA</option></select></label>
+          <label>Choose Excel or CSV file<input id="starterImportFile" type="file" accept=".xlsx,.csv"></label>
+          <label>Or paste from Excel<textarea id="starterImportPaste" rows="4" placeholder="Full Name&#9;Handicap"></textarea></label>
+          <div class="rowBtns"><button type="button" class="soft" id="starterFillHandicaps">Fill matched handicaps</button>
+          <button type="button" class="soft" id="starterClearImport">Clear Cell</button></div>
+        </section>
+        <p id="starterImportStatus" role="status"></p>
+      </div><p id="starterSwapHelp" hidden>Choose Swap beside two checked-in players to exchange them. To fill a vacancy, select a player and choose Move here beside the short team.</p><details id="starterTeamSummary"><summary id="starterTeamHeading">Team check-in</summary><div id="starterTeamCounts" class="groupGrid starterTeamCounts" role="region" aria-labelledby="starterTeamHeading" tabindex="0"></div></details>
+      <details id="starterPlayerSummary"><summary>Player check-in</summary><div class="layoutTable starterTable"><table><thead><tr><th colspan="2" scope="colgroup">Status</th><th class="starterPlayerHeading" rowspan="2">Player</th><th class="starterTeamNumber" rowspan="2">Team</th><th rowspan="2">Sex</th><th rowspan="2">${deferred?`Calculated Hcp<br><small>(Enter GA)</small>`:"GA"}</th><th rowspan="2">Stated Hcp</th><th style="text-align:center" rowspan="2">Playing Hcp</th><th id="starterSwapHeading" rowspan="2" hidden>Team changes</th></tr><tr><th>Present</th><th>Withdrew</th></tr></thead><tbody id="starterRows"></tbody></table></div></details>
+      <p id="starterStatus" role="alert"></p>
+      <div class="rowBtns"><button type="button" class="soft" id="starterSaveHandicaps">Save Handicaps</button>
+      <button class="primary" id="starterSave">Save Registration</button>
+      ${event.locked&&!starterOpeningFixed(day,event)?'<button class="soft" id="starterOpen">Save and Open Scoring</button>':""}
+      <button class="soft" id="starterClose">Close</button>
+      <button type="button" class="soft" id="starterRetryPlan" hidden>Retry Plan Upload</button></div>`;
+    $("#modalShade").classList.add("open");
+    $("#starterOpening").value=starterOpeningMode(day,event);
+    const countTeam=team=>team.seats.filter(present).length;
+    const roleSeats=team=>team.seats.map(id=>id&&!withdrew(id)?id:null);
+    const checkInRoles=(team,index)=>{
+      const groups=event.groupSetup?.[key]?.groups||[];
+      const members=team.seats.filter(Boolean);
+      const groupIndex=groups.findIndex(group=>group.length===members.length&&group.every(id=>members.includes(id)));
+      const assigned={...event.ambroseRoleAssignments?.[key]?.[groupIndex],...roleEdits.get(index)};
+      return resolveAmbroseRoles(roleSeats(team).filter(Boolean),assigned,event.ambroseScoringMode,usesLastAmbroseRoles(event));
+    };
+    if(ambrose)$("#starterTeamSummary").open=true;
+    const handicapPreview=id=>{
+      const initial=fields.get(id),draft=edits.get(id);
+      const change=draft&&starterRegistrationChange(id,draft,initial);
+      const handicap=starterRegistrationHandicap(day,id,change,event,initial);
+      const differentTee=change?.category&&change.category!==eventCourseCategory(day,event,id);
+      const generic=Boolean(initial.generic&&!handicap);
+      const playing=handicap?.playing??(differentTee&&!generic?null:parsePlayingHandicap(initial.playing));
+      return {playing,generic,calculated:Boolean(initial.ga||handicap?.kind==="ga")};
+    };
+    let highlight=false;
+    const updateCount=()=>{
+      if(replacement&&!withdrew(teams[replacement.team].seats[replacement.seat]))replacement=null;
+      const short=teams.filter(team=>countTeam(team)<4).length;
+      $("#starterShortTeamCount").textContent=`${short} team${short===1?" has":"s have"} fewer than 4 players`;
+      const total=teams.flatMap(team=>team.seats).filter(Boolean).length,arrived=teams.reduce((sum,team)=>sum+countTeam(team),0);
+      const full=teams.filter(team=>countTeam(team)===4).length;
+      $("#starterPlayerCount").textContent=`${arrived} of ${total} Players present`;
+      $("#starterFullTeamCount").textContent=`${full} of ${teams.length} teams have 4 checked players`;
+      const teamList=$("#starterTeamCounts"), scrollTop=teamList.scrollTop;
+      teamList.innerHTML=teams.map((team,index)=>{
+        const count=countTeam(team);
+        const members=team.seats.filter(Boolean);
+        const eligible=members.filter(id=>!withdrew(id));
+        const handicaps=new Map(eligible.map(id=>{
+          try { return [id,handicapPreview(id)]; }
+          catch { return [id,{playing:null}]; }
+        }));
+        const values=[...handicaps.values()].map(({playing})=>playing);
+        const total=values.length&&values.every(value=>value!==null)
+          ? formatPlayingHandicap(values.reduce((sum,value)=>sum+value,0)) : "Pending";
+        const attendanceStarted=count>0||eligible.length<members.length;
+        const tooShort=ambrose&&Math.min(eligible.length,attendanceStarted?count:eligible.length)<3;
+        const ambroseHcp=ambrose&&!tooShort?ambroseHandicapForValues(values):null;
+        const shortAmbrose=ambrose&&eligible.length===3&&count===3;
+        const ambroseNotice=shortAmbrose?threePlayerAmbroseNotice(event,day,eligible):null;
+        const vacant=team.seats.findIndex(id=>!present(id));
+        const donor=replacement&&replacement.team!==index&&count===4;
+        const move=manual()&&selectedSeat&&vacant>=0&&selectedSeat.team!==index?`<button type="button" class="soft" data-starter-vacancy="${index}:${vacant}">Move here</button>`:"";
+        const roles=ambrose?checkInRoles(team,index):{};
+        const players=team.seats.map((id,seat)=>{
+          if(!id||(withdrew(id)&&removedWithdrawals.has(id)))return "";
+          const person=eventPlayer(sharedActualId(id,day),day)||{name:eventPlayerName(id,day)};
+          const role=id===roles.scorerId?"Scorer":id===roles.markerId?"Marker":"";
+          return `<div class="groupPlayer">
+            <div class="slotNo">${seat+1}</div>
+            <div class="groupPlayerName">${!present(id)&&!withdrew(id)?`<em>${esc(person.name)}</em> <small>Not checked in</small>`:withdrew(id)?`<s>${esc(person.name)}</s><small>Withdrew</small>`:`<b>${teamPlayerHandicapHtml(person,id,day,handicaps.get(id)?.playing??null,handicaps.get(id)?.generic)}</b>${role?`<small>${role}</small>`:""}`}</div>
+            ${withdrew(id)?`<select data-starter-replace="${index}:${seat}" aria-label="Replace ${esc(person.name)}"><option value="">Replace with</option><option value="none">No one</option><option value="choose" ${replacement?.team===index&&replacement.seat===seat?"selected":""}>Choose</option></select>`:donor&&present(id)?`<button type="button" class="soft" data-starter-donor="${index}:${seat}">Choose me</button>`:""}
+          </div>`;
+        }).join("");
+        const roleControls=ambrose&&roles.scorerId?`<div class="ambroseTeamRoles ${roles.markerId?"":"scorerOnly"}"><label>Scorer<select data-starter-ambrose-role="${index}|scorerId" aria-label="${esc(teamLabel(team,index))} scorer">${ambroseRoleOptions(roleSeats(team),roles.scorerId,day)}</select></label>${roles.markerId?`<label>Checking marker<select data-starter-ambrose-role="${index}|markerId" aria-label="${esc(teamLabel(team,index))} checking marker">${ambroseRoleOptions(roleSeats(team),roles.markerId,day,roles.scorerId)}</select></label>`:""}</div>`:"";
+        const hole=team.slot||team.hole;
+        return `<article class="playingGroup ${(highlight&&count<4)||tooShort?"starterShort":""}">
+          <h4 class="groupTeamTitle">${esc(teamLabel(team,index))}</h4>
+          <div class="groupHead">
+            <div>
+              ${team.label?.name?`<div>Group ${index+1}</div>`:""}
+              ${team.label?.division?`<div>${esc(team.label.division)}</div>`:""}
+              <small>Tee time ${esc(groupTeeTime(day,index,event,setup))}</small>
+              <strong class="groupGaTotal">HCP total: ${esc(total)}</strong>
+              <div>${count}/4 present${members.length<4?" · "+members.length+" planned":""}${ambrose?` <strong> · Team Hcp ${ambroseHcp===null?"—":ambroseHcp<0?"+"+Math.abs(ambroseHcp).toFixed(1):ambroseHcp.toFixed(1)}</strong>`:""}</div>
+            </div>
+            <div class="starterTeamStart">
+              ${hole?`<span class="startOrder">Starting Hole ${esc(hole)}</span>`:""}
+              <label><input type="checkbox" data-starter-team-check-in="${index}" aria-label="Check in ${esc(teamLabel(team,index))}, group ${index+1}"
+                ${eligible.length&&count===eligible.length?"checked":""} ${eligible.length?"":"disabled"}>Check in</label>
+            </div>
+            ${move}
+          </div>
+          ${tooShort
+            ? `<div class="emergencyWarning"><b>${teamMinimumWarning(index,attendanceStarted?count:eligible.length)}</b></div>`
+            : shortAmbrose? `<div class="vpAssignment"><b>${esc(ambroseNotice.heading)}</b><span>${esc(ambroseNotice.detail)}</span></div>`:""}
+          <div class="groupPlayers">${players}</div>
+          ${roleControls}
+        </article>`;
+      }).join("");
+      teamList.scrollTop=scrollTop;
+      teamList.querySelectorAll("[data-starter-team-check-in]").forEach(box=>{
+        const index=+box.dataset.starterTeamCheckIn;
+        const eligible=teams[index].seats.filter(id=>id&&!withdrew(id));
+        box.indeterminate=!box.checked&&eligible.some(present);
+        box.onchange=()=>{
+          for(const id of eligible){
+            const initial=fields.get(id),draft=edits.get(id);
+            if(present(id)===box.checked)continue;
+            edits.set(id,{ga:initial.ga,stated:initial.stated,...draft,present:box.checked});
+          }
+          render();
+          teamList.querySelector(`[data-starter-team-check-in="${index}"]`)?.focus({preventScroll:true});
+        };
+      });
+      $$("[data-starter-ambrose-role]").forEach(select=>select.onchange=()=>{
+        const control=select.dataset.starterAmbroseRole,[index,field]=control.split("|");
+        const team=teams[+index],roles=checkInRoles(team,+index);
+        roleEdits.set(+index,changeAmbroseRole(roles,field,select.value));
+        updateCount();
+        $(`[data-starter-ambrose-role="${control}"]`)?.focus({preventScroll:true});
+      });
+      $$("[data-starter-replace]").forEach(select=>select.onchange=()=>{
+        const [team,seat]=select.dataset.starterReplace.split(":").map(Number);
+        const id=teams[team].seats[seat];
+        replacement=select.value==="choose"?{team,seat}:null;
+        if(select.value==="none")removedWithdrawals.add(id);
+        updateCount();
+      });
+      $$("[data-starter-donor]").forEach(button=>button.onclick=()=>{
+        const [team,seat]=button.dataset.starterDonor.split(":").map(Number);
+        if(!replacement||team===replacement.team||countTeam(teams[team])!==4||!present(teams[team].seats[seat]))return;
+        const withdrawnId=teams[replacement.team].seats[replacement.seat];
+        if(!withdrew(withdrawnId))return;
+        starterSwapSeats(teams,{team,seat},replacement);
+        removedWithdrawals.add(withdrawnId);
+        replacement=null;
+        $("#starterTeamAction").value="manual";
+        render();
+      });
+      $$("[data-starter-vacancy]").forEach(button=>button.onclick=()=>{
+        const [team,seat]=button.dataset.starterVacancy.split(":").map(Number);
+        starterSwapSeats(teams,selectedSeat,{team,seat});
+        selectedSeat=null;
+        render();
+      });
+      $$("[data-starter-row]").forEach(tr=>{
+        const position=tr.dataset.starterTeam;
+        tr.classList.toggle("starterShort",highlight&&countTeam(teams[+position])<4);
+        const swap=tr.querySelector("[data-starter-swap]");
+        if(swap)swap.disabled=!present(swap.dataset.starterSwap);
+      });
+    };
+    const hcpPriority=id=>{
+      try {
+        const {playing,generic}=handicapPreview(id);
+        return generic?1:playing===null?0:2;
+      }catch { return 0; }
+    };
+    const render=()=>{
+      const query=$("#starterSearch").value.trim().toLowerCase(),sort=$("#starterSort").value;
+      const people=teams.flatMap((team,group)=>team.seats.flatMap((id,seat)=>{
+        if(!id)return [];
+        const name=eventPlayerName(id,day),surname=eventPlayer(id,day)?.lastName||name.trim().split(/\s+/).at(-1);
+        return [{id,name,surname,group,seat,team:teamLabel(team,group),priority:sort==="hcp"?hcpPriority(id):0}];
+      }));
+      const visible=people.filter(p=>(p.name+" "+p.team).toLowerCase().includes(query))
+        .sort((a,b)=>(sort==="team"?a.group-b.group:a.priority-b.priority)||a.surname.localeCompare(b.surname,"en-AU")||a.name.localeCompare(b.name,"en-AU"));
+      $("#starterSwapHeading").hidden=!manual();
+      $("#starterSwapHelp").hidden=!manual();
+      $("#starterRows").innerHTML=visible.map(({id,name,group,seat},i)=>{
+        const draft=edits.get(id),old=saved[id];
+        const initial=fields.get(id);
+        const ga=draft?.ga??initial.ga, stated=draft?.stated??initial.stated;
+        const category=draft?.category||eventCourseCategory(day,event,id);
+        const sexCell=`<td><select data-starter-sex aria-label="${esc(name)} sex"><option value="men" ${category==="men"?"selected":""}>M</option><option value="women" ${category==="women"?"selected":""}>F</option></select></td>`;
+        const gaInput=`<input type="text" data-starter-ga maxlength="6" inputmode="decimal" aria-label="${esc(name)} official GA" placeholder="${deferred?"e.g. 18.2":"None"}" value="${esc(ga)}">`;
+        const gaCell=deferred
+          ? `<span class="starterGaEntry">${gaInput}<small data-starter-calculated></small></span>`
+          : gaInput;
+        const statedCell=deferred&&initial.ga?"":
+          `<input type="text" data-starter-hcp maxlength="4" aria-label="${esc(name)} stated handicap" value="${esc(stated)}" ${initial.generic?'class="genericPlanningPlaceholder" placeholder="18"':""}>`;
+        return `<tr data-starter-row="${i}" data-starter-team="${group}"><td class="starterStatusCell"><input type="checkbox" data-starter-present aria-label="${esc(name)} present" ${(draft?.present??old?.present)?"checked":""}></td>
+          <td class="starterStatusCell"><input type="checkbox" data-starter-withdrew aria-label="${esc(name)} withdrew" ${withdrew(id)?"checked":""}></td>
+          <th scope="row">${esc(name)}</th><td class="starterTeamNumber">${group+1}</td>${sexCell}
+          <td>${gaCell}</td><td>${statedCell}</td>
+          <td style="text-align:center"><output>${esc(initial.playing)}${initial.generic?" · Generic":""}</output></td>${manual()?`<td><button type="button" class="soft" data-starter-swap="${esc(id)}">${selectedSeat?.team===group&&selectedSeat.seat===seat?"Selected":"Swap"}</button></td>`:""}</tr>`;
+      }).join("");
+      $$("[data-starter-row]").forEach(tr=>{
+        const {id}=visible[+tr.dataset.starterRow], output=tr.querySelector("output");
+        const presentBox=tr.querySelector("[data-starter-present]"), withdrewBox=tr.querySelector("[data-starter-withdrew]");
+        const ga=tr.querySelector("[data-starter-ga]"),stated=tr.querySelector("[data-starter-hcp]"),sex=tr.querySelector("[data-starter-sex]");
+        const preview=()=>{
+          try{
+            const {playing,generic,calculated:hasGa}=handicapPreview(id);
+            stated?.setCustomValidity("");
+            ga?.setCustomValidity("");
+            if(ga)ga.disabled=Boolean(withdrewBox?.checked);
+            if(stated)stated.disabled=Boolean(withdrewBox?.checked||(deferred&&ga?.value.trim()));
+            const hcp=formatPlayingHandicap(playing);
+            const calculated=tr.querySelector("[data-starter-calculated]");
+            if(calculated)calculated.textContent=ga?.value.trim()&&hasGa ? hcp : "";
+            output.classList.toggle("genericPlanningHcp",Boolean(generic&&!withdrewBox?.checked));
+            output.textContent=withdrewBox?.checked?"—":generic?"18 · Generic":hcp;
+          }catch(error){
+            const field=edits.get(id)?.kind==="ga"?ga:stated;
+            field?.setCustomValidity(error.message);
+            output.classList.remove("genericPlanningHcp");
+            output.textContent=error.message;
+          }
+        };
+        const edit=kind=>{
+          const initial=fields.get(id);
+          edits.set(id,{present:presentBox.checked,ga:ga?.value??initial.ga,stated:stated?.value??initial.stated,kind,
+            ...(withdrewBox?{withdrew:withdrewBox.checked}:{}),...(sex?{category:sex.value}:{})});
+          updateCount();
+          preview();
+        };
+        if(ga)ga.oninput=()=>{
+          if(stated)stated.value=ga.value.trim()?"":fields.get(id).stated;
+          edit("ga");
+        };
+        if(stated){
+          stated.oninput=()=>{if(ga)ga.value=fields.get(id).ga;edit("stated");};
+          stated.onkeydown=event=>{
+            if(event.key!=="Enter"||event.isComposing||event.repeat)return;
+            event.preventDefault();
+            if(!stated.reportValidity())return;
+            const fields=$$("#starterRows [data-starter-hcp]:enabled"), next=fields[fields.indexOf(stated)+1];
+            if(next){next.focus();next.select();}
+          };
+        }
+        if(sex)sex.onchange=()=>edit(edits.get(id)?.kind);
+        presentBox.onchange=()=>{if(presentBox.checked&&withdrewBox)withdrewBox.checked=false;edit(edits.get(id)?.kind);};
+        if(withdrewBox)withdrewBox.onchange=()=>{if(withdrewBox.checked)presentBox.checked=false;edit(edits.get(id)?.kind);};
+        const swap=tr.querySelector("[data-starter-swap]");
+        if(swap)swap.onclick=()=>{
+          const {group:team,seat}=visible[+tr.dataset.starterRow];
+          if(!present(id))return;
+          if(!selectedSeat)selectedSeat={team,seat};
+          else {
+            if(selectedSeat.team!==team||selectedSeat.seat!==seat)starterSwapSeats(teams,selectedSeat,{team,seat});
+            selectedSeat=null;
+          }
+          $("#starterTeamSummary").open=true;
+          render();
+        };
+        preview();
+      });
+      updateCount();
+    };
+    const importPanel=$("#starterImportPanel"),importToggle=$("#starterImportToggle"),
+      importStatus=$("#starterImportStatus"),importFile=$("#starterImportFile"),importPaste=$("#starterImportPaste"),
+      importType=$("#starterImportType"),importButton=$("#starterFillHandicaps");
+    const showImport=open=>{
+      importPanel.hidden=!open;
+      importToggle.setAttribute("aria-expanded",String(open));
+    };
+    importToggle.onclick=()=>showImport(importPanel.hidden);
+    $("#starterClearImport").onclick=()=>{
+      importPaste.value="";
+      importStatus.textContent="";
+      importPaste.focus();
+    };
+    importButton.onclick=async()=>{
+      const file=importFile.files[0],paste=importPaste.value,kind=importType.value;
+      importButton.disabled=true;
+      try {
+        if(file&&paste.trim())throw Error("Choose a file or paste the rows. Clear the other input first.");
+        const text=file?await GolfSpreadsheetImport.readHandicapFile(file):paste;
+        if(!importPanel.isConnected||!$("#modalShade").classList.contains("open")||importFile.files[0]!==file||importPaste.value!==paste||importType.value!==kind)return;
+        if(store.event!==event||starterRegistrationLocked(day,event))throw Error("The round changed. Reopen Player Registration.");
+        const roster=[...fields.keys()].map(id=>({
+          id,name:eventPlayerName(id,day),golfLink:eventPlayer(sharedActualId(id,day),day)?.golfLink,eligible:true,
+        }));
+        const plan=kind==="ga"?GolfSpreadsheetImport.planGa(text,roster,{allowNewOfficialGa:true})
+          :GolfSpreadsheetImport.planDeemedHandicaps(text,roster);
+        if(plan.byOrder)throw Error("Include player names or GolfLink numbers with the GAs.");
+        if(plan.errors?.length)throw Error(plan.errors.join(" "));
+        if(!plan.changes.length)throw Error("No handicaps to fill.");
+        const drafts=plan.changes.map(({id,name,ga,value})=>{
+          const initial=fields.get(id),prior=edits.get(id);
+          if(withdrew(id))throw Error(name+" withdrew. Remove that row from the import.");
+          if(kind==="stated"&&deferred&&(prior?.ga??initial.ga))throw Error(name+" has a GA. Remove that row or import a GA for them.");
+          const input=kind==="ga"?formatGaHandicap(ga):formatPlayingHandicap(value);
+          const draft={ga:prior?.ga??initial.ga,stated:prior?.stated??initial.stated,...prior,kind,
+            [kind]:input,present:present(id),withdrew:false};
+          if(kind==="ga"&&deferred)draft.stated="";
+          try { starterRegistrationHandicap(day,id,starterRegistrationChange(id,draft,initial),event,initial); }
+          catch(error) { throw Error(name+": "+error.message); }
+          return {id,draft};
+        });
+        for(const {id,draft} of drafts)edits.set(id,draft);
+        render();
+        importStatus.textContent=`Filled ${drafts.length} handicaps. Select Save Registration to save them.${plan.skipped?.length?` Skipped ${plan.skipped.length} No Official Handicap rows.`:""}`;
+        importFile.value="";
+        importPaste.value="";
+        showImport(false);
+        importToggle.focus();
+      }catch(error){importStatus.textContent=error.message;}
+      finally{importButton.disabled=false;}
+    };
+    const showPlayerCheckIn=()=>{
+      $("#starterPlayerSummary").open=true;
+      render();
+    };
+    $("#starterSearch").oninput=showPlayerCheckIn;
+    $("#starterSort").onchange=showPlayerCheckIn;
+    $("#starterHighlight").onclick=()=>{
+      highlight=!highlight;
+      $("#starterHighlight").setAttribute("aria-pressed",String(highlight));
+      $("#starterTeamSummary").open=highlight;
+      updateCount();
+      if(highlight)$("#starterTeamCounts .starterShort")?.scrollIntoView({block:"start"});
+    };
+    $("#starterTeamAction").onchange=()=>{
+      if(!manual()&&JSON.stringify(teams)!==JSON.stringify(originalTeams)){
+        if(!confirm("Discard the unsaved team moves?")){
+          $("#starterTeamAction").value="manual";
+          return;
+        }
+        teams=structuredClone(originalTeams);
+        removedWithdrawals.clear();
+        replacement=null;
+      }
+      selectedSeat=null;
+      if($("#starterTeamAction").value)$("#starterTeamSummary").open=true;
+      if(manual())$("#starterSort").value="team";
+      render();
+    };
+    const close=()=>$("#modalShade").classList.remove("open");
+    $("#starterClose").onclick=()=>{
+      if((edits.size||roleEdits.size||$("#starterTeamAction").value||$("#starterOpening").value!==starterOpeningMode(day,event))&&!confirm("Close without saving your registration changes?"))return;
+      close();
+    };
+    const pendingPlan=()=>GolfSafeCloud.storageRecords().find(row=>
+      row.eventId===store.cloud?.eventId&&row.kind==="event"&&row.status==="Waiting to upload");
+    const retry=$("#starterRetryPlan"),status=$("#starterStatus"),controls=$("#modalContent");
+    const updateRetry=()=>{retry.hidden=!pendingPlan();};
+    updateRetry();
+    retry.onclick=async()=>{
+      const pending=pendingPlan();
+      if(!pending){updateRetry();return;}
+      controls.inert=true;
+      status.textContent="Uploading the earlier event plan…";
+      try{
+        const connection=store.cloud;
+        await cloudTimeout(GolfSafeCloud.retryStorageRecord(pending.record));
+        const bundle=await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+        if(store.cloud!==connection||!bundle?.event?.event_data?.event)
+          throw Error("Scorer could not refresh the online event. Keep this window open.");
+        const health=GolfSafeCloud.saveHealth(connection.eventId);
+        if(health.conflicts)throw Error("Use Review Saved Copies on the event to resolve the saved copy.");
+        if(health.pendingPlans)throw Error("An event-plan update is still waiting to upload.");
+        connection.restorePublished=true;
+        applyRemoteCloud(bundle);
+        status.textContent=starterRegistrationBasis(day,store.event)===baseline
+          ?"Event plan uploaded. You can now save."
+          :"Event plan uploaded, and the online round has changed. Review the event before saving these edits.";
+      }catch(error){status.textContent=error.message;}
+      finally{updateRetry();controls.inert=false;}
+    };
+    $("#starterSaveHandicaps").onclick=async()=>{
+      controls.inert=true;
+      status.textContent="Saving handicaps…";
+      try{
+        const changes=[...edits].flatMap(([id,draft])=>{
+          const initial=fields.get(id);
+          const {kind,input,category}=starterRegistrationChange(id,draft,initial);
+          if(!input&&(!category||category===eventCourseCategory(day,event,id)))return [];
+          const change={id,kind,input,category};
+          try{starterRegistrationHandicap(day,id,change,event,initial);}
+          catch(error){throw Error(eventPlayerName(id,day)+": "+error.message);}
+          return [change];
+        });
+        if(!changes.length){status.textContent="No handicap changes to save.";return;}
+        await saveStarterRegistration(day,baseline,changes,starterOpeningMode(day,event),false);
+        event=store.event;
+        baseline=starterRegistrationBasis(day,event);
+        saved=event.starterRegistration?.[key]||{};
+        for(const {id} of changes){
+          const {present,withdrew}=edits.get(id);
+          const initial=starterRegistrationFields(day,id,event,saved[id]);
+          fields.set(id,initial);
+          if(Boolean(present)!==Boolean(saved[id]?.present)||
+             (withdrew!==undefined&&withdrew!==Boolean(saved[id]?.withdrew))){
+            edits.set(id,{ga:initial.ga,stated:initial.stated,present,withdrew});
+          }else edits.delete(id);
+        }
+        renderTeamsPage();
+        render();
+        status.textContent="Handicaps saved. Use Save Registration to save any check-in or team changes.";
+      }catch(error){status.textContent=error.message;}
+      finally{updateRetry();controls.inert=false;}
+    };
+    const save=async openNow=>{
+      const resolved=teams.flatMap(team=>team.seats.filter(Boolean)).every(id=>present(id)||withdrew(id));
+      const attendanceChanged=[...edits].some(([id,draft])=>draft.present!==Boolean(saved[id]?.present)||
+        Boolean(draft.withdrew)!==Boolean(saved[id]?.withdrew));
+      const absent=teams.some(team=>team.seats.some(withdrew));
+      const teamChanges=$("#starterTeamAction").value||(absent&&removedWithdrawals.size)||(resolved&&attendanceChanged&&(absent||event.starterDraw?.[key]))?teams:undefined;
+      const shortTeam=ambrose?teams.findIndex(team=>eligibleSeats(team).length<3||
+        ((teamChanges||team.seats.some(withdrew))&&countTeam(team)<3)):-1;
+      if(shortTeam>=0){
+        const team=teams[shortTeam];
+        const count=teamChanges||team.seats.some(withdrew)?countTeam(team):eligibleSeats(team).length;
+        status.textContent=teamMinimumWarning(shortTeam,count);
+        $("#starterTeamSummary").open=true;
+        return;
+      }
+      if(!resolved&&(teamChanges||openNow)){
+        status.textContent="Mark remaining players Present or Withdrew before finalising teams or opening scoring.";
+        $("#starterPlayerSummary").open=true;
+        return;
+      }
+      if(teamChanges){
+        const missing=teams.flatMap(team=>team.seats).filter(id=>id&&!present(id)).length;
+        if(!confirm(`Publish the revised Day ${day} teams using checked-in players? ${missing} unchecked golfer${missing===1?"":"s"} will be left out.${openNow?" Scoring will also open.":""}`))return;
+      }else if(openNow&&!confirm("Save registration and open all Day "+day+" scorecards now?"))return;
+      controls.inert=true;
+      status.textContent="Saving registration…";
+      try{
+        const changes=[...edits].map(([id,draft])=>{
+          const change=starterRegistrationChange(id,draft,fields.get(id));
+          try{starterRegistrationHandicap(day,id,change,event,fields.get(id));}
+          catch(error){throw Error(eventPlayerName(id,day)+": "+error.message);}
+          return change;
+        });
+        const roleChanges=[...roleEdits.keys()].map(index=>({team:index,...checkInRoles(teams[index],index)}));
+        await saveStarterRegistration(day,baseline,changes,$("#starterOpening").value,openNow,teamChanges,roleChanges);
+        close();
+        renderTeamsPage();renderHome();renderPlayerExperience();
+      }catch(error){status.textContent=error.message;}
+      finally{updateRetry();controls.inert=false;}
+    };
+    $("#starterSave").onclick=()=>save(false);
+    if($("#starterOpen"))$("#starterOpen").onclick=()=>save(true);
+    render();
+  }
+  function eventHandicapRows(event,day) {
+    return dayFieldIds(day,event).filter(id=>id!==NO_PARTNER_ID).map(id=>{
+      const category=eventCourseCategory(day,event,id), tee=selectedEventTee(day,event,category);
+      const ga=eventGaHandicap(sharedActualId(id,day,event),event);
+      const generic=event.teeHandicapSources?.["day"+day]?.[tee]?.[id]==="generic";
+      return {id,category,tee,ga,generic,previous:playerDailyHandicap(id,day)??"",name:eventPlayerName(id,day)};
+    });
+  }
+  function eventHandicapTitle(event,day,title) {
+    return +event.days>1 ? "Day "+day+" "+title : title;
+  }
+  function openDailyHandicapMenu(day) {
+    const event=store.event;
+    if(!event || dailyHandicapLocked(day,event) || (store.cloud?.eventId && store.cloud.role!=="organiser"))return;
+    $("#modalContent").innerHTML = '<h2>Daily Hcp</h2><div class="rowBtns"><button type="button" class="soft" id="changeExistingHcp">Change Existing Hcp</button><button type="button" class="soft" id="enterMissingHcp">Enter Missing Hcp</button><button type="button" class="soft" id="closeDailyHcp">Cancel</button></div>';
+    $("#modalShade").classList.add("open");
+    $("#changeExistingHcp").onclick=()=>openDailyHandicapOverride(day);
+    $("#enterMissingHcp").onclick=()=>openMissingHandicapPlayers(day);
+    $("#closeDailyHcp").onclick=()=>$("#modalShade").classList.remove("open");
+  }
+  function missingHandicapPlan(event,day,courseId,changes,lockedRounds=new Set()) {
+    const plan=structuredClone(event);
+    for(const row of changes) {
+      checkEventHandicapRow(event,day,courseId,row);
+      const {id,category,kind,value,playing}=row;
+      const actual=sharedActualId(id,day,event);
+      if(kind==="ga") {
+        (plan.gaHandicaps ||= {})[actual]=value;
+        delete plan.proposedHandicaps?.[actual];
+        delete plan.strokeSuppliedHandicaps?.[id];
+        delete plan.deemedHandicapDraft?.[actual];
+      }
+      for(const round of kind==="ga"?eventDays(event):[day]) {
+        if(lockedRounds.has(round) || dailyHandicapLocked(round,event) || !dayFieldIds(round,event).includes(id) ||
+            (round!==day && sharedActualId(id,round,event)!==actual))continue;
+        const key="day"+round, roundCategory=round===day?category:eventCourseCategory(round,event,id);
+        const selected=selectedEventTee(round,event,roundCategory);
+        const maps=((plan.teeHandicaps ||= {})[key] ||= {}), sources=((plan.teeHandicapSources ||= {})[key] ||= {});
+        const tees=kind==="ga"?new Set([selected,...enabledEventTeesForCategory(event,round,roundCategory)]):[selected];
+        for(const tee of tees) {
+          if(kind==="ga" && sources[tee]?.[id]==="club-confirmed" && event.starterRegistration?.[key]?.[id]?.kind!=="stated")continue;
+          const handicap=kind==="stated"?playing:calculateDailyHandicap(value,teeRatingForDailyHandicap(round,tee,event,roundCategory),roundCategory);
+          if(handicap==null)continue;
+          (maps[tee] ||= {})[id]=handicap;
+          (sources[tee] ||= {})[id]=kind==="ga"?"calculated":"late-stated";
+          if(tee===selected)((plan.dailyHandicaps ||= {})[key] ||= {})[id]=handicap;
+        }
+        const saved=((plan.starterRegistration ||= {})[key] ||= {});
+        saved[id]={...saved[id],kind,value};
+      }
+    }
+    return plan;
+  }
+  function openCourseHandicapReview(id) {
+    const [category,tee]=(Object.keys(store.courseHandicapReviews?.[id]?.tees||{})[0]||"men|middle").split("|");
+    courseDetail(id,tee,category);
+  }
+  async function saveEventHandicapChanges(event,day,changes,calculate,clubCorrection=false) {
+    const key="day"+day, courseId=String(event["course"+day]), connection=store.cloud;
+    const check=()=>store.event===event && store.cloud===connection && !dailyHandicapLocked(day,event);
+    if(!check())throw Error("The round changed or scoring has started. Reopen Daily Hcp.");
+    let next, accepted;
+    let receipt;
+    if(connection?.eventId) {
+      if(connection.role!=="organiser")throw Error("Organiser access is required.");
+      const health=GolfSafeCloud.saveHealth(connection.eventId);
+      if(health.pendingPlans || health.conflicts)throw Error("Sync or review the saved event plan before changing handicaps.");
+      const bundle=await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+      const row=bundle?.event, payload=row?.event_data;
+      const remote=payload?.event;
+      const roundsFor=round=>Object.fromEntries((bundle?.scores||[]).filter(score=>+score.day===round).map(score=>[score.scorer_player_id,score.score_data]));
+      if(!["setup","locked"].includes(row?.status) || !remote || !check() ||
+          remote.courseLayouts?.[key]?.revision!==event.courseLayouts?.[key]?.revision || dailyHandicapLocked(day,remote,roundsFor(day)))
+        throw Error("The round changed or scoring has started. Reopen Daily Hcp.");
+      const lockedRounds=new Set(eventDays(event).filter(round=>round!==day &&
+        (dailyHandicapLocked(round,event)||dailyHandicapLocked(round,remote,roundsFor(round)))));
+      next=calculate(remote,day,courseId,changes,lockedRounds);
+      receipt=await cloudTimeout(AwayCloud.updateEventAtRevision(connection.eventId,{...payload,event:next},row.status,row.revision));
+      accepted=await cloudTimeout(AwayCloud.loadAcceptedEvent(connection.eventId));
+      const saved=accepted?.event?.event_data?.event;
+      if(store.cloud!==connection || !saved || !changes.every(({id,tee,kind,value})=>
+        saved.teeHandicaps?.[key]?.[tee]?.[id]===next.teeHandicaps?.[key]?.[tee]?.[id] &&
+        saved.dailyHandicaps?.[key]?.[id]===next.dailyHandicaps?.[key]?.[id] &&
+        saved.teeHandicapSources?.[key]?.[tee]?.[id]===next.teeHandicapSources?.[key]?.[tee]?.[id] &&
+        (!kind || (saved.starterRegistration?.[key]?.[id]?.kind===kind && saved.starterRegistration[key][id].value===value))))
+        throw Error("The save could not be confirmed. Refresh before retrying.");
+    } else next=calculate(event,day,courseId,changes);
+    const previousReviews=store.courseHandicapReviews;
+    if(clubCorrection && next.courseHandicapReviewSignals?.[courseId]) {
+      const flagged=changes.filter(row=>clubHandicapReviewApplies(event,day,row));
+      if(flagged.length) {
+        store.courseHandicapReviews={...previousReviews,[courseId]:{
+          workspaceId:event.workspaceId, tees:{...previousReviews?.[courseId]?.tees,...Object.fromEntries(flagged.map(row=>[row.category+"|"+row.tee,true]))}
+        }};
+      }
+    }
+    if(accepted) {
+      AwayCloud.safeReconcileAcknowledged(connection.eventId,"event",accepted.event.event_data,accepted.event.revision??receipt.revision);
+      connection.restorePublished=true;
+      applyRemoteCloud(accepted);
+      if(writeLocalStore()===false)throw Error("Handicaps were saved online. This device could not save its course review record.");
+      setCloudMessage("Daily handicaps saved");
+    } else {
+      store.event=next;
+      if(persistStore()===false) {
+        store.event=event;
+        store.courseHandicapReviews=previousReviews;
+        captureCurrentEvent();
+        throw Error("This device could not save the handicaps.");
+      }
+    }
+  }
+  function openMissingHandicapPlayers(day) {
+    const event=store.event, returnPage=$(".page.active")?.id||"home";
+    const rows=eventHandicapRows(event,day).sort((a,b)=>a.name.localeCompare(b.name));
+    const host=$("#eventHandicapPlayersPage");
+    const categoryRows=category=>rows.filter(row=>row.category===category);
+    $("#modalShade").classList.remove("open");
+    host.innerHTML=`<div class="pageHead"><h2>Players · ${eventHandicapTitle(event,day,"Enter Missing Hcp")}</h2><button class="soft" id="backFromMissingHcp">Back</button></div>
+      <div class="card"><p>Enter an official GA to calculate the playing handicap, or enter the supplied playing handicap for the tee shown. Enter +2 for a plus-two handicap.</p>
+      <details><summary>Paste Hcps from Excel</summary><label>Handicap type<select id="lateHcpPasteType"><option value="playing">Playing handicap</option><option value="ga">Official GA</option></select></label>
+      <label>Full Name and Handicap<textarea id="lateHcpPaste" rows="4" placeholder="Full Name&#9;Handicap"></textarea></label>
+      <button type="button" class="soft" id="fillLateHcps">Fill matched handicaps</button><p id="latePasteStatus" role="status"></p></details>
+      ${["men","women"].map(category=>`<h3>${category==="men"?"Men":"Women"}</h3>${categoryRows(category).length?`<div class="layoutTable"><table class="eventHandicapTable"><thead><tr><th scope="col">Player</th><th scope="col">Playing tee</th><th scope="col">Current Hcp</th><th scope="col">Official GA</th><th scope="col">Playing Hcp</th></tr></thead><tbody>${categoryRows(category).map((row,i)=>`<tr><th scope="row">${esc(row.name)}</th><td>${esc(teeMarkerColour(row.tee,course(event["course"+day]),category))}</td><td>${esc(formatPlayingHandicap(row.previous)||"—")}${row.generic?" · Generic":""}</td>
+      <td><input data-late-ga="${category}-${i}" aria-label="${esc(row.name)} official GA" maxlength="5"></td><td><input data-late-playing="${category}-${i}" aria-label="${esc(row.name)} playing handicap" maxlength="3" ${row.previous===""||row.generic?"":"disabled"}></td></tr>`).join("")}</tbody></table></div>`:"<p>No players in this category.</p>"}`).join("")}
+      <p id="missingHcpStatus" role="alert"></p><div class="rowBtns"><button class="primary" id="saveMissingHcp">Save Hcps</button></div></div>`;
+    nav("eventHandicapPlayersPage");
+    $("#backFromMissingHcp").onclick=()=>nav(returnPage);
+    $("#fillLateHcps").onclick=()=>{
+      const status=$("#latePasteStatus"), ga=$("#lateHcpPasteType").value==="ga", text=$("#lateHcpPaste").value;
+      const roster=rows.map(row=>({...row,golfLink:eventPlayer(row.id,day)?.golfLink,eligible:true}));
+      try {
+        const plan=ga?GolfSpreadsheetImport.planGa(text,roster,{allowNewOfficialGa:true}):GolfSpreadsheetImport.planDeemedHandicaps(text,roster);
+        if(plan.byOrder)throw Error("Include player names or GolfLink numbers with the GAs.");
+        if(plan.errors?.length)throw Error(plan.errors.join(" "));
+        const matched=plan.changes.map(change=>{
+          const row=rows.find(player=>player.id===change.id);
+          const index=categoryRows(row.category).indexOf(row), key=row.category+"-"+index;
+          const selected=$(ga?`[data-late-ga="${key}"]`:`[data-late-playing="${key}"]`);
+          const other=$(ga?`[data-late-playing="${key}"]`:`[data-late-ga="${key}"]`);
+          if(selected.disabled)throw Error(row.name+" already has a playing handicap. Use Change Existing Hcp to correct it.");
+          const value=(ga?formatGaHandicap(change.ga):formatPlayingHandicap(change.value));
+          starterHandicap(day,row.id,ga?"ga":"stated",value,event,row.category);
+          return {selected,other,value};
+        });
+        if(!matched.length)throw Error("No handicaps to fill.");
+        for(const {selected,other,value} of matched){selected.value=value;other.value="";}
+        status.textContent="Filled "+matched.length+" handicaps. Select Save Hcps to apply them.";
+      }catch(error){status.textContent=error.message;}
+    };
+    $("#saveMissingHcp").onclick=async()=>{
+      const button=$("#saveMissingHcp"), status=$("#missingHcpStatus");
+      button.disabled=true;
+      try {
+        const changes=["men","women"].flatMap(category=>categoryRows(category).flatMap((row,i)=>{
+          const ga=$(`[data-late-ga="${category}-${i}"]`).value.trim(), stated=$(`[data-late-playing="${category}-${i}"]`).value.trim();
+          if(!ga && !stated)return [];
+          if(ga && stated)throw Error(row.name+": enter either GA or playing handicap.");
+          try {return [{...row,...starterHandicap(day,row.id,ga?"ga":"stated",ga||stated,event,category),ga:row.ga}];}
+          catch(error){throw Error(row.name+": "+error.message);}
+        }));
+        if(!changes.length)throw Error("Enter at least one handicap.");
+        await saveEventHandicapChanges(event,day,changes,missingHandicapPlan);
+        renderHome(); renderPlayerExperience(); renderLeaderboard();
+        nav(returnPage);
+      }catch(error){status.textContent=error.message;}
+      finally{button.disabled=false;}
+    };
+  }
+  function openDailyHandicapOverride(day) {
+    const event=store.event;
+    if(!event || dailyHandicapLocked(day,event) || (store.cloud?.eventId && store.cloud.role!=="organiser"))return;
+    const courseId=String(event["course"+day]), key="day"+day;
+    const rows=eventHandicapRows(event,day).filter(row=>row.previous!==""&&!row.generic);
+    $("#modalContent").innerHTML=`<h2>${eventHandicapTitle(event,day,"Daily Handicaps")}</h2>
+      <p>${esc(course(courseId)?.name||"Course")}</p>
+      <p>Enter the pro-shop handicap for the tee shown. Leave a field blank to keep the current figure. Enter +2 for a plus-two handicap. Changing a GA-calculated handicap flags the course for review before another event.</p>
+      ${rows.length?`<div class="layoutTable"><table><thead><tr><th scope="col">Player</th><th scope="col">GA</th><th scope="col">Playing tee</th><th scope="col">Current</th><th scope="col">Club handicap</th></tr></thead><tbody>
+      ${rows.map(({id,category,tee,previous,ga,name})=>`<tr><th scope="row">${esc(name)}</th><td>${ga===""||ga==null?"—":esc(formatGaHandicap(ga))}</td>
+      <td>${esc(teeMarkerColour(tee,course(courseId),category))}</td><td>${esc(formatPlayingHandicap(previous))}${event.teeHandicapSources?.[key]?.[tee]?.[id]==="club-confirmed"?" · Club confirmed":""}</td>
+      <td><input data-club-handicap maxlength="3" aria-label="${esc(name)} club handicap"></td></tr>`).join("")}</tbody></table></div>`:"<p>No existing handicaps to change for this round.</p>"}
+      <p id="clubHandicapStatus" role="alert"></p><div class="rowBtns"><button class="soft" id="cancelClubHandicap">Back</button><button class="primary" id="saveClubHandicap" ${rows.length?"":"disabled"}>Save Daily Handicaps</button></div>`;
+    $("#modalShade").classList.add("open");
+    const button=$("#saveClubHandicap"), back=$("#cancelClubHandicap"), status=$("#clubHandicapStatus"), fields=$$("[data-club-handicap]");
+    back.onclick=()=>openDailyHandicapMenu(day);
+    button.onclick=async()=>{
+      button.disabled=back.disabled=true;
+      status.textContent="";
+      try {
+        const changes=rows.flatMap((row,index)=>{
+          const input=fields[index].value.trim();
+          if(!input)return [];
+          const {value}=starterHandicap(day,row.id,"stated",input,event,row.category);
+          return value===row.previous?[]:[{...row,value}];
+        });
+        if(!changes.length)throw Error("Enter at least one changed club handicap.");
+        await saveEventHandicapChanges(event,day,changes,clubHandicapPlan,true);
+        $("#modalShade").classList.remove("open");
+        renderHome(); renderTeamsPage(); renderPlayerExperience(); renderLeaderboard();
+      }catch(error){status.textContent=error.message;}
+      finally{button.disabled=back.disabled=false;}
     };
   }
   function openFutureRoundEditor() {
@@ -12090,7 +13066,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     try {
       localStorage.setItem(
         PRE_DEVICE_CLEAR_BACKUP_KEY,
-        JSON.stringify(expiringSafetyBackup(organiserBackupPayload())),
+        JSON.stringify(organiserBackupPayload()),
       );
       closeCloudConnection();
       await releaseRoundWakeLock();
@@ -12143,7 +13119,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   async function clearPreviousTestEvents() {
     if (
       !confirm(
-        "Clear ALL previous test events?\n\nOnly published events with TEST in their event name will be archived. Genuine events will remain untouched. Connected test phones and tablets will be disconnected and local test scores will be removed. Players, courses and scorecards will remain.",
+        "Clear ALL previous test events?\n\nThis will archive every published event from this organiser, disconnect the current test on phones and tablets and remove local event scores. Players, courses and scorecards will remain.",
       )
     )
       return;
@@ -12217,24 +13193,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       "Event cancelled. It remains available as a record until you choose to delete it.",
     );
   }
-  async function deleteTestEventPermanently(event=store.event,connection=store.cloud) {
-    if(isPlayerDevice()||isSpectatorDevice()||isGuestOrganiser())return alert("Open this TEST event on the original organiser's device to delete it permanently.");
-    const liveId=connection?.eventId||event.cloudEventId||event.pastCloudEventId||event.awardedResults?.eventId;
-    const confirmation=prompt(`Permanently erase ${event.name}? All of this event's plans, scores, results and saved copies will be deleted. Shared players and courses stay. Offline devices clear their copies when they reconnect with this update. Type the exact event name to confirm:`);
-    if(confirmation===null)return;if(confirmation!==event.name)return alert("The name did not match. Nothing was deleted.");
-    const button=$("#deleteCurrentEvent");if(button)button.disabled=true;
-    try{
-      let result={};
-      if(!liveId&&(event.joinCode||event.publishedAt||event.previewPublishedAt||event.finalUpdateAt))throw Error("Open this published TEST event online first so its cloud identity can be verified.");
-      if(liveId){if(!navigator.onLine)throw Error("Reconnect to delete every online copy of this TEST event.");result=await AwayCloud.deleteTestEvent(liveId,confirmation);}
-      closeCloudConnection();
-      const cleared=window.AwayTestPurge.purge({name:event.name,liveId,workspaceId:event.workspaceId||event.id,publicationId:event.publicationId,ids:result.ids});
-      if(cleared.protected)throw Error("The local event identity could not be verified.");
-      location.reload();
-    }catch(error){if(button)button.disabled=false;alert("TEST event deletion did not complete. "+(error.message||error));}
-  }
   async function deleteCurrentEvent() {
-    if(window.AwayTestPurge?.isTest(store.event?.name))return deleteTestEventPermanently();
     if (
       !confirm(
         `Permanently delete ${store.event?.name || "this event"} from this device?\n\nPlayers and courses will remain. This event setup and its locally stored scores will be removed.`,
@@ -12279,7 +13238,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     renderPlayerExperience();
     renderLeaderboard();
     nav("home");
-    endScorecardUpdateProtection();
     alert(nextWorkspaceEvent ? "Event deleted. Your next event is now current." : "Event deleted. Away Golf is ready for a new event.");
   }
   $("#eventOptions").onclick = openEventOptions;
@@ -12290,40 +13248,810 @@ function estimateEventGa(handicap, rating, category, calculate) {
   $("#ownerAccount").onclick = openOwnerAccount;
   $("#guestOrganiserAccess").onclick = openGuestOrganiserAccess;
 
-  let developmentTestToolsPromise = null;
-  async function openTestEventTools() {
-    if (window.AWAY_MATCHPLAY_RELEASE === true) return;
-    try {
-      if (!developmentTestToolsPromise) {
-        developmentTestToolsPromise = new Promise((resolve, reject) => {
-          const script = document.createElement("script");
-          script.src = "development-tests.js?v=15.97.04";
-          script.async = true;
-          script.onload = () => {
-            try {
-              if (!window.AwayGolfDevelopmentTests?.create)
-                throw new Error("Development test tools did not initialise.");
-              resolve(window.AwayGolfDevelopmentTests);
-            } catch (error) { reject(error); }
-          };
-          script.onerror = () => reject(new Error("Development test tools could not be downloaded."));
-          document.head.appendChild(script);
-        });
+  const OATLANDS_TEST_IDS = [
+    "p42",
+    "p11",
+    "p27",
+    "p6",
+    "p2",
+    "p17",
+    "p49",
+    "p1",
+  ];
+  const OATLANDS_SIXTEEN_IDS = [
+    ...OATLANDS_TEST_IDS,
+    "p3",
+    "p4",
+    "p5",
+    "p7",
+    "p8",
+    "p9",
+    "p12",
+    "p13",
+  ];
+  const OATLANDS_TEST_GROSS = {
+    day1: {
+      p42: [6, 4, 5, 7, 4, 7, 4, 6, 7, 5, 6, 6, 4, 7, 6, 6, 6, 5],
+      p11: [5, 5, 6, 7, 5, 5, 4, 7, 6, 5, 4, 4, 3, 6, 5, 6, 5, 6],
+      p27: [6, 4, 6, 5, 5, 5, 3, 5, 7, 4, 6, 5, 4, 8, 4, 7, 7, 5],
+      p6: [5, 4, 4, 5, 4, 5, 4, 5, 6, 6, 5, 7, 3, 8, 5, 5, 6, 6],
+      p2: [6, 3, 5, 7, 6, 6, 3, 7, 8, 5, 5, 6, 4, 8, 6, 7, 5, 6],
+      p17: [7, 4, 6, 6, 3, 7, 3, 5, 6, 4, 5, 5, 3, 8, 5, 6, 4, 6],
+      p49: [4, 3, 5, 4, 4, 4, 3, 4, 6, 6, 4, 6, 3, 5, 4, 6, 5, 5],
+      p1: [4, 3, 6, 6, 4, 4, 3, 4, 7, 3, 4, 5, 4, 4, 6, 5, 4, 4],
+    },
+    day2: {
+      p42: [6, 5, 7, 6, 6, 6, 4, 5, 6, 4, 5, 7, 5, 6, 7, 6, 6, 6],
+      p11: [5, 4, 6, 5, 4, 5, 4, 7, 5, 6, 5, 5, 4, 8, 6, 6, 7, 6],
+      p27: [4, 4, 5, 4, 4, 6, 3, 4, 8, 4, 5, 6, 5, 5, 7, 6, 6, 7],
+      p6: [7, 5, 5, 5, 5, 5, 4, 6, 6, 4, 5, 5, 4, 7, 7, 6, 5, 7],
+      p2: [6, 4, 6, 5, 5, 6, 3, 5, 4, 3, 5, 6, 7, 6, 5, 6, 3, 5],
+      p17: [4, 3, 6, 6, 4, 4, 3, 4, 7, 3, 4, 5, 4, 4, 6, 5, 4, 4],
+      p49: [5, 4, 5, 4, 5, 6, 3, 4, 7, 4, 5, 6, 4, 6, 6, 5, 6, 6],
+      p1: [6, 4, 5, 6, 4, 5, 4, 6, 7, 4, 6, 5, 4, 7, 5, 7, 6, 5],
+    },
+  };
+  const OATLANDS_TEST_HCP = {
+    day1: {
+      p42: 28,
+      p11: 19,
+      p27: 26,
+      p6: 17,
+      p2: 22,
+      p17: 17,
+      p49: 5,
+      p1: 10,
+    },
+    day2: {
+      p42: 28,
+      p11: 18,
+      p27: 21,
+      p6: 16,
+      p2: 14,
+      p17: 10,
+      p49: 17,
+      p1: 22,
+    },
+  };
+  Object.assign(OATLANDS_TEST_HCP.day1, {
+    p3: 15,
+    p4: 12,
+    p5: 23,
+    p7: 18,
+    p8: 20,
+    p9: 11,
+    p12: 16,
+    p13: 25,
+  });
+  Object.assign(OATLANDS_TEST_HCP.day2, {
+    p3: 15,
+    p4: 12,
+    p5: 23,
+    p7: 18,
+    p8: 20,
+    p9: 11,
+    p12: 16,
+    p13: 25,
+  });
+  const OATLANDS_EXTRA_BASE = {
+    p3: "p1",
+    p4: "p49",
+    p5: "p42",
+    p7: "p11",
+    p8: "p27",
+    p9: "p6",
+    p12: "p2",
+    p13: "p17",
+  };
+  function testGross(day, id) {
+    const key = "day" + day;
+    if (OATLANDS_TEST_GROSS[key][id]) return OATLANDS_TEST_GROSS[key][id];
+    const base = OATLANDS_TEST_GROSS[key][OATLANDS_EXTRA_BASE[id]],
+      seed = OATLANDS_SIXTEEN_IDS.indexOf(id);
+    return base.map((g, i) =>
+      Math.max(
+        2,
+        g + ((i + seed * 2) % 7 === 0 ? 1 : (i + seed) % 11 === 0 ? -1 : 0),
+      ),
+    );
+  }
+  function testCourse() {
+    return (
+      store.courses.find((c) => c.id === "test-oatlands-full-rounds") ||
+      store.courses.find((c) => /oatlands/i.test(c.name)) ||
+      store.courses[0]
+    );
+  }
+  function installTestCourse() {
+    if (store.courses.some((c) => c.id === "test-oatlands-full-rounds")) return;
+    const source = testCourse(),
+      base = JSON.parse(JSON.stringify(source)),
+      v = version(base) || {};
+    base.id = "test-oatlands-full-rounds";
+    base.name = "Oatlands GC — Test Card";
+    base.available = true;
+    base.versions = [
+      {
+        ...v,
+        id: "test-oatlands-full-rounds-v1",
+        par: [4, 3, 4, 4, 3, 4, 3, 4, 5, 3, 4, 4, 3, 5, 4, 5, 4, 4],
+      },
+    ];
+    base.activeVersionId = "test-oatlands-full-rounds-v1";
+    store.courses.push(base);
+  }
+  function testPutts(gross, par, points, hole, seed) {
+    if (points >= 3 || gross <= par) return 1;
+    if (points === 0 || gross >= par + 3) return 3;
+    return gross >= par + 2 && (hole + seed) % 4 === 0 ? 3 : 2;
+  }
+  function makeTestDayScoring(day, groups) {
+    const key = "day" + day,
+      c = testCourse(),
+      v = version(c) || {},
+      scores = {},
+      hcp = OATLANDS_TEST_HCP[key],
+      ids = groups.flat().filter((id) => id !== NO_PARTNER_ID);
+    ids.forEach((id) => (scores[id] = {}));
+    const partner = {};
+    groups.forEach((g) => {
+      for (let i = 0; i < g.length; i += 2) {
+        partner[g[i]] = g[i + 1];
+        partner[g[i + 1]] = g[i];
       }
-      const factory = await developmentTestToolsPromise;
-      // Build a fresh adapter each time so a backup/import that replaced the
-      // in-memory store cannot leave development tools holding an older store.
-      factory.create({
-        store, $, $$, NO_PARTNER_ID, version, stablefordPoints, player,
-        writeLocalStore, renderHome, nav, closeCloudConnection,
-        renderCoursesAdmin, watchCloudEvent, syncCloudNow, course,
-        dayFieldIds, playerDailyHandicap, stablefordStrokeCount,
-        renderLeaderboard, renderPlayerExperience,
-      }).open();
-    } catch (error) {
-      developmentTestToolsPromise = null;
-      alert("Testing Tools could not open. " + (error.message || error));
+    });
+    ids.forEach((id, seed) => {
+      const gross = testGross(day, id);
+      for (let h = 1; h <= 18; h++) {
+        const g = gross[h - 1],
+          par = +(
+            v.par?.[h - 1] ||
+            [4, 3, 4, 4, 3, 4, 3, 4, 5, 3, 4, 4, 3, 5, 4, 5, 4, 4][h - 1]
+          ),
+          pts = stablefordPoints(g, par, v.index?.[h - 1] ?? "", hcp[id]),
+          putts = testPutts(g, par, pts, h, seed);
+        scores[id][h] = {
+          self: { playerId: id, gross: g, putts },
+          official: {
+            playerId: partner[id],
+            gross: testGross(day, partner[id])[h - 1],
+            putts: 0,
+          },
+          ntp: {},
+        };
+      }
+      scores[id]._meta = {
+        finalisedAt: `2026-08-${day === 1 ? "08" : "09"}T08:00:00.000Z`,
+      };
+    });
+    // The marker's official putts must match the marked player's self putts.
+    ids.forEach((id) => {
+      for (let h = 1; h <= 18; h++)
+        scores[id][h].official.putts = scores[partner[id]][h].self.putts;
+    });
+    const ntps =
+      day === 1 && store.event?.ntpJackpot
+        ? []
+        : day === 1
+        ? [
+            {
+              hole: 2,
+              winner: "p42",
+              scorer: "p11",
+              at: "2026-08-08T09:24:00+10:00",
+            },
+            {
+              hole: 2,
+              winner: "p27",
+              scorer: "p6",
+              at: "2026-08-08T10:15:00+10:00",
+            },
+            {
+              hole: 2,
+              winner: "p2",
+              scorer: "p17",
+              at: "2026-08-08T11:02:00+10:00",
+            },
+          ]
+        : [
+            {
+              hole: 5,
+              winner: "p42",
+              scorer: "p27",
+              at: "2026-08-09T09:18:00+10:00",
+            },
+            {
+              hole: 5,
+              winner: "p27",
+              scorer: "p2",
+              at: "2026-08-09T10:41:00+10:00",
+            },
+            {
+              hole: 10,
+              winner: "p6",
+              scorer: "p17",
+              at: "2026-08-09T09:46:00+10:00",
+            },
+            {
+              hole: 10,
+              winner: "p11",
+              scorer: "p1",
+              at: "2026-08-09T11:07:00+10:00",
+            },
+          ];
+    ntps.forEach((n) => {
+      scores[n.scorer][n.hole].ntp = {
+        entrantId: n.winner,
+        confirmedAt: n.at,
+        locked: true,
+      };
+    });
+    return scores;
+  }
+  function buildOatlandsTestEvent() {
+    const c = testCourse(),
+      d1 = [
+        ["p42", "p11", "p27", "p6"],
+        ["p2", "p17", "p49", "p1"],
+      ],
+      d2 = [
+        ["p42", "p27", "p2", "p49"],
+        ["p11", "p6", "p17", "p1"],
+      ];
+    return {
+      name: "TEST — Oatlands Two-Day Championship",
+      date: "2026-08-08",
+      days: 2,
+      testMode: true,
+      status: "locked",
+      locked: true,
+      lockedAt: new Date().toISOString(),
+      startMethod: "single",
+      startMethods: { day1: "single", day2: "single" },
+      startHoles: { day1: [1], day2: [13] },
+      course1: c.id,
+      course2: c.id,
+      fieldSize: 8,
+      confirmed: [...OATLANDS_TEST_IDS],
+      dayFields: { day1: [...OATLANDS_TEST_IDS], day2: [...OATLANDS_TEST_IDS] },
+      dayAvailability: Object.fromEntries(
+        OATLANDS_TEST_IDS.map((id) => [id, { 1: true, 2: true }]),
+      ),
+      competitions: [
+        "combined",
+        "fourball",
+        "teamPutts",
+        "best3of4",
+        "par3",
+        "ntp",
+        "scratch",
+        "eclectic",
+      ],
+      singleStablefordFormat: "aggregate",
+      puttingFormat: "team",
+      par3Format: "aggregate",
+      ntpDay2Count: 2,
+      ntpJackpot: true,
+      ntpSelections: { day1: [2], day2: [5, 10] },
+      benefits: {
+        combined: { balls: 3, plus: true },
+        fourball: { balls: 3 },
+        teamPutts: { balls: 2 },
+        best3of4: { mode: "lottery", contribution: 10 },
+        par3: { balls: 2 },
+        ntp: { balls: 4 },
+        scratch: { balls: 3 },
+        eclectic: { balls: 3 },
+      },
+      specialRules:
+        "TEST EVENT — scores are based on genuine Oatlands rounds. Missing historical scores and putts have been completed with realistic test values.",
+      dailyHandicaps: JSON.parse(JSON.stringify(OATLANDS_TEST_HCP)),
+      groupSetup: {
+        day1: { groups: d1, starts: [1, 1], saved: true },
+        day2: { groups: d2, starts: [13, 13], saved: true },
+      },
+      roundFinalised: { day1: {}, day2: {} },
+      scoring: { day1: {}, day2: {} },
+      liveControlDay: 1,
+      leaderboardView: "summary",
+    };
+  }
+  function buildOatlandsOneDayTestEvent() {
+    const e = buildOatlandsTestEvent();
+    e.name = "TEST — Oatlands One-Day Championship";
+    e.days = 1;
+    e.testKind = "oneDay";
+    e.competitions = [
+      "single",
+      "fourball",
+      "teamPutts",
+      "best3of4",
+      "par3",
+      "ntp",
+      "scratch",
+    ];
+    e.benefits = {
+      single: { balls: 3, plus: true },
+      fourball: { balls: 3 },
+      teamPutts: { balls: 2 },
+      best3of4: { mode: "lottery", contribution: 10 },
+      par3: { balls: 2 },
+      ntp: { balls: 2 },
+      scratch: { balls: 3 },
+    };
+    e.par3Format = "daily";
+    e.ntpSelections = { day1: [2] };
+    e.groupSetup = { day1: e.groupSetup.day1 };
+    e.dayFields = { day1: [...OATLANDS_TEST_IDS] };
+    e.scoring = { day1: {} };
+    e.roundFinalised = { day1: {} };
+    e.liveControlDay = 1;
+    e.leaderboardView = "summary";
+    delete e.course2;
+    delete e.singleStablefordFormat;
+    return e;
+  }
+  function buildOatlandsSixteenPlayerTestEvent() {
+    const e = buildOatlandsOneDayTestEvent(),
+      ids = [...OATLANDS_SIXTEEN_IDS],
+      groups = [
+        ids.slice(0, 4),
+        ids.slice(4, 8),
+        ids.slice(8, 12),
+        ids.slice(12, 16),
+      ];
+    e.name = "TEST — Oatlands 16-Player Dress Rehearsal";
+    e.testKind = "sixteen";
+    e.fieldSize = 16;
+    e.confirmed = ids;
+    e.dayFields = { day1: ids };
+    e.dayAvailability = Object.fromEntries(ids.map((id) => [id, { 1: true }]));
+    e.dailyHandicaps = {
+      day1: Object.fromEntries(
+        ids.map((id) => [id, OATLANDS_TEST_HCP.day1[id]]),
+      ),
+    };
+    e.groupSetup = { day1: { groups, starts: [1, 1, 1, 1], saved: true } };
+    e.specialRules =
+      "PROTECTED 16-PLAYER DRESS REHEARSAL — four groups, eight 4BBB pairs and every one-day competition. Test data is local and cannot be published.";
+    return e;
+  }
+  function loadTestStage(stage) {
+    const e = store.event;
+    if (!e?.testMode) return;
+    e.scoring = { day1: {}, day2: {} };
+    e.roundFinalised = { day1: {}, day2: {} };
+    e.prizesAwarded = {};
+    const ids = e.dayFields?.day1 || e.confirmed || [];
+    if (stage >= 1) {
+      e.scoring.day1 = makeTestDayScoring(1, e.groupSetup.day1.groups);
+      ids.forEach(
+        (id) =>
+          (e.roundFinalised.day1[id] = e.scoring.day1[id]._meta.finalisedAt),
+      );
     }
+    if (stage >= 2 && e.days === 2) {
+      e.scoring.day2 = makeTestDayScoring(2, e.groupSetup.day2.groups);
+      (e.dayFields?.day2 || ids).forEach(
+        (id) =>
+          (e.roundFinalised.day2[id] = e.scoring.day2[id]._meta.finalisedAt),
+      );
+    }
+    store.cloudPlayers =
+      e.testKind === "sixteen"
+        ? ids.map((id, i) => ({
+            playerId: id,
+            name: player(id)?.name || id,
+            joined: true,
+            joinedAt: `2026-08-08T${String(7 + Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 7).padStart(2, "0")}:00.000Z`,
+          }))
+        : [];
+    e.liveControlDay = stage >= 2 && e.days === 2 ? 2 : 1;
+    e.leaderboardView = "summary";
+    writeLocalStore();
+    $("#modalShade").classList.remove("open");
+    renderHome();
+    nav("home");
+  }
+  function beginOatlandsTest(kind = "twoDay") {
+    const label =
+      kind === "sixteen"
+        ? "16-player one-day dress rehearsal"
+        : `eight-player ${kind === "oneDay" ? "one-day" : "two-day"} Oatlands test`;
+    if (
+      !confirm(
+        `Load the protected ${label}? Your current event and cloud connection will be saved for restoration.`,
+      )
+    )
+      return;
+    if (!localStorage.getItem("awayGolfTestBackupV1"))
+      localStorage.setItem(
+        "awayGolfTestBackupV1",
+        JSON.stringify({
+          event: store.event || null,
+          cloud: store.cloud || null,
+          cloudPlayers: store.cloudPlayers || [],
+          courses: store.courses,
+        }),
+      );
+    closeCloudConnection();
+    delete store.cloud;
+    store.cloudPlayers = [];
+    installTestCourse();
+    store.event =
+      kind === "sixteen"
+        ? buildOatlandsSixteenPlayerTestEvent()
+        : kind === "oneDay"
+          ? buildOatlandsOneDayTestEvent()
+          : buildOatlandsTestEvent();
+    loadTestStage(1);
+  }
+  function switchOatlandsTest(kind) {
+    const label =
+      kind === "sixteen"
+        ? "16-player one-day dress rehearsal"
+        : `eight-player ${kind === "oneDay" ? "one-day" : "two-day"} test`;
+    if (
+      !confirm(
+        `Switch to the protected ${label}? Current test scores and awarded test prizes will be replaced.`,
+      )
+    )
+      return;
+    installTestCourse();
+    store.event =
+      kind === "sixteen"
+        ? buildOatlandsSixteenPlayerTestEvent()
+        : kind === "oneDay"
+          ? buildOatlandsOneDayTestEvent()
+          : buildOatlandsTestEvent();
+    loadTestStage(1);
+  }
+  function restoreBeforeTest() {
+    let backup;
+    try {
+      backup = JSON.parse(
+        localStorage.getItem("awayGolfTestBackupV1") || "null",
+      );
+    } catch (_) {
+      backup = null;
+    }
+    if (!backup) return alert("No saved event was found.");
+    if (!confirm("Restore the event that was open before the Oatlands test?"))
+      return;
+    store.event = backup.event;
+    store.cloud = backup.cloud;
+    store.cloudPlayers = backup.cloudPlayers || [];
+    if (backup.courses) store.courses = backup.courses;
+    else
+      store.courses = store.courses.filter(
+        (c) => c.id !== "test-oatlands-full-rounds",
+      );
+    localStorage.removeItem("awayGolfTestBackupV1");
+    writeLocalStore();
+    $("#modalShade").classList.remove("open");
+    renderHome();
+    renderCoursesAdmin();
+    if (store.cloud?.eventId) {
+      watchCloudEvent();
+      syncCloudNow();
+    }
+    nav("home");
+  }
+  const RIDGE_TEST_TOTALS = {
+    "sam reece": 40,
+    "jeremy ward": 38,
+    "grant lomas": 37,
+    "christian fong": 36,
+    "jerry maher": 36,
+    "peter rolfe": 35,
+    "rob blain": 35,
+    "ross smith": 34,
+    "ralph cadman": 34,
+    "david fairweather": 34,
+    "graeme hennessy": 33,
+    "ben mees": 32,
+    "ian priest": 31,
+    "bob valk": 30,
+    "luke bradshaw": 27,
+    "rod ruston": 25,
+  };
+  const RIDGE_TEST_PUTTS = {
+    "sam reece": 28,
+    "jeremy ward": 31,
+    "grant lomas": 30,
+    "christian fong": 30,
+    "jerry maher": 30,
+    "peter rolfe": 32,
+    "rob blain": 32,
+    "ross smith": 32,
+    "ralph cadman": 33,
+    "david fairweather": 34,
+    "graeme hennessy": 33,
+    "ben mees": 31,
+    "ian priest": 31,
+    "bob valk": 35,
+    "luke bradshaw": 35,
+    "rod ruston": 37,
+  };
+  function ridgeTestEligible() {
+    const e = store.event,
+      c = course(e?.course1),
+      ids = dayFieldIds(1).filter((id) => String(id) !== NO_PARTNER_ID);
+    return Boolean(
+      e?.locked &&
+        e?.days === 1 &&
+        ids.length === 16 &&
+        /ridge/i.test(c?.name || ""),
+    );
+  }
+  function ridgePointPattern(name, target, seed) {
+    if (name.toLowerCase() === "rod ruston")
+      return [1, 0, 2, 1, 2, 1, 2, 3, 2, 1, 2, 1, 0, 2, 2, 0, 2, 1];
+    const out = Array(18).fill(2),
+      order = Array.from(
+        { length: 18 },
+        (_, i) => (i * 7 + seed * 5) % 18,
+      ).filter((x, i, a) => a.indexOf(x) === i);
+    let delta = target - 36,
+      n = 0;
+    while (delta > 0) {
+      const i = order[n++ % order.length];
+      if (out[i] < 4) {
+        out[i]++;
+        delta--;
+      }
+    }
+    while (delta < 0) {
+      const i = order[n++ % order.length];
+      if (out[i] > 0) {
+        out[i]--;
+        delta++;
+      }
+    }
+    return out;
+  }
+  function ridgePuttPattern(name, target, points, seed) {
+    const out = Array(18).fill(2),
+      good = Array.from({ length: 18 }, (_, i) => i).sort(
+        (a, b) =>
+          points[b] - points[a] || ((a + seed) % 18) - ((b + seed) % 18),
+      ),
+      bad = [...good].reverse();
+    let delta = target - 36,
+      n = 0;
+    while (delta < 0) {
+      const i = good[n++ % 18];
+      if (out[i] > 1) {
+        out[i]--;
+        delta++;
+      }
+    }
+    n = 0;
+    while (delta > 0) {
+      const i = bad[n++ % 18];
+      if (out[i] < 3) {
+        out[i]++;
+        delta--;
+      }
+    }
+    return out;
+  }
+  function makeRidgeTestScoring() {
+    const e = store.event,
+      groups = e.groupSetup?.day1?.groups || [],
+      ids = groups
+        .flat()
+        .map(String)
+        .filter((id) => id !== NO_PARTNER_ID),
+      c = course(e.course1),
+      v = version(c) || {},
+      scores = {},
+      partner = {};
+    groups.forEach((raw) => {
+      const g = raw.map(String);
+      for (let i = 0; i < g.length; i += 2) {
+        if (g[i] && g[i + 1]) {
+          partner[g[i]] = g[i + 1];
+          partner[g[i + 1]] = g[i];
+        }
+      }
+    });
+    ids.forEach((id, seed) => {
+      const name = (player(id)?.name || "").trim(),
+        key = name.toLowerCase(),
+        target = RIDGE_TEST_TOTALS[key] ?? 30 + ((seed * 7) % 9),
+        points = ridgePointPattern(name, target, seed),
+        putts = ridgePuttPattern(
+          name,
+          RIDGE_TEST_PUTTS[key] ?? 30 + ((seed * 5) % 7),
+          points,
+          seed,
+        ),
+        hcp = playerDailyHandicap(id, 1);
+      scores[id] = {};
+      for (let h = 1; h <= 18; h++) {
+        const par = +(v.par?.[h - 1] || 4),
+          index = v.index?.[h - 1] ?? "",
+          stroke = stablefordStrokeCount(index, hcp),
+          gross = Math.max(1, par + stroke + 2 - points[h - 1]);
+        scores[id][h] = {
+          self: { playerId: id, gross, putts: putts[h - 1] },
+          official: { playerId: partner[id] || "", gross: "", putts: "" },
+          ntp: {},
+        };
+      }
+      scores[id]._meta = {
+        finalisedAt: `2026-08-22T${String(8 + Math.floor(seed / 4)).padStart(2, "0")}:${String((seed % 4) * 7).padStart(2, "0")}:00+10:00`,
+      };
+    });
+    ids.forEach((id) => {
+      const marked = partner[id];
+      for (let h = 1; h <= 18; h++) {
+        scores[id][h].official.gross = scores[marked][h].self.gross;
+        scores[id][h].official.putts = scores[marked][h].self.putts;
+      }
+    });
+    const hole = +(e.ntpSelections?.day1?.[0] || 0),
+      findId = (name) =>
+        ids.find(
+          (id) => (player(id)?.name || "").toLowerCase() === name.toLowerCase(),
+        );
+    if (hole) {
+      const changes = [
+        ["Rob Blain", "Jeremy Ward", "2026-08-22T09:24:00+10:00"],
+        ["Jerry Maher", "Sam Reece", "2026-08-22T10:15:00+10:00"],
+        ["Peter Rolfe", "Grant Lomas", "2026-08-22T11:02:00+10:00"],
+      ];
+      changes.forEach(([entrant, scorer, at], i) => {
+        const entrantId =
+            findId(entrant) || ids[Math.min(i * 5, ids.length - 1)],
+          scorerId = findId(scorer) || ids[Math.min(i * 5 + 1, ids.length - 1)];
+        scores[scorerId][hole].ntp = {
+          entrantId,
+          confirmedAt: at,
+          locked: true,
+        };
+      });
+    }
+    return scores;
+  }
+  function loadRidgeEventTest() {
+    if (!ridgeTestEligible())
+      return alert(
+        "The Ridge test requires a locked one-day event with exactly 16 players.",
+      );
+    if (
+      !confirm(
+        "Play and finalise all 16 Ridge test rounds now?\n\nYour complete locked event will be backed up. Test scores will remain local and can be removed afterwards.",
+      )
+    )
+      return;
+    if (!localStorage.getItem("awayGolfRidgeTestBackupV1"))
+      localStorage.setItem(
+        "awayGolfRidgeTestBackupV1",
+        JSON.stringify({
+          event: store.event,
+          cloud: store.cloud || null,
+          cloudPlayers: store.cloudPlayers || [],
+        }),
+      );
+    closeCloudConnection();
+    delete store.cloud;
+    const e = store.event,
+      ids = dayFieldIds(1)
+        .filter((id) => String(id) !== NO_PARTNER_ID)
+        .map(String),
+      scores = makeRidgeTestScoring();
+    e.scoring = { ...(e.scoring || {}), day1: scores };
+    e.roundFinalised = { ...(e.roundFinalised || {}), day1: {} };
+    ids.forEach(
+      (id) => (e.roundFinalised.day1[id] = scores[id]._meta.finalisedAt),
+    );
+    e.prizesAwarded = {};
+    e.ridgeTestMode = true;
+    e.liveControlDay = 1;
+    e.leaderboardView = "summary";
+    store.cloudPlayers = ids.map((id, i) => ({
+      playerId: id,
+      name: player(id)?.name || id,
+      joined: true,
+      joinedAt: `2026-08-22T${String(7 + Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 6).padStart(2, "0")}:00+10:00`,
+    }));
+    writeLocalStore();
+    $("#modalShade").classList.remove("open");
+    renderHome();
+    renderLeaderboard();
+    nav("home");
+  }
+  function restoreRidgeEventAfterTest() {
+    let backup;
+    try {
+      backup = JSON.parse(
+        localStorage.getItem("awayGolfRidgeTestBackupV1") || "null",
+      );
+    } catch (_) {
+      backup = null;
+    }
+    if (!backup) return alert("No Ridge event backup was found.");
+    if (
+      !confirm(
+        "Remove every test score and restore the locked Ridge event exactly as it was before the test?",
+      )
+    )
+      return;
+    closeCloudConnection();
+    store.event = backup.event;
+    if (
+      store.event?.days === 1 &&
+      Array.isArray(store.event.competitions) &&
+      store.event.competitions.includes("combined")
+    ) {
+      store.event.competitions = store.event.competitions.filter(
+        (id) => id !== "combined",
+      );
+      if (!store.event.competitions.includes("single"))
+        store.event.competitions.push("single");
+    }
+    store.cloud = backup.cloud || undefined;
+    store.cloudPlayers = backup.cloudPlayers || [];
+    localStorage.removeItem("awayGolfRidgeTestBackupV1");
+    writeLocalStore();
+    $("#modalShade").classList.remove("open");
+    renderHome();
+    renderLeaderboard();
+    renderPlayerExperience();
+    if (store.cloud?.eventId) {
+      watchCloudEvent();
+      syncCloudNow();
+    }
+    nav("home");
+  }
+  function openTestEventTools() {
+    const ridgeActive = Boolean(store.event?.ridgeTestMode),
+      ridgeReady = ridgeTestEligible(),
+      ridgeBackup = Boolean(localStorage.getItem("awayGolfRidgeTestBackupV1")),
+      active = Boolean(store.event?.testMode),
+      oneDay = active && store.event.days === 1,
+      sixteen = store.event?.testKind === "sixteen",
+      backup = Boolean(localStorage.getItem("awayGolfTestBackupV1"));
+    if (ridgeActive || ridgeReady || ridgeBackup) {
+      $("#modalContent").innerHTML =
+        `<h2>The Ridge — 16-Player Test</h2><p>Complete all 288 holes locally using the locked players, groups, handicaps and competitions. The original locked event is backed up before any scores are added.</p>${ridgeActive ? '<div class="testStageButtons"><button class="primary" id="openRidgeResults">Open Results Summary</button><button class="danger" id="restoreRidgeEvent">Remove Test Scores & Restore Event</button></div>' : '<div class="testStageButtons"><button class="primary" id="loadRidgeTest">Play All 16 Rounds</button></div>'}<button class="soft closeTestTools" id="closeTestTools">Close</button>`;
+      $("#modalShade").classList.add("open");
+      if ($("#loadRidgeTest")) $("#loadRidgeTest").onclick = loadRidgeEventTest;
+      if ($("#restoreRidgeEvent"))
+        $("#restoreRidgeEvent").onclick = restoreRidgeEventAfterTest;
+      if ($("#openRidgeResults"))
+        $("#openRidgeResults").onclick = () => {
+          $("#modalShade").classList.remove("open");
+          store.event.leaderboardView = "summary";
+          nav("leaderboardPage");
+        };
+      $("#closeTestTools").onclick = () =>
+        $("#modalShade").classList.remove("open");
+      return;
+    }
+    $("#modalContent").innerHTML =
+      `<h2>Oatlands Test Events</h2><p>Test complete events safely with genuine Oatlands scoring patterns. Test data remains local and cannot be published.</p>${active ? `<h3>${sixteen ? "One-Day 16-Player Dress Rehearsal" : `${oneDay ? "One-Day" : "Two-Day"} Eight-Player Test`}</h3><div class="testStageButtons"><button class="soft" id="testClearScores">Start with No Scores</button><button class="primary" id="testDay1Scores">${oneDay ? "Complete Round" : "Complete Day 1"}</button>${oneDay ? "" : `<button class="primary" id="testBothDays">Complete Both Days</button>`}</div><div class="testChoiceButtons"><button class="soft" data-switchtest="oneDay">8 Players · One Day</button><button class="soft" data-switchtest="twoDay">8 Players · Two Days</button><button class="primary" data-switchtest="sixteen">16 Players · One Day</button></div>${backup ? '<button class="danger restoreTestBtn" id="restoreTestEvent">Restore My Previous Event</button>' : ""}` : `<div class="testChoiceButtons"><button class="primary" id="beginOneDayTest">8 Players · One Day</button><button class="primary" id="beginTwoDayTest">8 Players · Two Days</button><button class="primary" id="beginSixteenTest">16 Players · One-Day Dress Rehearsal</button></div>`}<button class="soft closeTestTools" id="closeTestTools">Close</button>`;
+    $("#modalShade").classList.add("open");
+    if ($("#beginOneDayTest"))
+      $("#beginOneDayTest").onclick = () => beginOatlandsTest("oneDay");
+    if ($("#beginTwoDayTest"))
+      $("#beginTwoDayTest").onclick = () => beginOatlandsTest("twoDay");
+    if ($("#beginSixteenTest"))
+      $("#beginSixteenTest").onclick = () => beginOatlandsTest("sixteen");
+    $$("[data-switchtest]").forEach(
+      (b) => (b.onclick = () => switchOatlandsTest(b.dataset.switchtest)),
+    );
+    if ($("#testClearScores"))
+      $("#testClearScores").onclick = () => loadTestStage(0);
+    if ($("#testDay1Scores"))
+      $("#testDay1Scores").onclick = () => loadTestStage(1);
+    if ($("#testBothDays")) $("#testBothDays").onclick = () => loadTestStage(2);
+    if ($("#restoreTestEvent"))
+      $("#restoreTestEvent").onclick = restoreBeforeTest;
+    $("#closeTestTools").onclick = () =>
+      $("#modalShade").classList.remove("open");
   }
   document.addEventListener("click", (e) => {
     if (e.target.id === "testEventTools") openTestEventTools();
@@ -12350,31 +14078,20 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     return String(g[(pos + 1) % g.length] || "");
   }
-  function ntpHolesFor(day) {
-    return competitionIsOn("ntp",day) ? (store.event.ntpSelections?.["day" + day] || []).map(Number) : [];
+  function ntpHolesFor(day, event = store.event) {
+    return competitionIsOn("ntp",day,event) ? (event.ntpSelections?.["day" + day] || []).map(Number) : [];
   }
-  function ntpHolesInPlayingOrder(day) {
-    const holes = ntpHolesFor(day);
-    if (startMethodFor(store.event, day) !== "single") return holes;
-    const sequence = scoreSequence(startHolesFor(store.event, day)[0] || 1);
+  function ntpHolesInPlayingOrder(day, event = store.event) {
+    const holes = ntpHolesFor(day,event);
+    if (startMethodFor(event, day) !== "single") return holes;
+    const sequence = scoreSequence(startHolesFor(event, day)[0] || 1);
     return holes.sort((a, b) => sequence.indexOf(a) - sequence.indexOf(b));
-  }
-  function ntpScoreSupportsClaim(day, record) {
-    if (!competitionIsOn("teamPutts", day)) return true;
-    const gross = record?.official?.gross,
-      putts = record?.official?.putts;
-    return Boolean(
-      scoreEntered(gross) &&
-        String(gross).toUpperCase() !== "P" &&
-        scoreEntered(putts) &&
-        Number(gross) === Number(putts) + 1,
-    );
   }
   function ntpHistory(day, hole) {
     const entries = [];
     Object.entries(scoringDayStore(day)).forEach(([scorerId, holes]) => {
       const n = holes?.[String(hole)]?.ntp;
-      if (!n?.confirmedAt || !ntpScoreSupportsClaim(day, holes?.[String(hole)])) return;
+      if (!n?.confirmedAt) return;
       entries.push({
         id: String(n.entrantId || scorerId),
         scorerId: String(scorerId),
@@ -12404,6 +14121,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function sameNtpSlot(a, b) {
     return Boolean(a && b && a.day === b.day && a.hole === b.hole);
+  }
+  function ntpAllowsJackpot(benefit) {
+    return !benefit?.prizeType || benefit.prizeType === "balls";
   }
   function ntpBaseBalls() {
     const balls = +(store.event?.benefits?.ntp?.balls || 0);
@@ -12445,7 +14165,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function ntpPrizeText(day, hole) {
     const balls = ntpPrizeBalls(day, hole);
-    return balls ? `${balls} Ball${balls === 1 ? "" : "s"}` : "";
+    if (balls) return `${balls} Ball${balls === 1 ? "" : "s"}`;
+    if (ntpAllowsJackpot(store.event?.benefits?.ntp)) return "";
+    const prize = competitionBenefitText("ntp",store.event.benefits);
+    return prize === "Prize not set" ? "" : prize;
   }
   function ntpSummaryLine(day, hole, complete) {
     const holder = currentNtpHolder(day, hole),
@@ -12462,7 +14185,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       slot = { day, hole },
       slotIndex = slots.findIndex((item) => sameNtpSlot(item, slot)),
       nextSlot = slots[slotIndex + 1];
-    if (store.event?.ntpJackpot && nextSlot) {
+    if (store.event?.ntpJackpot && state.base && nextSlot) {
       const destination =
         state.mode === "rolling" ? nextSlot : slots[slots.length - 1];
       return `Hole ${hole}: No Winner — ${prize || "Prize"} carries to Hole ${destination.hole}${store.event.days > 1 ? ` Day ${destination.day}` : ""}`;
@@ -12474,6 +14197,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const checks=eventFinalChecks(event,dayFieldIds);
     return `<div class="finalCheck teamsFinalCheck"><h4>Final Check — Event Setup Record</h4><div class="checkList">${checks.map(check=>`<div class="${check.ok?"ok":"warn"}"><span>${check.ok?"✓":"!"}</span><div><strong>${esc(check.label)}</strong>${check.detail?`<p>${esc(check.detail)}</p>`:""}</div></div>`).join("")}</div></div>`;
   }
+  function drawReviewActions(reviewId,applyId,cancelId) {
+    return `<div class="rowBtns"><button type="button" class="primary" id="${reviewId}">Review Draw</button><span>then click</span><button type="button" class="soft" id="${applyId}" disabled>Use This Draw</button><button type="button" class="soft" id="${cancelId}">Cancel</button></div>`;
+  }
+  function setDrawReviewed(reviewButton,applyButton,reviewed) {
+    reviewButton.className=reviewed?"soft":"primary";
+    applyButton.className=reviewed?"primary":"soft";
+    applyButton.disabled=!reviewed;
+  }
   function openProvidedDraw(day) {
     const event=store.event, key="day"+day, original=event.groupSetup[key];
     const ready=()=>store.event===event&&event.activeGroupDay===day&&event.groupSetup[key]===original&&
@@ -12484,38 +14215,44 @@ function estimateEventGa(handicap, rating, category, calculate) {
       dayFieldIds(day).filter(id=>String(id)!==NO_PARTNER_ID).map(id=>{
         const p=eventPlayer(id,day)||player(id);
         return {id,name:p?.name||"",golfLink:p?.golfLink||""};
-      }));
-    $("#modalContent").innerHTML=`<h2>Using List Provided</h2><p>Paste one team per row from Excel or as CSV. Use these columns in this order. Team and Division can be blank. Division is a label for the draw.</p>
-      <p><b>Hole · Team · Division · Player 1 · Player 2 · Player 3 · Player 4</b></p>
-      <p>Use slots 1A to 18B. Include every player selected for this day once. For players with the same name, use Name [GolfLink].</p>
-      <label>Shotgun team list<textarea id="providedDrawList" rows="8" spellcheck="false" placeholder="Hole,Team,Division,Player 1,Player 2,Player 3,Player 4"></textarea></label>
+      })).map(team=>event.strokeIntakeMode&&!$("#includeProvidedTitle").checked?{...team,name:""}:team);
+    $("#modalContent").innerHTML=`<h2>${event.strokeIntakeMode?"Set per Customer’s instructions":"Using List Provided"}</h2><p>Paste one team per row from Excel or as CSV. Use these columns in this order. Team and Division can be blank. Division is a label for the draw.</p>
+      <p><b>Hole · Team Title (optional) · Division · Player 1 · Player 2 · Player 3 · Player 4</b></p><label class="includeTeamTitle">Include a team title<input id="includeProvidedTitle" type="checkbox" ${event.strokeIntakeMode?"":"checked"}></label>
+      <p>Use A and B starts, or C when three groups start at the same hole. Include every player selected for this day once. For players with the same name, use Name [GolfLink].</p>
+      <label>Shotgun team list<textarea id="providedDrawList" rows="8" spellcheck="false" placeholder="Hole,Team Title,Division,Player 1,Player 2,Player 3,Player 4"></textarea></label>
       <p id="providedDrawError" role="alert"></p><div id="providedDrawPreview" class="spreadsheetPreview"></div>
-      <div class="rowBtns"><button class="soft" id="previewProvidedDraw">Preview Draw</button><button class="primary" id="applyProvidedDraw" disabled>Use This Draw</button><button class="soft" id="cancelProvidedDraw">Cancel</button></div>`;
+      ${drawReviewActions("previewProvidedDraw","applyProvidedDraw","cancelProvidedDraw")}`;
     $("#modalShade").classList.add("open");
     let preview;
+    const reviewButton=$("#previewProvidedDraw"), applyButton=$("#applyProvidedDraw");
     const reset=()=>{
       preview=null;
-      $("#applyProvidedDraw").disabled=true;
+      setDrawReviewed(reviewButton,applyButton,false);
       $("#providedDrawPreview").innerHTML="";
       $("#providedDrawError").textContent="";
     };
+    if(day===1&&event.strokeCustomerDraw)$("#providedDrawList").value=event.strokeCustomerDraw;
     $("#providedDrawList").oninput=reset;
+    if($("#includeProvidedTitle"))$("#includeProvidedTitle").onchange=reset;
     $("#cancelProvidedDraw").onclick=()=>$("#modalShade").classList.remove("open");
-    $("#previewProvidedDraw").onclick=()=>{
+    reviewButton.onclick=()=>{
       reset();
       try{
         if(!ready())throw Error("The teams changed. Reopen Using List Provided.");
         const draw=parse();
         preview=JSON.stringify(draw);
         $("#providedDrawPreview").innerHTML=`<table><thead><tr><th>Hole</th><th>Team</th><th>Division</th><th>Players</th></tr></thead><tbody>${draw.map(row=>`<tr><td>${esc(row.slot)}</td><td>${esc(row.name)}</td><td>${esc(row.division)}</td><td>${row.ids.map(id=>esc(eventPlayerName(id,day))).join(" · ")}</td></tr>`).join("")}</tbody></table>`;
-        $("#applyProvidedDraw").disabled=false;
+        setDrawReviewed(reviewButton,applyButton,true);
       }catch(error){$("#providedDrawError").textContent=error.message;}
     };
-    $("#applyProvidedDraw").onclick=()=>{
+    applyButton.onclick=()=>{
       try{
         if(!preview||!ready())throw Error("The teams changed. Reopen Using List Provided.");
         const draw=parse();
-        if(JSON.stringify(draw)!==preview)throw Error("The list or players changed. Preview the draw again.");
+        if(JSON.stringify(draw)!==preview){
+          reset();
+          throw Error("The list or players changed. Review the draw again.");
+        }
         if(!confirm("Replace the teams and starting holes for Day "+day+" with this draw?"))return;
         const setup={
           groups:draw.map(row=>row.ids),
@@ -12549,41 +14286,164 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const slot=setup.providedSlots?.[index],hole=setup.starts?.[index];
     return slot&&Number(slot.slice(0,-1))===Number(hole)?slot:hole;
   }
+  function ambroseDrawHandicapLabel(players, day) {
+    const values=players.map(id=>playerDailyHandicap(id,day));
+    const team=ambroseHandicapForValues(values);
+    const total=values.length&&values.every(value=>value!=null)
+      ? formatPlayingHandicap(values.reduce((sum,value)=>sum+value,0)):"Pending";
+    const teamText=team===null?"—":team<0?"+"+Math.abs(team).toFixed(1):team.toFixed(1);
+    return `Hcp total: ${total} · Team: ${teamText}`;
+  }
   function drawPrintModel(days) {
     const event=store.event;
-    return {product:document.title.includes('Golf Event Scorer')?'Golf Event Scorer':'Away Golf Scorer',eventName:event.name||'Golf Event',days:days.map(day=>{
+    const scorerPrint=document.title.includes('Golf Event Scorer');
+    return {product:scorerPrint?'Golf Event Scorer':'Away Golf Scorer',eventName:event.name||'Golf Event',days:days.map(day=>{
       const setup=event.groupSetup?.['day'+day],method=startMethodFor(event,day);
       if(!setup?.groups?.length)throw Error('Prepare the teams for '+(event.days>1?'Day '+day:'this event')+' before printing.');
-      const groups=setup.groups.map((g,gi)=>{
+      const groups=setup.groups.map((planned,gi)=>{
+        const g=planned.filter(id=>!event.starterRegistration?.["day"+day]?.[id]?.withdrew);
         const short=setupForTeam(setup,gi),notes=[];
-        if(g.some(id=>String(id)===NO_PARTNER_ID)||(ambroseIsOn(event,day)&&g.length===3)){
-          notes.push(ambroseIsOn(event,day)?'Three-player Ambrose team':'Virtual Player: '+(player(short.virtualPlayer)?.name||'Not selected')+' (VP)');
+        const ambrose=ambroseIsOn(event,day);
+        const roles=ambrose&&g.length>=3?ambroseRoles(day,gi):null;
+        if(ambrose&&g.length<3)notes.push("Ambrose team needs at least 3 players");
+        if(ambroseIsOn(event,day)&&g.length===3){
+          const {heading,detail}=threePlayerAmbroseNotice(event,day,g);
+          notes.push(heading+" "+detail);
+        }else if(g.some(id=>String(id)===NO_PARTNER_ID)){
+          notes.push('Virtual Player: '+(player(short.virtualPlayer)?.name||'Not selected')+' (VP)');
           for(const [hole,id] of Object.entries(short.ntpExtraPlayers||{}))notes.push('Hole '+hole+' NTP Extra Shot: '+(player(id)?.name||'Player')+' — two shots');
           if(short.ntpExtraPlayer)notes.push('NTP Extra Shot: '+(player(short.ntpExtraPlayer)?.name||'Player')+' — two shots on each NTP hole');
         }
         const pairName=id=>String(id)===NO_PARTNER_ID?(player(short.virtualPlayer)?.name||'Virtual Player')+' (VP)':preparedDrawPlayerName(eventPlayer(id,day));
-        return {number:gi+1,name:setup.providedTeams?.[gi]?.name,division:setup.providedTeams?.[gi]?.division,time:groupTeeTime(day,gi),hole:method==='single'?(startHolesFor(event,day)[0]||1):((method==="shotgun"?providedSlotLabel(setup,gi):setup.starts?.[gi])||startHolesFor(event,day)[gi%startHolesFor(event,day).length]||1),actualCount:g.filter(id=>String(id)!==NO_PARTNER_ID).length,gaLabel:groupGaLabel(g,day),players:g.map((id,i)=>{const p=eventPlayer(id,day)||player(id),missing=String(id)===NO_PARTNER_ID;return {slot:i+1,name:missing?'No Partner':preparedDrawPlayerName(p),golfLink:p?.golfLink||'',noOfficialHandicap:p?.noOfficialHandicap===true,missing,awaiting:event.invitationStatus?.[String(id)]==='awaiting'};}),pairs:competitionIsOn('fourball',day)?[g.slice(0,2).map(pairName).join(' & '),g.slice(2,4).map(pairName).join(' & ')]:[],notes};
+        return {number:gi+1,name:setup.providedTeams?.[gi]?.name,division:setup.providedTeams?.[gi]?.division,time:groupTeeTime(day,gi),hole:method==='single'?(startHolesFor(event,day)[0]||1):((method==="shotgun"?providedSlotLabel(setup,gi):setup.starts?.[gi])||startHolesFor(event,day)[gi%startHolesFor(event,day).length]||1),gaLabel:ambrose?ambroseDrawHandicapLabel(g,day):scorerPrint?"":groupGaLabel(g,day),
+          scorer:roles?.scorerId?eventPlayerName(roles.scorerId,day):"",
+          marker:roles?.markerId&&event.ambroseScoringMode!=="scorerOnly"?eventPlayerName(roles.markerId,day):"",
+          players:planned.flatMap((id,i)=>{
+          if(event.starterRegistration?.["day"+day]?.[id]?.withdrew)return [];
+          const p=eventPlayer(id,day)||player(id);
+          const missing=id==null||id===""||String(id)===NO_PARTNER_ID;
+          return [{
+            slot:i+1, name:missing?'No Partner':scorerPrint?drawTeamPlayerName(p):preparedDrawPlayerName(p),
+            playingHandicap:missing?'':formatPlayingHandicap(playerDailyHandicap(id,day)),
+            golfLink:p?.golfLink||'', noOfficialHandicap:p?.noOfficialHandicap===true,
+            missing, category:missing?null:eventCourseCategory(day,event,id),
+            awaiting:event.invitationStatus?.[String(id)]==='awaiting',
+            generic:!missing&&isGenericPlayingHandicap(id,day)
+          }];
+        }),pairs:competitionIsOn('fourball',day)?[g.slice(0,2).map(pairName).join(' & '),g.slice(2,4).map(pairName).join(' & ')]:[],notes};
       });
       const awaiting=groups.some(g=>g.players.some(p=>p.awaiting));
       return {label:event.days>1?'Day '+day:'',date:australianDate(eventDate(day,event)),courseName:course(event['course'+day])?.name||'Course not selected',tees:eventPlayerCategories(day,event).map(c=>(c==='women'?'Women':'Men')+': '+eventTeeMarkerColour(day,event,c)).join(' · '),startLabel:startingTeeLabel(event,day),status:!setup.saved&&!event.locked?'PROVISIONAL DRAW — teams are not locked':awaiting?'PROVISIONAL DRAW — awaiting player replies':teeSelectionIsFinal(day)?'Teams locked':'Teams locked · tee selection provisional',groups};
     })};
   }
-  function printDrawCopy(day) {
-    const launch=days=>{try{GolfDrawPrint.open(drawPrintModel(days));}catch(error){alert(error.message);}};
+  function printDrawCopy(day, cartAllocations = false) {
+    const open = cartAllocations ? GolfDrawPrint.openCartAllocations : GolfDrawPrint.open;
+    const title = cartAllocations ? "Player's Cart Allocations" : "Print Copy — The Draw";
+    const help = cartAllocations ? "Print two cart signs per page or save them as a PDF." : "Print to a printer or save a sharp PDF for emailing. Each page has a maximum of six teams.";
+    const launch=days=>{try{open(drawPrintModel(days));}catch(error){alert(error.message);}};
     if(eventDays().length===1)return launch([day]);
-    $('#modalContent').innerHTML=`<h2>Print Copy — The Draw</h2><p>Print to a printer or save a sharp PDF for emailing. Each page has a maximum of six teams.</p><div class="rowBtns"><button class="primary" id="printDrawDay">Day ${day} only</button><button class="primary" id="printDrawAll">All days</button><button class="soft" id="closeDrawPrint">Cancel</button></div>`;
+    $('#modalContent').innerHTML=`<h2>${title}</h2><p>${help}</p><div class="rowBtns"><button class="primary" id="printDrawDay">Day ${day} only</button><button class="primary" id="printDrawAll">All days</button><button class="soft" id="closeDrawPrint">Cancel</button></div>`;
     $('#modalShade').classList.add('open');
     $('#printDrawDay').onclick=()=>launch([day]);$('#printDrawAll').onclick=()=>launch(eventDays());$('#closeDrawPrint').onclick=()=>$('#modalShade').classList.remove('open');
   }
+  function drawTeamPlayerName(person) {
+    const name=String(person?.name||"Player"),label=playerIdentityLabel(person);
+    return name+label.slice(name.length).replace(/^ \(No G\/L Number( · ID [^)]+)?\)/,
+      (_, id)=>id?` (${id.slice(3)})`:"");
+  }
+  function teamPlayerHandicapHtml(person, pid, day, playing = playerDailyHandicap(pid,day), generic = false) {
+    if (String(pid) === NO_PARTNER_ID) return esc(person?.name||"Player");
+    const name=drawTeamPlayerName(person);
+    const handicap=formatPlayingHandicap(playing);
+    const deemed=person?.noOfficialHandicap||!/^\d+$/.test(String(person?.golfLink||"").trim());
+    const handicapClass=generic?'teamMemberGa genericPlanningHcp':"teamMemberGa";
+    if (globalThis.window?.GES_ACCOUNT_CONFIG)
+      return esc(name)+(handicap?` <small class="${handicapClass}" ${generic?'title="Generic planning handicap"':""}>(${esc(handicap)})</small>`:"");
+    const handicapLabel = `${deemed ? 'Deemed Hcp' : 'Hcp'} ${handicap || '—'}`;
+    return `${esc(name)} <small class="${handicapClass}" ${generic?'title="Generic planning handicap"':""}>(${esc(handicapLabel)})</small>`;
+  }
+  function customerTeamsForDay(event, day) {
+    const roster = new Map((event.eventRoster || []).map(p => [String(p.id), p.details?.teamNumber]));
+    const selected = new Map(dayFieldIds(day, event).filter(id => String(id)!==NO_PARTNER_ID)
+      .map(id => [String(sharedActualId(id, day, event)), String(id)]));
+    const teams = new Map();
+    for (const [actual, id] of selected) {
+      const label = String(roster.get(actual) ?? "").trim();
+      const match = /^(?:team\s+)?(\d+)$/i.exec(label);
+      const number = match ? Number(match[1]) : NaN;
+      if (!Number.isSafeInteger(number) || number<1)
+        throw Error(eventPlayerName(id, day)+" needs a valid Team Number in the imported player list. Use a number such as 1 or a label such as Team 1.");
+      roster.set(actual,number);
+    }
+    // Follow the original Excel order within each team.
+    for (const [actual, value] of roster) {
+      if (!selected.has(actual)) continue;
+      if (!teams.has(value)) teams.set(value, []);
+      teams.get(value).push(selected.get(actual));
+    }
+    const draw = [...teams].sort(([a],[b]) => a-b);
+    if (draw.length!==Math.ceil(selected.size/4) || !draw.length)
+      throw Error("The imported Team Numbers must match the planned number of teams for this day.");
+    return draw.map(([number, ids]) => {
+      if (ids.length<3 || ids.length>4)
+        throw Error("Team "+number+" has "+ids.length+" players for this day. Each team needs three or four.");
+      return {number, ids:ids.length===3&&!ambroseIsOn(event,day)?[...ids,NO_PARTNER_ID]:ids};
+    });
+  }
+  function openArrangedTeamImport(day, fromCustomer = false) {
+    const event=store.event,setup=event?.groupSetup?.['day'+day];
+    const available=()=>store.event===event&&event.groupSetup?.['day'+day]===setup&&event.activeGroupDay===day&&!event.locked&&!setup?.saved&&!firstDayScoreEntry(day)&&!Object.keys(event.manualScorecards?.['day'+day]?.groups||{}).length;
+    if(!window.GES_TEAM_IMPORT||!setup||!available())return;
+    const selectedPlayers=()=>dayFieldIds(day).filter(id=>String(id)!==NO_PARTNER_ID).map(id=>{const p=eventPlayer(id,day);return {id:String(id),name:p?.name||'',golfLink:p?.noOfficialHandicap?'':p?.golfLink||''};});
+    const parse=()=>fromCustomer
+      ? customerTeamsForDay(event,day).map(row=>row.ids)
+      : window.GES_TEAM_IMPORT.parseTeamList($('#arrangedTeamList').value,selectedPlayers(),{noPartnerId:NO_PARTNER_ID,ambrose:ambroseIsOn(event,day)});
+    $('#modalContent').innerHTML=(fromCustomer
+      ? `<h2>Set per Customer’s instructions</h2><p>Teams are grouped by Team Number from the original player list. Starting holes follow the event setup.</p>`
+      : `<h2>Paste Arranged Teams${event.days>1?' — Day '+day:''}</h2><p>Copy your Excel list in playing order. Entries <b>1–4 form Team 1</b>, <b>5–8 form Team 2</b>, and so on. Names must match the players selected for this day. Nothing is sorted.</p><p>Paste one Name column, First Name and Last Name columns, or Name and GolfLink. Column headings are optional for one or two columns. With more columns, include headings. For a three-player team, put <b>No Partner</b> in its missing position. A final list of three is completed automatically.</p><p>${competitionIsOn("fourball",day,event)?"For 4BBB, positions 1 and 2 are partners. Positions 3 and 4 are partners. ":""}This changes only this day’s teams. Review the draw, then use Save Teams as usual.</p><label for="arrangedTeamList">Players in team order</label><textarea id="arrangedTeamList" rows="12" style="width:100%;box-sizing:border-box" spellcheck="false" placeholder="Name&#10;Sam Reece&#10;Ralph Cadman&#10;Graeme Hennessy&#10;Rod Ruston"></textarea>`)+`<p id="arrangedTeamError" role="alert" style="white-space:pre-line"></p><div id="arrangedTeamPreview"></div>${drawReviewActions("previewArrangedTeams","applyArrangedTeams","cancelArrangedTeams")}`;
+    $('#modalShade').classList.add('open');let preview=null;
+    const reviewButton=$("#previewArrangedTeams"),applyButton=$("#applyArrangedTeams");
+    const invalidate=()=>{
+      preview=null;setDrawReviewed(reviewButton,applyButton,false);
+      $("#arrangedTeamPreview").innerHTML="";$("#arrangedTeamError").textContent="";
+    };
+    if (!fromCustomer) $('#arrangedTeamList').oninput=invalidate;
+    $('#cancelArrangedTeams').onclick=()=>$('#modalShade').classList.remove('open');
+    reviewButton.onclick=()=>{
+      invalidate();try{if(!available())throw Error('The event or teams changed. Close this window and reopen the import.');preview=parse();
+        const customerNumbers=fromCustomer?customerTeamsForDay(event,day).map(row=>row.number):[];
+        $('#arrangedTeamPreview').innerHTML='<p><b>'+preview.length+' teams ready to review</b></p><ol>'+preview.map((g,i)=>'<li>'+(fromCustomer?'Team '+customerNumbers[i]+' · ':'')+g.map(id=>esc(String(id)===NO_PARTNER_ID?'No Partner':eventPlayerName(id,day))).join(' · ')+'</li>').join('')+'</ol>';
+        setDrawReviewed(reviewButton,applyButton,true);
+      }catch(error){$('#arrangedTeamError').textContent=error.message;}
+    };
+    applyButton.onclick=()=>{
+      try{
+        if(!preview||!available())throw Error('The event or teams changed. Reopen the import.');
+        const groups=parse();
+        if(JSON.stringify(groups)!==JSON.stringify(preview)){
+          invalidate();
+          throw Error("The list or players changed. Review the draw again.");
+        }
+        if(!confirm('Replace the current teams for '+(event.days>1?'Day '+day:'this event')+' with the reviewed draw?'))return;
+        const before=JSON.parse(JSON.stringify(event));
+        delete setup.providedSlots;delete setup.providedTeams;
+        setup.groups=groups;setup.starts=defaultStarts(groups,startMethodFor(event,day),day);setup.saved=false;
+        setup.shortTeams={};setup.virtualPlayer=null;setup.ntpExtraPlayer=null;setup.ntpExtraPlayers={};
+        ensureShortTeamSelections(setup,day);event.drawMode='manual';event.manualMode=true;event.swapPlayer=null;delete event.teamOrderSwap;delete event.gaBalanceSearch;
+        if(writeLocalStore()===false){for(const key of Object.keys(event))delete event[key];Object.assign(event,before);writeLocalStore();throw Error('The teams could not be saved on this device. Your previous teams have been restored.');}
+        $('#modalShade').classList.remove('open');renderTeamsPage();
+      }catch(error){$('#arrangedTeamError').textContent=error.message;}
+    };
+    if (fromCustomer) reviewButton.onclick();
+  }
   function renderTeamsPage() {
-    if(isMatchplay())return renderMpTeams();
     const host = $("#teamsAdmin");
-    if($(".teamsInstructions"))$(".teamsInstructions").textContent="Set the playing groups, 4BBB partners and starting positions.";
     if (!host) return;
     if (!store.event) {
       if ($("#teamsPageHeading")) $("#teamsPageHeading").textContent = "Groups and Teams";
+      if ($("#teamsPageInstructions")) $("#teamsPageInstructions").textContent = "Set the playing groups and starting positions.";
       host.innerHTML = `<div class="card"><h3>No event plan is ready yet.</h3><p>Create and save an event plan first.</p><button class="primary" id="teamsNewEvent">Create New Event</button></div>`;
-      if ($("#teamsNewEvent")) $("#teamsNewEvent").onclick = chooseAwayNewEventPlayers;
+      if ($("#teamsNewEvent")) $("#teamsNewEvent").onclick = openWizard;
       return;
     }
     initialiseGroups();
@@ -12595,6 +14455,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       key = "day" + day,
       setup = store.event.groupSetup[key],
       groups = setup.groups;
+    const useCustomerNumbers = Boolean(window.GES_TEAM_IMPORT &&
+      !(day===1&&store.event.strokeCustomerDraw) &&
+      store.event.eventRoster?.some(p=>p.details?.teamNumber));
     const teamsSaved = Boolean(setup.saved);
     const cname =
       course(store.event["course" + day])?.name ||
@@ -12629,13 +14492,13 @@ function estimateEventGa(handicap, rating, category, calculate) {
         awaiting = store.event.invitationStatus?.[String(pid)] === "awaiting";
       return `<div class="groupPlayer ${selected ? "swapSelected" : ""} ${np ? "noPartnerGroupPlayer" : ""} ${awaiting ? "awaitingPlayer" : ""}">
      <div class="slotNo">${pi + 1}</div>
-     <div class="groupPlayerName"><b>${teamPlayerIdentityHtml(p,true)}${awaiting ? " <em>● Awaiting reply</em>" : ""}</b><small>${np ? "Missing player position" : esc(p?.noOfficialHandicap ? "" : p?.golfLink || "")}</small></div>
+     <div class="groupPlayerName"><b>${teamPlayerHandicapHtml(np ? p : eventPlayer(sharedActualId(pid,day),day) || p,pid,day,undefined,!np&&isGenericPlayingHandicap(pid,day))}${awaiting ? " <em>● Awaiting reply</em>" : ""}</b>${np ? "<small>Missing player position</small>" : ""}</div>
      ${locked || teamsSaved || np ? "" : `<button type="button" class="${selected ? "primary" : "soft"} swapBtn ${store.event.manualMode ? "" : "manualOff"}" data-swapplayer="${pid}">${selected ? "Selected" : "Swap"}</button>`}
    </div>`;
     };
     const pairName = (id, gi) => {
       if (String(id) === NO_PARTNER_ID)
-        return `<span class="vpName">${esc(demoPlayerLabel(player(setupForTeam(setup,gi).virtualPlayer)))} (VP)</span>`;
+        return `<span class="vpName">${esc(player(setupForTeam(setup,gi).virtualPlayer)?.name || "Virtual Player")} (VP)</span>`;
       return esc(preparedDrawPlayerName(eventPlayer(id,day)));
     };
     const pairBlock = (g, gi) => {
@@ -12646,14 +14509,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
     };
     const ambroseRoleBlock = (g, gi) => {
       if (!ambroseIsOn(store.event, day)) return "";
-      const team = g.map(String).filter((id) => id && id !== NO_PARTNER_ID),
-        roles = ambroseRoles(day, gi),
-        started = ambroseTeamHasEntries(day, gi),
-        options = (selectedId, excludeId = "") => team
-          .filter((id) => id !== excludeId)
-          .map((id) => `<option value="${id}" ${id === selectedId ? "selected" : ""}>${esc(eventPlayerName(id,day))}</option>`)
-          .join("");
-      return `<div class="ambroseTeamRoles ${store.event.ambroseScoringMode === "scorerOnly" ? "scorerOnly" : ""}"><label>Scorer<select data-ambrosescorer="${gi}" ${started ? "disabled" : ""}>${options(roles.scorerId)}</select></label>${store.event.ambroseScoringMode === "scorerOnly" ? "" : `<label>Marker<select data-ambrosemarker="${gi}" ${started ? "disabled" : ""}>${options(roles.markerId, roles.scorerId)}</select></label>`}</div>`;
+      const seats=g.map(id=>id==null?"":String(id));
+      const roles=ambroseRoles(day,gi),started=ambroseTeamHasEntries(day,gi);
+      const marker=store.event.ambroseScoringMode!=="scorerOnly";
+      return `<div class="ambroseTeamRoles ${marker?"":"scorerOnly"}"><label>Scorer<select data-ambrosescorer="${gi}" ${started?"disabled":""}>${ambroseRoleOptions(seats,roles.scorerId,day)}</select></label>${marker?`<label>Checking marker<select data-ambrosemarker="${gi}" ${started?"disabled":""}>${ambroseRoleOptions(seats,roles.markerId,day,roles.scorerId)}</select></label>`:""}</div>`;
     };
     const allSaved = Array.from(
       { length: store.event.days },
@@ -12663,7 +14522,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       { length: store.event.days },
       (_, i) => eventPlayerCategories(i+1,store.event).every(category=>enabledEventTeesForCategory(store.event,i+1,category).every(tee=>teeHandicapsComplete(i+1,tee,store.event,category))),
     ).every(Boolean);
-    const lockReady = allSaved && handicapsComplete && eventFinalChecks(store.event,dayFieldIds).every(check=>check.ok);
+    const lockReady = allSaved && (handicapsComplete || deferredStrokeHandicaps(store.event)) && eventFinalChecks(store.event,dayFieldIds).every(check=>check.ok);
     const awaitingIds = ids.filter(
       (id) => store.event.invitationStatus?.[String(id)] === "awaiting",
     );
@@ -12678,10 +14537,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
       markerIncluded = store.event.ambroseScoringMode !== "scorerOnly",
       markerChoice = ambroseIsOn(store.event, day) ? `<div class="ambroseMarkerChoice"><b>Score Marker</b><button type="button" id="toggleAmbroseMarker" class="${markerIncluded ? "included" : ""}" ${eventScoringStarted ? "disabled" : ""}>${markerIncluded ? "✓ Marker Included" : "Click to include a Score Marker"}</button><small>${eventScoringStarted ? "Scoring has started — setting locked." : "Applies to every team in this event."}</small></div>` : "",
       teeChangeControl = locked && teeFinal && !teeScoringStarted ? '<button type="button" class="soft reopenTeeBtn" id="reopenEventTee">Change Tee Before Scoring</button>' : "",
-      teePanel = `<div class="eventTeePanel ${ambroseIsOn(store.event, day) ? "ambroseTeePanel" : ""} ${teeFinal ? "final" : ""}"><div><small>${store.event.days === 1 ? "PLAYING TEE" : `DAY ${day} PLAYING TEE`}</small><h3>${teeFinal ? "✓ " : ""}${teeCategories.map(category=>`${category==="women"?"Women":"Men"}: ${eventTeeMarkerColour(day,store.event,category)}`).join(" · ")}</h3><p>${teeFinal ? "Finalised for scoring." : locked ? "Choose the tee for each category, then finalise before anyone starts scoring." : "Provisional selections. All calculated handicap sets remain stored."}</p></div><div class="eventTeeCategoryGrid">${teeCategories.map(category=>`<section class="categoryPlayingTee"><b>${category==="women"?"Women's":"Men's"} tee</b><div class="eventTeeButtons">${enabledEventTeesForCategory(store.event,day,category).map(tee=>`<button type="button" data-eventtee="${category}|${tee}" class="${selectedEventTee(day,store.event,category)===tee?"active":""}" ${teeFinal||teeScoringStarted?"disabled":""}>${esc(eventTeeDisplayName(day,tee,store.event,category,eventCourse))}<small>${teeHandicapsComplete(day,tee,store.event,category)?"Ready":"Incomplete"}</small></button>`).join("")}</div></section>`).join("")}</div>${teeChangeControl}${markerChoice}${locked && !teeFinal ? `<button type="button" class="primary finaliseTeeBtn" id="finaliseEventTee" ${selectedTeeComplete && !teeScoringStarted ? "" : "disabled"}>FINALISE TEE SELECTION</button>` : ""}${teeScoringStarted && !teeFinal ? '<strong class="teeSelectionWarning">Scoring has begun. Tee selection cannot be changed.</strong>' : ""}</div>`,
+      teePanel = `<div class="eventTeePanel ${ambroseIsOn(store.event, day) ? "ambroseTeePanel" : ""} ${teeFinal ? "final" : ""}"><div><small>${store.event.days === 1 ? "PLAYING TEE" : `DAY ${day} PLAYING TEE`}</small><h3>${teeFinal ? "✓ " : ""}${teeCategories.map(category=>`${category==="women"?"Women":"Men"}: ${eventTeeMarkerColour(day,store.event,category)}`).join(" · ")}</h3><p>${teeFinal ? "Finalised for scoring." : locked ? "Choose the tee for each category, then finalise before anyone starts scoring." : "Provisional selections. All calculated handicap sets remain stored."}</p></div>${teeCategories.map(category=>`<div class="categoryPlayingTee"><b>${category==="women"?"Women's":"Men's"} tee</b><div class="eventTeeButtons">${enabledEventTeesForCategory(store.event,day,category).map(tee=>`<button type="button" data-eventtee="${category}|${tee}" class="${selectedEventTee(day,store.event,category)===tee?"active":""}" ${teeFinal||teeScoringStarted?"disabled":""}>${esc(teeMarkerColour(tee,eventCourse,category))}<small>${teeHandicapsComplete(day,tee,store.event,category)?"Ready":"Incomplete"}</small></button>`).join("")}</div></div>`).join("")}${teeChangeControl}${markerChoice}${locked && !teeFinal ? `<button type="button" class="primary finaliseTeeBtn" id="finaliseEventTee" ${selectedTeeComplete && !teeScoringStarted ? "" : "disabled"}>FINALISE TEE SELECTION</button>` : ""}${teeScoringStarted && !teeFinal ? '<strong class="teeSelectionWarning">Scoring has begun. Tee selection cannot be changed.</strong>' : ""}</div>`,
       startingHole = +(startHolesFor(store.event, day)[0] || 1),
       scoringBlocker = scoreEntry
-        ? `${eventPlayer(scoreEntry.scorerId, day)?.name || "A player"} has ${scoreEntry.finalTotal ? "a final total recorded" : `an entry recorded on Hole ${scoreEntry.hole}`}.`
+        ? `${eventPlayer(scoreEntry.scorerId, day)?.name || "A player"} has an entry recorded on Hole ${scoreEntry.hole}.`
         : "",
       startingHolePanel =
         locked && method === "single"
@@ -12698,14 +14557,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
    ${extra ? `<p><b>NTP Extra Shot:</b> ${esc(extra.name)} has been randomly selected from the three golfers in the short team. On each NTP hole that day, ${esc(extra.name)} may play two tee shots; either shot may qualify for the NTP.</p>` : ""}
  </div>`
       : "";
-    if ($("#teamsPageHeading")) $("#teamsPageHeading").textContent = `Groups and Teams Day ${day} ${cname} · ${ids.length} positions · ${method === "shotgun" ? "Shotgun" : method === "two" ? "Two Tees" : "Single Tee"}${locked ? " · EVENT LOCKED" : ""}`;
+    if ($("#teamsPageHeading")) $("#teamsPageHeading").textContent = `Groups and Teams${store.event.days>1?` Day ${day}`:""} ${cname} · ${ids.length} positions · ${method === "shotgun" ? "Shotgun" : method === "two" ? "Two Tees" : "Single Tee"}${locked ? " · EVENT LOCKED" : ""}`;
+    const instructions=$("#teamsPageInstructions");
+    if(instructions)instructions.textContent=competitionIsOn("fourball",day,store.event)
+      ? "Set the playing groups, 4BBB partners and starting positions."
+      : "Set the playing groups and starting positions.";
     host.innerHTML = `<div class="teamsTop">
    <div><h3>${esc(store.event.name)}</h3></div>
-   <div class="teamsTopActions">${dayTabs("groupday", day)}<button type="button" class="primary" id="printDrawCopy">Print Copy</button><button type="button" class="soft" id="printEventCompetitions">Print Competitions</button>${locked ? "" : `<button class="soft backToPlan" id="backToEventSetup">← Back to Event Setup</button>`}</div>
+   <div class="teamsTopActions">${dayTabs("groupday", day)}${!starterRegistrationLocked(day,store.event)&&(!store.cloud?.eventId||store.cloud.role==="organiser")?'<button type="button" class="primary" id="starterRegistration">Player Registration</button>':""}${!dailyHandicapLocked(day,store.event)?'<button type="button" class="soft" id="teamsDailyHcp">Daily Hcp</button>':""}<button type="button" class="primary" id="printDrawCopy">Print Copy</button><button type="button" class="soft" id="printCartAllocations">Player's Cart Allocations</button><button type="button" class="soft" id="printEventCompetitions">Print Competitions</button>${locked ? "" : `<button class="soft backToPlan" id="backToEventSetup">← Back to Event Setup</button>`}</div>
  </div>
    ${(store.event.competitions || []).includes("capTeams") ? capTeamsHtml(store.event, capRoster(), capTeamsLocked()) : ""}
- ${locked ? `<div class="lockedBanner">🔒 Event Locked — players, competitions and teams are fixed. The playing tee and single-tee starting hole remain changeable until scoring begins.</div>` : teamsSaved ? `<div class="lockedBanner teamsSavedBanner">🔒 ${store.event.days === 1 ? "Teams are" : `Day ${day} teams are`} locked. They will remain unchanged while you move through Event Setup.</div>` : `<div class="teamsToolbar"><div class="drawMethods"><button class="${store.event.drawMode === "history" ? "primary" : "soft"}" id="historyBalanced">History Balanced</button><button class="${store.event.drawMode === "ga" ? "primary" : "soft"}" id="gaBalanced">GA Balanced</button><button class="${store.event.drawMode === "random" ? "primary" : "soft"}" id="randomiseGroups">Random</button><button class="${store.event.drawMode === "manual" ? "primary" : "soft"}" id="manualMode">Manual</button>${method==="shotgun"?`<button type="button" class="${setup.providedSlots?"primary":"soft"}" id="usingListProvided" ${firstDayScoreEntry(day)||Object.keys(store.event.manualScorecards?.[key]?.groups||{}).length?"disabled":""}>Using List Provided</button>`:""}</div><div class="teamsStatus">${store.event.swapPlayer ? "First player selected — now click Swap beside the player to exchange with." : store.event.drawMode === "manual" ? "Manual mode active — click Swap beside any player to begin." : store.event.drawMode === "ga" ? (store.event.gaBalanceSearch === "exact" ? "GA Balanced minimises the difference between group GA totals while preserving 4BBB partner restrictions." : "GA Balanced — closest totals found for this larger field; review the group totals below.") : store.event.drawMode === "random" ? "Random draw selected." : store.event.drawMode === "mixing" ? "Maximum Player Mixing plans the whole event together." : store.event.days === 1 ? "History Balanced uses previous playing history to vary the groups and partnerships." : "History Balanced looks for new partners first and spaces unavoidable group repeats across playing days."}</div></div>`}
- ${!locked ? `<div class="ntpBox mixingChoice"><button type="button" class="${store.event.drawMode === "mixing" ? "primary" : "soft"}" id="maximumPlayerMixing" ${eventDays().some(d=>firstDayScoreEntry(d) || Object.keys(store.event.manualScorecards?.["day"+d]?.groups || {}).length)?"disabled":""}>Maximum Player Mixing</button> <button type="button" class="primary" id="lockAllEventTeams" ${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?"disabled":""}>Lock All Teams All Days</button>${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?'<p><b>All days’ teams are saved and locked.</b></p>':''}<p>Draw all days together to maximise different groupmates and avoid repeated 4BBB partners. Existing saved days are replaced only after confirmation.</p></div>` : ""}
+ ${locked ? `<div class="lockedBanner">🔒 Event Locked — players, competitions and teams are fixed. The playing tee and single-tee starting hole remain changeable until scoring begins.</div>` : teamsSaved ? `<div class="lockedBanner teamsSavedBanner">🔒 ${store.event.days === 1 ? "Teams are" : `Day ${day} teams are`} locked. They will remain unchanged while you move through Event Setup.</div>` : `<div class="teamsToolbar"><div class="drawMethods"><button class="${store.event.drawMode === "history" ? "primary" : "soft"}" id="historyBalanced">History Balanced</button><button class="${store.event.drawMode === "ga" ? "primary" : "soft"}" id="gaBalanced" aria-expanded="false" aria-controls="handicapBalanceChoices">Hcp Balanced</button><button class="${store.event.drawMode === "random" ? "primary" : "soft"}" id="randomiseGroups">Random</button><button class="${store.event.drawMode === "manual" ? "primary" : "soft"}" id="manualMode">Manual</button>${method==="shotgun"||useCustomerNumbers?`<button type="button" class="${setup.providedSlots?"primary":"soft"}" id="usingListProvided" ${firstDayScoreEntry(day)||Object.keys(store.event.manualScorecards?.[key]?.groups||{}).length?"disabled":""}>${store.event.strokeIntakeMode||useCustomerNumbers?"Set per Customer’s instructions":"Using List Provided"}</button>`:""}${window.GES_TEAM_IMPORT?`<button type="button" class="soft" id="pasteArrangedTeams" ${teeScoringStarted||Object.keys(store.event.manualScorecards?.[key]?.groups||{}).length?"disabled":""}>Paste Arranged Teams</button>`:""}</div><div id="handicapBalanceChoices" hidden><button type="button" class="soft" id="balanceByGa">Based on GA</button> <button type="button" class="soft" id="balanceByHcp">Based on Hcp</button></div><div class="teamsStatus">${store.event.swapPlayer ? "First player selected — now click Swap beside the player to exchange with." : store.event.drawMode === "manual" ? "Manual mode active — click Swap beside any player to begin." : store.event.drawMode === "ga" ? (store.event.gaBalanceSearch === "exact" ? `Hcp Balanced by ${store.event.handicapBalanceBasis === "hcp" ? "Hcp" : "GA"} minimises the difference between group totals while preserving 4BBB partner restrictions.` : `Hcp Balanced by ${store.event.handicapBalanceBasis === "hcp" ? "Hcp" : "GA"} · closest totals found for this field.`) : store.event.drawMode === "random" ? "Random draw selected." : store.event.drawMode === "mixing" ? "Maximum Player Mixing plans the whole event together." : store.event.days === 1 ? "History Balanced uses previous playing history to vary the groups and partnerships." : "History Balanced looks for new partners first and spaces unavoidable group repeats across playing days."}</div></div>`}
+ ${!locked ? `<div class="ntpBox mixingChoice"><div class="mixingActions"><button type="button" class="${store.event.drawMode === "mixing" ? "primary" : "soft"}" id="maximumPlayerMixing" ${eventDays().some(d=>firstDayScoreEntry(d) || Object.keys(store.event.manualScorecards?.["day"+d]?.groups || {}).length)?"disabled":""}>Maximum Player Mixing</button> <button type="button" class="primary" id="lockAllEventTeams" ${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?"disabled":""}>Lock All Teams All Days</button><button type="button" class="soft" id="reviewFinalPlanning">Review and Finalise Planning</button></div>${eventDays().every(d=>store.event.groupSetup?.["day"+d]?.saved)?'<p><b>All days’ teams are saved and locked.</b></p>':''}<p>Draw all days together to maximise different groupmates and avoid repeated 4BBB partners. Existing saved days are replaced only after confirmation.</p></div>` : ""}
  ${mixingSummaryHtml()}
  ${day > 1 && !locked && !teamsSaved ? `<div class="day2HistoryNote"><b>Day ${day} balancing:</b> today's draw treats earlier groups and 4BBB partnerships as fresh history and gives them strong repeat penalties.</div>` : ""}
  ${awaitingIds.length ? `<div class="planningAwaitingNotice"><b>${awaitingIds.length} player${awaitingIds.length === 1 ? " is" : "s are"} still awaiting a reply.</b><span>They remain amber in this provisional plan. Return to Event Setup to mark each acceptance green before locking.</span></div>` : ""}
@@ -12714,11 +14577,25 @@ function estimateEventGa(handicap, rating, category, calculate) {
  ${!locked && !teamsSaved ? `<p role="status">${store.event.teamOrderSwap?.day === day ? `Team ${store.event.teamOrderSwap.index + 1} selected — click Swap on the team to exchange tee slots with, or click the selected button to cancel.` : "To change the order of play, click Swap beside the starting hole on two teams. Players and partnerships stay together; the teams exchange numbers and tee slots."}</p>` : ""}
  <div class="groupGrid">${groups
    .map(
-     (g, gi) => `<div class="playingGroup">
-   <div class="groupHead"><div><h4>${esc(setup.providedTeams?.[gi]?.name||"Group "+(gi+1))}</h4>${setup.providedTeams?.[gi]?.division?`<div>${esc(setup.providedTeams[gi].division)}</div>`:""}<small>${g.filter((x) => String(x) !== NO_PARTNER_ID).length} actual player${g.filter((x) => String(x) !== NO_PARTNER_ID).length === 1 ? "" : "s"}${g.some((x) => String(x) === NO_PARTNER_ID) ? " + No Partner" : ""} · Tee time ${groupTeeTime(day, gi)}</small><strong class="groupGaTotal">${esc(groupGaLabel(g, day))}</strong></div>${startControl(gi)}<button type="button" class="${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "primary" : "soft"}" data-swapteam="${gi}" aria-label="Swap whole team ${gi + 1}" ${locked || teamsSaved || teeScoringStarted ? "disabled" : ""}>${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "Selected · Cancel" : "Swap"}</button></div>
-   <div class="groupPlayers">${g.map((pid, pi) => playerRow(pid, gi, pi)).join("")}</div>
-   ${ambroseRoleBlock(g, gi)}
-   ${setup.shortTeams?.[String(gi)] ? (()=>{const a=setup.shortTeams[String(gi)];return `<div class="vpAssignment"><b>${ambroseIsOn(store.event, day)?'Three-player Ambrose team':'Virtual Player: '+esc(eventPlayer(a.virtualPlayer, day)?.name||'Not selected')+' (VP)'}</b>${Object.entries(a.ntpExtraPlayers||{}).map(([hole,id])=>`<span class="ntpExtra"><b>Hole ${hole} NTP Extra Shot:</b> ${esc(eventPlayer(id, day)?.name||'Player')} — two shots</span>`).join('')}${a.ntpExtraPlayer?`<span class="ntpExtra">NTP Extra Shot: ${esc(eventPlayer(a.ntpExtraPlayer, day)?.name||'Player')} — two shots on each NTP hole</span>`:''}</div>`;})():''}
+     (g, gi) => {
+       const providedTeam = setup.providedTeams?.[gi];
+       const groupName = "Group " + (gi + 1);
+       const withdrawn=id=>Boolean(store.event.starterRegistration?.[key]?.[id]?.withdrew);
+       const remaining=g.filter(id=>!withdrawn(id));
+       const incompleteAmbrose=ambroseIsOn(store.event,day)&&remaining.length<3;
+       const ambrose=ambroseIsOn(store.event,day);
+       const ambroseNotice=ambrose&&remaining.length===3?threePlayerAmbroseNotice(store.event,day,remaining):null;
+       return `<div class="playingGroup">
+   ${providedTeam?.name ? `<h4 class="groupTeamTitle">${esc(providedTeam.name)}</h4>` : ""}
+   <div class="groupHead"><div>
+     ${!providedTeam?.name ? `<h4>${groupName}</h4>` : store.event.strokeIntakeMode ? `<div>${groupName}</div>` : ""}
+     ${providedTeam?.division ? `<div>${esc(providedTeam.division)}</div>` : ""}
+     <small>Tee time ${groupTeeTime(day, gi)}</small>
+     <strong class="groupGaTotal">${ambrose?esc(ambroseDrawHandicapLabel(remaining,day)):""}</strong>
+   </div>${startControl(gi)}<button type="button" class="${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "primary" : "soft"}" data-swapteam="${gi}" aria-label="Swap whole team ${gi + 1}" ${locked || teamsSaved || teeScoringStarted ? "disabled" : ""}>${store.event.teamOrderSwap?.day === day && store.event.teamOrderSwap.index === gi ? "Selected · Cancel" : "Swap"}</button></div>
+   <div class="groupPlayers">${g.map((pid, pi) => withdrawn(pid)?"":playerRow(pid, gi, pi)).join("")}</div>
+   ${incompleteAmbrose?'<div class="emergencyWarning"><b>Ambrose team needs at least 3 players</b></div>':ambroseRoleBlock(remaining, gi)}
+   ${ambroseNotice?`<div class="vpAssignment"><b>${esc(ambroseNotice.heading)}</b><span>${esc(ambroseNotice.detail)}</span></div>`:!ambrose&&setup.shortTeams?.[String(gi)] ? (()=>{const a=setup.shortTeams[String(gi)];return `<div class="vpAssignment"><b>Virtual Player: ${esc(eventPlayer(a.virtualPlayer, day)?.name||'Not selected')} (VP)</b>${Object.entries(a.ntpExtraPlayers||{}).map(([hole,id])=>`<span class="ntpExtra"><b>Hole ${hole} NTP Extra Shot:</b> ${esc(eventPlayer(id, day)?.name||'Player')} — two shots</span>`).join('')}${a.ntpExtraPlayer?`<span class="ntpExtra">NTP Extra Shot: ${esc(eventPlayer(a.ntpExtraPlayer, day)?.name||'Player')} — two shots on each NTP hole</span>`:''}</div>`;})():''}
    ${
      !locked && !teamsSaved &&
      store.event.swapPlayer &&
@@ -12734,7 +14611,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
        : ""
    }
    ${pairBlock(g,gi)}
- </div>`,
+ </div>`;
+     },
    )
    .join("")}</div>
  ${
@@ -12770,7 +14648,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
    ${locked ? "" : teamsSaved ? `<button class="soft unlockGroups" id="unlockGroups">${store.event.days === 1 ? "Unlock Teams" : `Unlock Day ${day} Teams`}</button>` : `<button class="primary saveGroups" id="saveGroups">${store.event.days === 1 ? "Save Teams" : `Save Day ${day} Teams`}</button>`}
  </div>
  ${teamsFinalCheckHtml()}
- ${locked ? "" : `<div class="lockEventPanel"><div><b>Final event control</b><span>Send the confirmed groups, tee times, tee and handicaps as the final update.</span></div><button class="lockEventBtn" id="lockEvent" ${lockReady ? "" : "disabled"}>ALL SET — FINAL UPDATE</button></div>`}`;
+ ${locked ? "" : `<div class="lockEventPanel" id="finalEventControl" tabindex="-1"><div><b>Final event control</b><span>Send the confirmed groups, tee times, tee and handicaps as the final update.</span></div><button class="lockEventBtn" id="lockEvent" ${lockReady ? "" : "disabled"}>ALL SET — FINAL UPDATE</button></div>`}`;
 
     $$("[data-groupday]").forEach(
       (b) =>
@@ -12832,7 +14710,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         const blocker = firstDayScoreEntry(day);
         if (blocker)
           return alert(
-            `The starting hole cannot be changed. ${eventPlayer(blocker.scorerId, day)?.name || "A player"} has ${blocker.finalTotal ? "a final total recorded" : `an entry recorded on Hole ${blocker.hole}`}.`,
+            `The starting hole cannot be changed. ${eventPlayer(blocker.scorerId, day)?.name || "A player"} has an entry recorded on Hole ${blocker.hole}.`,
           );
         const nextHole = +$("#lockedStartHole").value;
         if (nextHole === startingHole) return;
@@ -12865,14 +14743,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
         return alert("These appointments cannot be changed because this team has started scoring.");
       store.event.ambroseRoleAssignments ||= {};
       store.event.ambroseRoleAssignments[key] ||= {};
-      const assignment = store.event.ambroseRoleAssignments[key][groupIndex] ||= {};
-      assignment[field] = String(playerId);
-      const team = ambroseTeam(day, groupIndex),
-        roles = ambroseRoles(day, groupIndex);
-      if (field === "scorerId" && assignment.markerId === assignment.scorerId)
-        assignment.markerId = team.find((id) => id !== assignment.scorerId) || "";
-      if (field === "markerId" && assignment.markerId === roles.scorerId)
-        assignment.markerId = team.find((id) => id !== roles.scorerId) || "";
+      const roles=ambroseRoles(day,groupIndex);
+      if(!roles.team.includes(String(playerId)))return;
+      store.event.ambroseRoleAssignments[key][groupIndex]=changeAmbroseRole(roles,field,String(playerId));
       writeLocalStore();
       if (store.cloud?.role === "organiser" && store.cloud.eventId)
         await updateCloudEvent();
@@ -12896,7 +14769,10 @@ function estimateEventGa(handicap, rating, category, calculate) {
         renderTeamsPage();
         renderPlayerExperience();
       };
+    if($("#starterRegistration"))$("#starterRegistration").onclick=()=>openStarterRegistration(day);
+    if($("#teamsDailyHcp"))$("#teamsDailyHcp").onclick=()=>openDailyHandicapMenu(day);
     $("#printDrawCopy").onclick = () => printDrawCopy(day);
+    $("#printCartAllocations").onclick = () => printDrawCopy(day, true);
     $("#printEventCompetitions").onclick = () => printCompetitions(store.event);
     if (locked) return;
     $("#backToEventSetup").onclick = reopenEventPlan;
@@ -12914,9 +14790,23 @@ function estimateEventGa(handicap, rating, category, calculate) {
         renderTeamsPage();
       };
     if ($("#lockAllEventTeams")) $("#lockAllEventTeams").onclick = lockAllEventTeams;
+    if ($("#reviewFinalPlanning")) $("#reviewFinalPlanning").onclick = () => {
+      const panel=$("#finalEventControl");
+      panel.focus({preventScroll:true});
+      panel.scrollIntoView({block:"end"});
+    };
     if ($("#maximumPlayerMixing")) $("#maximumPlayerMixing").onclick = applyMaximumPlayerMixing;
-    if ($("#usingListProvided")) $("#usingListProvided").onclick = () => openProvidedDraw(day);
-    if ($("#gaBalanced")) $("#gaBalanced").onclick = () => applyGaBalancedDraw(day);
+    if ($("#pasteArrangedTeams")) $("#pasteArrangedTeams").onclick=()=>openArrangedTeamImport(day);
+    if ($("#usingListProvided")) $("#usingListProvided").onclick = () => useCustomerNumbers ? openArrangedTeamImport(day,true) : openProvidedDraw(day);
+    if ($("#gaBalanced")) {
+      const trigger=$("#gaBalanced"), choices=$("#handicapBalanceChoices");
+      trigger.onclick=()=>{
+        choices.hidden=!choices.hidden;
+        trigger.setAttribute("aria-expanded",String(!choices.hidden));
+      };
+      $("#balanceByGa").onclick=()=>applyGaBalancedDraw(day,"ga");
+      $("#balanceByHcp").onclick=()=>applyGaBalancedDraw(day,"hcp");
+    }
     if ($("#historyBalanced")) $("#historyBalanced").onclick = () => {
       delete store.event.teamOrderSwap;
       store.event.drawMode = "history";
@@ -13069,10 +14959,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         )
       ) {
         ensureEventTeePlanning(store.event);
-        eventDays(store.event).forEach(eventDay => ["men", "women"].forEach(category =>
-          captureEventTeeNames(store.event, eventDay, category, authoritativeMasterCourse(store.event["course" + eventDay]), true),
-        ));
-        refreshEventCourseSnapshot(store.event);
+        store.event.courseSnapshot = cloudPayload(store.event).courses;
         store.event.locked = true;
         store.event.status = "locked";
         store.event.setupStage = "final";
@@ -13082,9 +14969,23 @@ function estimateEventGa(handicap, rating, category, calculate) {
           store.event.teeSelectionFinalised["day" + eventDay] = true;
           recordEventHandicapHistory(eventDay);
         }
-        save();
-        if (store.cloud?.role === "organiser" && store.cloud.eventId) await updateCloudEvent();
-        renderTeamsPage();
+        if (save()===false) {
+          alert("The final update could not be saved on this device.");
+          return;
+        }
+        if (store.cloud?.role === "organiser" && store.cloud.eventId && !await updateCloudEvent()) {
+          renderTeamsPage();
+          return;
+        }
+        nav("home");
+        renderHome();
+        const publish=$("#publishCloudEvent");
+        if(publish&&!publish.disabled){
+          publish.focus({preventScroll:true});
+          publish.scrollIntoView({block:"nearest"});
+        }else{
+          $("#home").scrollIntoView({block:"start"});
+        }
       }
     };
     if ((store.event.competitions || []).includes("capTeams")) bindCapTeams(store.event, capRoster(), renderTeamsPage);
@@ -13116,26 +15017,43 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function ambroseTeam(day, groupIndex, event = store.event) {
     return (event?.groupSetup?.["day" + day]?.groups?.[groupIndex] || [])
+      .filter(id=>id!=null)
       .map(String)
-      .filter((id) => id && id !== NO_PARTNER_ID);
+      .filter(id=>id&&id!==NO_PARTNER_ID);
   }
-  function ambroseRoles(day, groupIndex) {
-    const team = ambroseTeam(day, groupIndex),
-      assigned = store.event?.ambroseRoleAssignments?.["day" + day]?.[groupIndex] || {},
-      assignedScorer = String(assigned.scorerId || ""),
-      scorerId = team.includes(assignedScorer) ? assignedScorer : team[0] || "",
-      assignedMarker = String(assigned.markerId || ""),
-      defaultMarker = team.find((id) => id !== scorerId) || "";
-    return {
-      scorerId,
-      markerId:
-        store.event?.ambroseScoringMode === "scorerOnly"
-          ? ""
-          : team.includes(assignedMarker) && assignedMarker !== scorerId
-            ? assignedMarker
-            : defaultMarker,
-      team,
-    };
+  function resolveAmbroseRoles(team,assigned,mode,lastFirst) {
+    const order=lastFirst?[...team].reverse():team;
+    const scorerId=team.includes(assigned?.scorerId)?assigned.scorerId:order[0]||"";
+    const markerId=mode==="scorerOnly"?"":team.includes(assigned?.markerId)&&assigned.markerId!==scorerId
+      ?assigned.markerId:order.find(id=>id!==scorerId)||"";
+    return {scorerId,markerId};
+  }
+  function usesLastAmbroseRoles(event) {
+    return event.ambroseRoleOrder==="last"||(!event.locked&&!event.previewPublishedAt&&!store.cloud?.eventId);
+  }
+  function ambroseRoles(day,groupIndex,event=store.event) {
+    const team=ambroseTeam(day,groupIndex,event);
+    const assigned=event.ambroseRoleAssignments?.["day"+day]?.[groupIndex];
+    return {...resolveAmbroseRoles(team,assigned,event.ambroseScoringMode,usesLastAmbroseRoles(event)),team};
+  }
+  function changeAmbroseRole(roles,field,id) {
+    const selection={scorerId:roles.scorerId,markerId:roles.markerId};
+    if(field==="scorerId"&&id===selection.markerId)selection.markerId=selection.scorerId;
+    selection[field]=id;
+    return selection;
+  }
+  function materialiseAmbroseRoles(event,day) {
+    if(!ambroseIsOn(event,day))return;
+    const key="day"+day,groups=event.groupSetup?.[key]?.groups||[];
+    const assignments=Object.fromEntries(groups.map((group,index)=>{
+      const {scorerId,markerId}=ambroseRoles(day,index,event);
+      return [index,{scorerId,markerId}];
+    }));
+    (event.ambroseRoleAssignments ||= {})[key]=assignments;
+  }
+  function ambroseRoleOptions(seats,selectedId,day,excludeId="") {
+    return seats.map((id,index)=>id&&id!==excludeId&&id!==NO_PARTNER_ID
+      ?`<option value="${esc(id)}" ${id===selectedId?"selected":""}>Player ${index+1} · ${esc(eventPlayerName(id,day))}</option>`:"").join("");
   }
   function ambroseTeamHasEntries(day, groupIndex) {
     return ambroseTeam(day, groupIndex).some((playerId) =>
@@ -13150,11 +15068,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
     rec.ambrose = rec.ambrose || { drivePlayerId: "" };
     return rec;
   }
+  function ambroseHandicapForValues(values) {
+    if (values.length < 3 || values.length > 4 || values.some(value=>value==null||!Number.isFinite(+value))) return null;
+    return values.reduce((sum,value)=>sum + +value,0)/(values.length*2);
+  }
   function ambroseTeamHandicap(day, groupIndex) {
-    const team = ambroseTeam(day, groupIndex),
-      values = team.map((id) => playerDailyHandicap(id, day));
-    if (!team.length || values.some((value) => value == null)) return null;
-    return values.reduce((sum, value) => sum + +value, 0) / (team.length * 2);
+    return ambroseHandicapForValues(ambroseTeam(day,groupIndex).map(id=>playerDailyHandicap(id,day)));
   }
   function phoneHandicapDisplay(playerId, day, groupIndex) {
     const team=ambroseIsOn(store.event,day),value=team?ambroseTeamHandicap(day,groupIndex):playerDailyHandicap(playerId,day);
@@ -13200,11 +15119,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     return Array.from({ length: 18 }, (_, index) => index + 1).every(
       (hole) => ambroseHoleAgreement(day, groupIndex, hole).complete,
     );
-  }
-  function ambroseTeamAccepted(day, groupIndex) {
-    const roles = ambroseRoles(day, groupIndex);
-    return [roles.scorerId, roles.markerId].filter(Boolean).every(id =>
-      Boolean(scorerStore(day,id)._meta?.finalisedAt) && roundUploadAccepted(day,id));
   }
   function ambroseDriveCounts(day, groupIndex, scorerId) {
     const counts = Object.fromEntries(
@@ -13332,16 +15246,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function rememberPlayerWelcome(playerId) {
     localStorage.setItem(welcomeKey(playerId), "yes");
   }
-  function openPlayerRulesFromWelcome(playerId) {
-    // The welcome screen is local to a player's phone. Do not use the broad
-    // save() path here: that also renders organiser pages and can interrupt
-    // the first player-only navigation on a joined device.
-    rememberPlayerWelcome(playerId);
-    store.event.playerRulesOpen = true;
-    store.event.playerRoundMode = "preview";
-    writeLocalStore();
-    renderPlayerExperience();
-  }
   function renderCompletedScorecard(selected, day) {
     const host = $("#playerExperience");
     if (!roundFinalisedFor(day, selected)) {
@@ -13349,6 +15253,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       save();
       return renderPlayerExperience();
     }
+    const puttingOn = competitionIsOn("teamPutts", day);
     const nextDay = eventDays().find(next => next > day && dayFieldIds(next).includes(String(selected)) && !eventDayComplete(next));
     const p = eventPlayer(selected,day),
       c = course(store.event["course" + day]),
@@ -13388,8 +15293,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
 
  <div class="completedCardBanner"><div><small>DAILY HANDICAP</small><b>${esc(formatPlayingHandicap(hcp))}</b></div><div><small>STARTING TEE</small><b>Hole ${start}</b></div><div><small>STATUS</small><b>✓ Finalised</b></div></div>
  ${recoveredRoundAccepted(day, selected) ? '<p class="completedCardHelp">Your organiser accepted this round after emergency recovery. Your scorecard is complete.</p>' : ""}<details class="completedCardHelp"><summary>About this scorecard</summary><p>Read-only card. <b>Hcp +/-</b> shows the handicap adjustment on each hole. A minus means a plus-handicap golfer gives a stroke back.</p></details>
- <div class="completedScoreTable"><div class="completedScoreHead"><span>Hole</span><span>Par</span><span>Index</span><span>Score</span><span>Hcp +/-</span><span>Points</span><span>Putts</span></div>${rows.map((r) => `<div class="completedScoreRow ${r.adjustment < 0 ? "givesStroke" : ""}"><b>${r.h}</b><span>${r.par || "—"}</span><span>${esc(r.indexVal || "—")}</span><span>${r.gross === "" ? "—" : esc(r.gross)}</span><strong>${signed(r.adjustment)}</strong><span>${r.points == null ? "—" : r.points}</span><span>${r.putts === "" ? "—" : r.putts}</span></div>`).join("")}</div>
- <div class="completedTotals"><div><small>FRONT 9</small><b>${front.gross} strokes · ${front.points} pts · ${front.putts} putts</b></div><div><small>BACK 9</small><b>${back.gross} strokes · ${back.points} pts · ${back.putts} putts</b></div><div class="grand"><small>18-HOLE TOTAL</small><b>${all.gross} strokes · ${all.points} pts · ${all.putts} putts</b></div></div>
+ <div class="completedScoreTable${puttingOn ? "" : " noPutting"}"><div class="completedScoreHead"><span>Hole</span><span>Par</span><span>Index</span><span>Score</span><span>Hcp +/-</span><span>Points</span>${puttingOn ? "<span>Putts</span>" : ""}</div>${rows.map((r) => `<div class="completedScoreRow ${r.adjustment < 0 ? "givesStroke" : ""}"><b>${r.h}</b><span>${r.par || "—"}</span><span>${esc(r.indexVal || "—")}</span><span>${r.gross === "" ? "—" : esc(r.gross)}</span><strong>${signed(r.adjustment)}</strong><span>${r.points == null ? "—" : r.points}</span>${puttingOn ? `<span>${r.putts === "" ? "—" : r.putts}</span>` : ""}</div>`).join("")}</div>
+ <div class="completedTotals"><div><small>FRONT 9</small><b>${front.gross} strokes · ${front.points} pts${puttingOn ? ` · ${front.putts} putts` : ""}</b></div><div><small>BACK 9</small><b>${back.gross} strokes · ${back.points} pts${puttingOn ? ` · ${back.putts} putts` : ""}</b></div><div class="grand"><small>18-HOLE TOTAL</small><b>${all.gross} strokes · ${all.points} pts${puttingOn ? ` · ${all.putts} putts` : ""}</b></div></div>
  ${nextDay ? `<button class="startRoundBtn" id="nextFromCompletedCard">VIEW DAY ${nextDay}</button>` : ""}<button class="startRoundBtn" id="backFromCompletedCardBottom">BACK TO PLAYER VIEW</button></div>`;
     const completedCard = host.querySelector?.(".completedCardPage");
     if (completedCard) {
@@ -13637,6 +15542,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const host = $("#playerExperience"),
       ctx = playerGroupContext(selected, day);
     if (!ctx) return renderPlayerExperience();
+    const golferPicker=host.querySelector(".gesPreviewSelector");
     const roles = ambroseRoles(day, ctx.groupIndex),
       editable = [roles.scorerId, roles.markerId].includes(String(selected)),
       entryScorerId = editable ? String(selected) : roles.scorerId,
@@ -13656,11 +15562,11 @@ function estimateEventGa(handicap, rating, category, calculate) {
       driveId = String(record.ambrose?.drivePlayerId || ""),
       ntp = ntpHolesFor(day).includes(hole),
       holder = ntp ? currentNtpHolder(day, hole) : null,
-      extraNtpPlayerId = roles.team.length === 3
+      extraNtpPlayerId = ntp && roles.team.length === 3
         ? String(
             ctx.setup.ntpExtraPlayers?.[String(hole)] ||
               ctx.setup.ntpExtraPlayer ||
-              "",
+              starterAmbroseNtpAssignments(store.event,day,roles.team.map(String)).attempts[hole] || "",
           )
         : "",
       handicap = ambroseTeamHandicap(day, ctx.groupIndex),
@@ -13689,8 +15595,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
       : isPrimary
         ? "TEAM SCORER"
         : "TEAM MARKER — CHECKING CARD";
+    const organiserCanSwitch=!editable&&roles.scorerId&&!isPlayerDevice()&&
+      (!store.cloud?.eventId||store.cloud.role==="organiser");
     host.innerHTML = `<div class="scoringPhone ambrosePhone">
       <div class="ambroseRole"><div><small>AMBROSE · TEAM ${ctx.groupIndex + 1}</small><h2>${roleLabel}</h2></div><span>${completeCount}/18 agreed</span></div>
+      ${!editable?`<div class="card"><p>Only the assigned team scorer${roles.markerId?" or checking marker":""} can enter scores on this card.</p>
+        ${organiserCanSwitch?'<button type="button" class="soft" id="viewAmbroseTeamScorer">Switch to team scorer</button>':""}</div>`:""}
       <div class="holeTracker" aria-label="Ambrose hole status"><div class="holeTrackerKey"><span><i class="complete">✓</i> Agreed</span><span><i class="mismatch">!</i> Check</span><span><i class="current"></i> Current</span></div><div class="holeTrackerGrid">${sequence.slice(trackerStart, trackerEnd).map((h, offset) => { const i = trackerStart + offset, state = trackerStates[i]; return `<button type="button" class="holeTrack ${state}${i === position ? " current" : ""}" data-ambrosehole="${i}"><b>${h}</b>${state === "complete" ? "<small>✓</small>" : state === "mismatch" ? "<small>!</small>" : ""}</button>`; }).join("")}</div></div>
       ${agreement.mismatch ? '<div class="mismatchHoleAlert"><div><strong>Score or selected drive does not agree</strong><span>The scorer and marker should check this hole.</span></div></div>' : ""}
       <div class="holeHero ${ntp ? "isNtp" : ""}"><div><small>HOLE</small><strong>${store.event.courseLayouts?.["day"+day] ? layoutHoleHeading(day,hole) : hole}</strong></div><div><small>PAR</small><b>${par}</b></div><div><small>INDEX</small><b>${esc(v.index?.[index] || "—")}</b></div><div><small>${courseDistanceUnit(v).toUpperCase()}</small><b>${metres}</b></div></div>
@@ -13698,13 +15608,43 @@ function estimateEventGa(handicap, rating, category, calculate) {
         <div class="ambroseGross"><small>Strokes taken on Hole ${hole}</small><div class="scoreStepper ${scoreEntered(gross) ? "set" : "unset"}"><button type="button" id="ambroseMinus" ${editable ? "" : "disabled"}>−</button><button type="button" class="stepValue" id="ambroseGross" ${editable ? "" : "disabled"}>${scoreEntered(gross) ? gross : par}</button><button type="button" id="ambrosePlus" ${editable ? "" : "disabled"}>+</button></div></div>
         <div class="ambroseDrive"><div class="ambroseDriveHeading"><b>Drive taken?</b><small>Tap correct player to correct an error.</small></div><div class="ambroseDriveChoices">${roles.team.map((id) => `<button type="button" data-ambrosedrive="${id}" class="${driveId === id ? "selected" : ""}" ${editable ? "" : "disabled"}><span>${esc(eventPlayer(id, day)?.name || "Player")}</span><small><b>+</b><strong>${counts[id] || 0}</strong><em>of</em><strong>${minimum}</strong></small></button>`).join("")}</div></div>
       </div>
-      ${ntp ? `<div class="ntpPlayCard ambroseNtp"><div><b>Nearest the Pin — Hole ${hole}</b>${extraNtpPlayerId ? `<strong class="ambroseExtraShot">TWO SHOTS: ${esc(eventPlayer(extraNtpPlayerId, day)?.name || "One player")}</strong>` : ""}<span>${holder ? `Current holder: ${esc(eventPlayer(holder.id, day)?.name || "Player")}` : "No name recorded yet"}</span><strong>Who signed the NTP card?</strong></div>${isPrimary ? `<div class="ambroseNtpNames">${roles.team.map((id) => `<button type="button" data-ambrosentp="${id}" class="${String(record.ntp?.entrantId || "") === id && record.ntp?.confirmedAt ? "selected" : ""}">${esc(eventPlayer(id, day)?.name || "Player")}</button>`).join("")}${record.ntp?.confirmedAt ? `<button type="button" class="soft" id="undoAmbroseNtp">Undo</button><small>Recorded ${new Date(record.ntp.confirmedAt).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}</small>` : ""}</div>` : "<small>The team scorer records the NTP card entry.</small>"}</div>` : ""}
+      ${ntp ? `<section class="ntpPlayCard ambroseNtp">
+        <div><b>Nearest the Pin — Hole ${hole}</b>
+          ${extraNtpPlayerId ? `<strong class="ambroseExtraShot">TWO SHOTS: ${esc(eventPlayer(extraNtpPlayerId, day)?.name || "One player")}</strong>` : ""}
+          <span>${holder ? `Current holder: ${esc(eventPlayer(holder.id, day)?.name || "Player")}` : "No name recorded yet"}</span>
+        </div>
+        ${isPrimary ? `<fieldset class="ambroseNtpQuestion">
+          <legend>Was any player's name recorded as NTP?</legend>
+          <div class="ntpResponse">
+            <button type="button" class="soft" id="ambroseNtpYes" aria-controls="ambroseNtpWho" aria-expanded="${Boolean(record.ntp?.confirmedAt)}" aria-pressed="${Boolean(record.ntp?.confirmedAt)}">Yes</button>
+            <button type="button" class="soft" id="ambroseNtpNo" aria-pressed="${record.ntp?.declined===true}">No</button>
+          </div>
+          <label id="ambroseNtpWho" ${record.ntp?.confirmedAt?"":"hidden"}>Who?
+            <select id="ambroseNtpPlayer">
+              <option value="" disabled ${record.ntp?.confirmedAt?"":"selected"}>Select a player</option>
+              ${roles.team.map(id=>`<option value="${esc(id)}" ${record.ntp?.confirmedAt&&String(record.ntp.entrantId||roles.scorerId)===id?"selected":""}>${esc(eventPlayer(id,day)?.name||"Player")}</option>`).join("")}
+            </select>
+          </label>
+        </fieldset>` : "<small>The team scorer records the NTP card entry.</small>"}
+      </section>` : ""}
       <div class="holeNav"><button class="soft" id="prevHole" ${position === 0 ? "disabled" : ""}>← Previous</button><button class="primary" id="nextHole">${position === 17 ? "FINISH TEAM CARD" : "Next Hole →"}</button></div>
     </div>`;
     const showAmbroseSaveFailure = () => {
       setCloudMessage("Score not saved — please try again.");
       const button = $("#nextHole");
       if (button) button.disabled = false;
+    };
+    if(golferPicker)host.prepend(golferPicker);
+    const switchScorer=$("#viewAmbroseTeamScorer");
+    if(switchScorer)switchScorer.onclick=()=>{
+      const previous=store.event.playerPreviewId;
+      store.event.playerPreviewId=roles.scorerId;
+      if(writeLocalStore()===false){
+        store.event.playerPreviewId=previous;
+        showAmbroseSaveFailure();
+        return;
+      }
+      renderPlayerExperience();
     };
     const restoreRecord = (snapshot) => {
       Object.keys(record).forEach((key) => delete record[key]);
@@ -13756,13 +15696,33 @@ function estimateEventGa(handicap, rating, category, calculate) {
       }
       renderAmbroseScoring(selected, day);
     });
-    $$('[data-ambrosentp]').forEach((button) => button.onclick = () => {
-      const previous = JSON.parse(JSON.stringify(record.ntp || {}));
-      record.ntp = { entrantId: button.dataset.ambrosentp, confirmedAt: new Date().toISOString(), locked: false };
-      if (writeLocalStore() === false) { record.ntp = previous; showAmbroseSaveFailure(); return; }
-      queueCloudRound(day, roles.scorerId); renderAmbroseScoring(selected, day);
-    });
-    if ($("#undoAmbroseNtp")) $("#undoAmbroseNtp").onclick = () => { const previous = JSON.parse(JSON.stringify(record.ntp || {})); record.ntp = {}; if (writeLocalStore() === false) { record.ntp = previous; showAmbroseSaveFailure(); return; } queueCloudRound(day, roles.scorerId); renderAmbroseScoring(selected, day); };
+    if (ntp && isPrimary) {
+      const yes=$("#ambroseNtpYes"), no=$("#ambroseNtpNo"), picker=$("#ambroseNtpPlayer");
+      const saveNtp=next=>{
+        const previous=record.ntp;
+        record.ntp=next;
+        if (writeLocalStore()===false) {
+          record.ntp=previous;
+          picker.value=previous?.confirmedAt?String(previous.entrantId||roles.scorerId):"";
+          showAmbroseSaveFailure();
+          return;
+        }
+        queueCloudRound(day,roles.scorerId);
+        renderAmbroseScoring(selected,day);
+      };
+      yes.onclick=()=>{
+        $("#ambroseNtpWho").hidden=false;
+        yes.setAttribute("aria-expanded","true");
+        yes.setAttribute("aria-pressed","true");
+        no.setAttribute("aria-pressed","false");
+        picker.focus();
+      };
+      no.onclick=()=>saveNtp({declined:true});
+      picker.onchange=()=>{
+        if (roles.team.includes(picker.value))
+          saveNtp({entrantId:picker.value,confirmedAt:new Date().toISOString(),locked:false});
+      };
+    }
     $("#prevHole").onclick = () => {
       const previous = store.event.playerHolePos;
       store.event.playerHolePos = Math.max(0, position - 1);
@@ -13852,14 +15812,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (own === "mismatch" || marked === "mismatch") return "mismatch";
     if (!hasRequiredEntries(local.self) || !hasRequiredEntries(local.official))
       return passed ? "missing" : "upcoming";
-    const onlineRow = store.cloud?.role === "organiser"
-      ? cloudScoreRevisions.get(store.cloud)?.get(`${day}:${selected}`)
-      : undefined;
+    const onlineRow = cloudScoreRevisions.get(store.cloud)?.get(`${day}:${selected}`);
     if (store.cloud?.eventId && !AwayCloud.roundHoleAcknowledged(
       store.cloud.eventId, day, selected, hole, local, puttsRequired, onlineRow,
     )) return "uploading";
     if (own === "waiting" || marked === "waiting") return "waiting";
     return own === "equivalent" || marked === "equivalent" ? "equivalent" : "complete";
+  }
+  function ntpScoreSupportsClaim(day, record) {
+    if (!competitionIsOn("teamPutts", day)) return true;
+    const gross = record?.official?.gross, putts = record?.official?.putts;
+    if (!scoreEntered(gross) || !scoreEntered(putts) || String(gross).toUpperCase() === "P") return false;
+    return Number(gross) - Number(putts) === 1;
   }
   const dismissedNtpPrompts = new Set();
 
@@ -14078,7 +16042,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const ntpAcknowledgement = ntp && (
       rec.ntp?.locked || rec.ntp?.confirmedAt || !dismissedNtpPrompts.has(ntpPromptKey)
     )
-      ? `<div class="ntpPlayCard ntpPlayCardTop"><div><b>NTP — Did ${esc(target?.name || "your marker partner")} record ${targetPossessive} name on the NTP marker?</b>${isExtra ? "<span>You have the NTP extra shot today.</span>" : ""}</div>${rec.ntp?.locked ? `<button disabled>Entry locked</button>` : rec.ntp?.confirmedAt ? `<div class="ntpConfirmed"><span class="ntpTime">🔒 ${esc(timeText)}</span><button class="soft" id="undoNtp">Undo</button></div>` : `<div class="ntpResponse"><button type="button" class="primary ${rec.ntp?.pending ? "confirming" : ""}" id="yesNtp">${rec.ntp?.pending ? "CONFIRM YES" : "YES"}</button><button type="button" class="soft" id="noNtp">NO</button></div>`}</div>`
+      ? `<div class="ntpPlayCard ntpPlayCardTop"><div><b>NTP — Did ${esc(target?.name || "your marker partner")} record ${targetPossessive} name on the NTP marker?</b>${isExtra ? "<span>You have the NTP extra shot today.</span>" : ""}${!rec.ntp?.confirmedAt ? `<span>${rec.ntp?.pending ? "Tap CONFIRM YES to save this marker entry." : "Tap YES, then confirm to save the marker entry."}</span>` : ""}</div>${rec.ntp?.locked ? `<button disabled>Entry locked</button>` : rec.ntp?.confirmedAt ? `<div class="ntpConfirmed"><span class="ntpTime">🔒 ${esc(timeText)}</span><button class="soft" id="undoNtp">Undo</button></div>` : `<div class="ntpResponse"><button type="button" class="primary ${rec.ntp?.pending ? "confirming" : ""}" id="yesNtp">${rec.ntp?.pending ? "CONFIRM YES" : "YES"}</button><button type="button" class="soft" id="noNtp">NO</button></div>`}</div>`
       : "";
     round._meta = round._meta || {};
     const furthestPos = Math.max(pos, +round._meta.furthestPos || 0);
@@ -14113,27 +16077,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const startingHoleAlert = showStartingHoleNotice
       ? `<div class="startingHoleAlert"><div><strong>Starting hole changed to Hole ${start}</strong><span>The organiser has updated this scorecard. Begin your round here.</span></div><button type="button" id="dismissStartingHoleAlert">Got it</button></div>`
       : "";
-    host.innerHTML = `${store.event.returnToMarkedVerification ? '<div class="returnSetupBar verificationReturnBar"><button class="soft" id="returnToMarkedVerification">← Return to Checking</button></div>' : ""}<div class="scorecardExitBar"><button type="button" class="soft" id="exitScorecard">← Exit</button><span>Scores remain saved.</span></div><div class="scoringPhone">${startingHoleAlert}${holeTracker}
+    host.innerHTML = `${store.event.returnToMarkedVerification ? '<div class="returnSetupBar verificationReturnBar"><button class="soft" id="returnToMarkedVerification">← Return to Checking</button></div>' : ""}<div class="scoringPhone">${startingHoleAlert}${holeTracker}
  ${targetHoleInfo}<div class="holeHero ${ntp ? "isNtp" : ""}"><div><small>HOLE</small><strong>${store.event.courseLayouts?.["day"+day] ? layoutHoleHeading(day,hole) : hole}</strong></div><div class="${ntp ? "ntpParCell" : ""}"><small>${ntp ? "PAR · NTP" : "PAR"}</small><b>${par || "—"}</b></div><div><small>INDEX</small><b>${esc(indexVal || "—")}</b></div><div><small>${courseDistanceUnit(v).toUpperCase()}</small><b>${metres || "—"}</b></div></div>
  ${ntpAcknowledgement}
  <div class="scoreEntryCard official"><div class="scoreEntryHead"><div><small>PLAYER</small><div class="yellowBallNameLine"><h3 class="${yellowBallClass(targetId)}">${esc(target?.name || "Player")}</h3>${yellowBallButton(targetId)}<span class="playerHoleHandicap">Hcp ${esc(formatPlayingHandicap(playerDailyHandicap(targetId, day)))}</span></div></div>${scoreSummary("official", sfOff, totalOff.points, targetId, targetCard.index?.[idx] ?? "")}</div>${scoreEntryControls(puttingOn, "official", rec.official, +targetCard.par?.[idx]||par, stepper, pickup)}</div>
  <div class="scoreEntryCard self"><div class="scoreEntryHead"><div><small>MARKER</small><div class="yellowBallNameLine"><h3 class="${yellowBallClass(selected)}">${esc(p.name)}</h3>${yellowBallButton(selected)}<span class="playerHoleHandicap">Hcp ${esc(formatPlayingHandicap(playerDailyHandicap(selected, day)))}</span></div></div>${scoreSummary("self", sfSelf, totalSelf.points, selected, indexVal)}</div>${scoreEntryControls(puttingOn, "self", rec.self, par, stepper, pickup)}</div>
  <div class="holeNav"><button class="soft" id="prevHole" ${pos === 0 ? "disabled" : ""}>← Previous</button><button class="primary" id="nextHole">${pos === 17 ? "FINISH ROUND" : "Next Hole →"}</button></div>${virtualGlance}</div>`;
-    $("#exitScorecard").onclick = () => {
-      const previousMode = store.event.playerRoundMode,
-        previousReturn = store.event.returnToMarkedVerification;
-      store.event.playerRoundMode = "preview";
-      store.event.returnToMarkedVerification = false;
-      if (writeLocalStore() === false) {
-        store.event.playerRoundMode = previousMode;
-        store.event.returnToMarkedVerification = previousReturn;
-        setCloudMessage("Scorecard remains open — please try again.");
-        return;
-      }
-      releaseRoundWakeLock();
-      renderPlayerExperience();
-      endScorecardUpdateProtection();
-    };
     window.GolfSafeCloud?.reportStatus(cloudMessage, store.cloud?.eventId);
     const statusPanel = $("#holeScoreStatus");
     if (statusPanel) {
@@ -14766,7 +16715,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
           .filter((id) => String(id) !== NO_PARTNER_ID)
           .map(id=>def.day ? String(id) : sharedPositionId(id)),
       points = (day, id) => leaderboardPlayerPoints(day, sharedActualId(id,day)),
-      gross = (day, id) => leaderboardPlayerGross(day, sharedActualId(id,day)), finalEntry = (day,id) => finalScoreEntry(day,id);
+      gross = (day, id) => leaderboardPlayerGross(day, sharedActualId(id,day)), finalEntry = (day,id) => store.event?.finalScores?.["day"+day]?.[String(id)] || store.event?.scoring?.["day"+day]?.[String(id)]?._finalScore || null;
     let rows = [];
     if (def.type === "single")
       rows = field(def.day).map((id) => {
@@ -15190,6 +17139,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
     const field = dayFieldIds(day).filter(
       (id) => String(id) !== NO_PARTNER_ID,
     );
+    if (ambroseIsOn(store.event,day)) return field.length > 0 && (store.event.groupSetup?.["day"+day]?.groups || []).every((g,i)=>ambroseTeamComplete(day,i) && ambroseTeamAccepted(day,i));
+    if (store.event.dayFields?.["day"+day]?.length === 0) return true;
     if (dayScoringMethod(day) === "fullCardPlayer")
       return Boolean(
         field.length && field.every((id) => roundFinalisedFor(day, id)),
@@ -15200,20 +17151,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       field.length && field.every((id) => livePlayerStatus(day, id).finalised),
     );
   }
-  function yellowBallResultsReady(day) {
-    if (eventDayComplete(day)) return true;
-    if (dayScoringMethod(day) !== "holeByHole") return false;
-    const field = dayFieldIds(day).filter(
-      (id) => String(id) !== NO_PARTNER_ID,
-    );
-    return Boolean(
-      field.length &&
-        field.every(
-          (id) =>
-            officialCardProgress(day, id).complete &&
-            verificationIssueHoles(day, id).length === 0,
-        ),
-    );
+  function yellowBallViewerGroupIndex(day) {
+    if (store.cloud?.role !== "player" || !store.cloud?.playerId) return -1;
+    return playerGroupContext(String(store.cloud.playerId), day)?.groupIndex ?? -1;
   }
   function leaderboardComplete(def, rows) {
     const finalised = def.day
@@ -15231,12 +17171,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
       );
     if (["scratch", "scratchaggregate"].includes(def.type)) {
       const active = rows.filter((r) => !r.disqualified);
-      return Boolean(finalised && active.every((r) => r.thru === r.target));
+      return Boolean(
+        finalised && active.every((r) => r.thru === r.target),
+      );
     }
     if (def.type === "yellowBall")
-      return Boolean(yellowBallResultsReady(def.day) && rows.length);
+      return Boolean(finalised && rows.length);
     const eligible = rows.filter(row => !row.disqualified);
-    if (["combined","ambrose"].includes(def.type) && finalised && rows.length && !eligible.length) return true;
+    if (finalised && rows.length && !eligible.length) return true;
     return Boolean(finalised && eligible.length && eligible.every(row => row.thru === row.target));
   }
   function summaryCompetitionResult(def) {
@@ -15268,8 +17210,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         text: "Result announced at the end of play",
         awardable: def.awardable !== false,
       };
-    if (def.type === "combined" && complete && !top) return {complete:true,status:"Completed",text:"No golfer completed the required number of rounds",awardable:false};
-    if (complete && !top) return {complete:true,status:"Completed",text:"No eligible winner",awardable:false};
+    if (complete && !top) return {complete:true,status:"Completed",text:"No eligible competitor remains",awardable:false};
     if (!top || (!top.thru && def.type !== "yellowBall"))
       return {
         complete: false,
@@ -15364,7 +17305,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   function buildFinalPlayerMessages(defs) {
     const outcomes = {};
-    [...new Set(eventDays().flatMap(dayFieldIds))]
+    [...new Set(eventDays().flatMap(day=>dayFieldIds(day)))]
       .filter(id=>String(id)!==NO_PARTNER_ID).forEach(id=>outcomes[String(id)]=[]);
     defs.forEach((def) =>
       competitionWinnerIds(def).forEach((id) => {
@@ -15395,7 +17336,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       if (!eventDays().every(eventDayComplete) || defs.some(def=>!summaryCompetitionResult(def).complete)) throw new Error("Complete the required card reviews before confirming these results.");
       renderLeaderboard();
       if (!confirm("Confirm the corrected archived results? The original sign-off remains in the audit history and the old player join code stays inactive.")) return;
-      const document = {...payload,event:{...payload.event,status:"complete",finalResults:{scoringRulesVersion:2,confirmedAt:new Date().toISOString(),outcomes:buildFinalPlayerMessages(defs)}}};
+      const document = {...payload,event:{...payload.event,status:"complete",finalResults:{scoringRulesVersion: 2,confirmedAt:new Date().toISOString(),outcomes:buildFinalPlayerMessages(defs)}}};
       const revisions = Object.fromEntries((bundle.scores || []).map(row=>[`${row.day}:${row.scorer_player_id}`,row.revision]));
       const result = await AwayCloud.confirmEvent(id,document,bundle.event.revision,revisions,true);
       if (String(store.event?.pastCloudEventId) !== String(id)) return;
@@ -15417,6 +17358,12 @@ function estimateEventGa(handicap, rating, category, calculate) {
       }
     }
     if (!store.event) return;
+    const existingClose = closeBundle?.event?.event_data?.event?.finalResults;
+    if (existingClose?.cloudAcceptedAt) {
+      Object.assign(store.event,closeBundle.event.event_data.event);
+      recordCompletedEventHistory(store.event,!store.pendingEventClose?.historyWasRecorded);
+      delete store.pendingEventClose;persistStore();renderLeaderboard();renderHome();return;
+    }
     if (store.cloud?.eventId) {
       const health = GolfSafeCloud.saveHealth(store.cloud.eventId, store.event.cancelledRounds);
       if (health.pending || health.conflicts || health.blocked) return alert("Sync or review saved copies before confirming final results.");
@@ -15454,7 +17401,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       pending = store.pendingEventClose?.eventId === eventId && store.pendingEventClose.confirmedAt !== store.event.lastFinalResults?.confirmedAt ? store.pendingEventClose : {eventId,historyWasRecorded:Boolean(store.event.historyRecordedAt),confirmedAt:new Date(Math.max(Date.now(),(Date.parse(store.event.lastFinalResults?.confirmedAt || "") || 0)+1)).toISOString()};
     store.pendingEventClose = pending;
     if (writeLocalStore() === false) return alert("The close request was not saved. Keep this event open and try again.");
-    const finalResults = {scoringRulesVersion:2,confirmedAt:pending.confirmedAt,outcomes:buildFinalPlayerMessages(defs)};
+    const finalResults = {scoringRulesVersion: 2,confirmedAt:pending.confirmedAt,outcomes:buildFinalPlayerMessages(defs)};
     try {
       const savedDocument = closeBundle?.event?.event_data;
       if (connection?.eventId) assertPastEventIdentity(closeBundle, connection.eventId, store.event.name);
@@ -15488,7 +17435,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     renderLeaderboard();renderHome();
   }
-
   function buildAwardedSnapshot(eventId) {
     const event=store.event;
     if(!event?.finalResults?.cloudAcceptedAt)throw Error("Confirm the final results online first.");
@@ -15501,6 +17447,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return {day,date:eventDate(day,event),eligible,reason:eligible?"":"Individual Stableford unavailable for this round",players:(eligible?rows:[]).map(row=>{const occupant=window.GolfPlayerSubstitution?.occupant(event,row.id,player(row.id),day);return {id:String(occupant?.profileId||occupant?.id||row.id),sourceId:String(row.id),name:row.name,points:row.total,handicap:playerDailyHandicap(row.id,day)};})};
     });
     return {version:2,eventId,name:event.name,date:event.date,test:isTestEvent(event)||/\bTEST\b/i.test(event.name||""),signoff:event.finalResults.confirmedAt,
+      annualStablefordYear: event.competitions?.some(id=>id==="single"||id==="combined") ? event.annualStablefordYear ?? null : null,
       rounds,competitions:leaderboardDefinitions().map(def=>({id:def.id,label:def.label,type:def.type,day:def.day,definition:JSON.parse(JSON.stringify(def)),prize:summaryPrizeDetails(def),winnerIds:competitionWinnerIds(def).map(String),result:summaryCompetitionResult(def),rows:calculateLeaderboard(def)}))};
   }
   function clearFinishedEventCopies(eventId,receipt = null) {
@@ -15588,7 +17535,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         catch(error){console.warn("Event archived; workspace pointer cleanup will retry",error);}
         forgetPublishedEvent(cloudEventId);
         try {
-          GolfSafeCloud.discardEventCopies(cloudEventId);
+          if(!GolfSafeCloud.saveHealth(cloudEventId).pending) GolfSafeCloud.discardEventCopies(cloudEventId);
         } catch (error) {
           // Cloud closure has already succeeded. Local cleanup is helpful but
           // must never make a successfully archived event appear to have
@@ -15613,7 +17560,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       store.activeEventId=null;
       delete store.cloud;
       store.cloudPlayers=[];
-      persistStore();
+      if(persistStore()===false)throw Error("The cloud archive succeeded, but the local archive receipt was not saved. Reopen your group event list before clearing this device.");
       applyDeviceRole();
       renderHome();
       renderPlayerExperience();
@@ -15623,8 +17570,8 @@ function estimateEventGa(handicap, rating, category, calculate) {
       endScorecardUpdateProtection();
       alert(`${eventName} is now archived. Final results remain available in Past Events and connected phones will return to player entry.`);
     } catch(error) {
-      if(button){button.disabled=false;button.textContent="EVENT COMPLETE — RELEASE PHONES & ARCHIVE";}
-      alert((archivedOnline?"The event is archived online. This device still needs local cleanup: ":"The event was not archived. ")+(error.message||error));
+      if(button){button.disabled=false;button.textContent="CLOSE AND ARCHIVE COMPLETED EVENT";}
+      alert((archivedOnline?"The event is archived online. This device still needs local cleanup: ":"Archive was not confirmed. Check the group event list before retrying. ")+(error.message||error));
     }
   }
   function assertArchiveReady(eventId) {
@@ -15660,7 +17607,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
       text = competitionBenefitText(id, store.event.benefits),
       configured = text !== "Prize not set",
       displayText =
-        def.type === "ntp" && store.event?.ntpJackpot && configured
+        def.type === "ntp" && store.event?.ntpJackpot && ntpAllowsJackpot(store.event?.benefits?.ntp) && configured
           ? "Shown by NTP hole above"
           : text;
     return {
@@ -15682,6 +17629,38 @@ function estimateEventGa(handicap, rating, category, calculate) {
     if (store.cloud?.role === "organiser" && store.cloud?.eventId)
       await updateCloudEvent();
   }
+  async function appendAnnualStandings(host) {
+    const context=window.GES_PLANNER_CONTEXT, event=store.event;
+    if(!context?.annualRpc || !event?.date || isPlayerDevice() || isSpectatorDevice() || isGuestOrganiser())return;
+    const section=document.createElement("section");
+    section.className="summaryCard";
+    host.append(section);
+    try {
+      const year=Number(event.date.slice(0,4));
+      const seasons=await Promise.all([AwayCloud.annualSeason(year),AwayCloud.annualSeason(year-1)]);
+      const season=seasons.find(({year,settings})=>{
+        if(!settings||settings.cancelledAt)return false;
+        const month=Number(settings.startMonth||1);
+        const start=new Date(Date.UTC(year,month-1,1)).toISOString().slice(0,10);
+        const end=new Date(Date.UTC(year,month-1+(settings.months||12),1)).toISOString().slice(0,10);
+        return event.date>=start&&event.date<end;
+      });
+      if(!season || !section.isConnected || store.event!==event)return;
+      let report=season.award;
+      if(!report){
+        const history=await AwayCloud.awardedHistory(), month=Number(season.settings.startMonth||1);
+        const start=new Date(Date.UTC(season.year,month-1,1)).toISOString().slice(0,10);
+        const end=new Date(Date.UTC(season.year,month-1+(season.settings.months||12),1)).toISOString().slice(0,10);
+        const included=new Set(season.settings.eventIds);
+        const selected=history.filter(e=>e.version===2&&(included.has(e.eventId)||e.annualStablefordYear===season.year)).map(e=>({...e,rounds:e.rounds.filter(r=>r.date>=start&&r.date<end)}));
+        report=GolfAwardedResults.aggregate(selected,context.players,null,season.settings.drop);
+      }
+      if(!section.isConnected || store.event!==event)return;
+      section.innerHTML=`<h3>Annual Single Stableford — ${season.award?"Final standings":"Standings to date"}</h3><p>Best ${report.count} of ${report.rounds.length} eligible rounds</p>${report.count?`<table><thead><tr><th>Place</th><th>Player</th><th>Played</th><th>Points</th></tr></thead><tbody>${report.rows.map(row=>`<tr><td>${esc(row.rank)}</td><td>${esc(row.name)}</td><td>${esc(row.played)}</td><td>${esc(row.total)}</td></tr>`).join("")}</tbody></table>`:"<p>More finished rounds are needed.</p>"}`;
+    } catch (error) {
+      console.warn("Annual standings could not be loaded",error);
+    }
+  }
   function renderLeaderboardSummary(host, defs, viewTabs) {
     const groups = [
       ...eventDays().map(day => ({title: `${store.event.days===1?"Event Results":`Day ${day} Results`}${course(store.event["course"+day])?.name ? ` — ${course(store.event["course"+day]).name}` : ""}`, defs:defs.filter(d=>d.scope===day)})),
@@ -15689,7 +17668,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     ].filter(group=>group.defs.length);
     const organiser = !store.event.pastEventReadOnly && !["player","spectator"].includes(store.cloud?.role),
       eventComplete = eventDays().every(eventDayComplete),
-      eventClosed = Boolean(store.event.finalResults?.confirmedAt);
+      eventClosed = Boolean(store.event.finalResults?.confirmedAt && (!store.cloud?.eventId || store.event.finalResults?.cloudAcceptedAt));
     let eventControl = "";
     if (organiser && eventClosed) {
       eventControl = `<section class="finishControl"><h3>Event Closed — Messages Ready</h3><p>The confirmed results and personal finishing messages are now available on every connected player phone.</p><div class="finishMessagePreview">${dayFieldIds(1)
@@ -15698,19 +17677,20 @@ function estimateEventGa(handicap, rating, category, calculate) {
           const m = finalMessageForPlayer(id);
           return `<div><b>${esc(player(id)?.name || "Player")}</b><span>${esc(m.heading)}${m.message ? ` ${esc(m.message)}` : ""}<small class="scoringCredit">${esc(m.scoringCredit)}</small></span></div>`;
         })
-        .join("")}</div><button class="finishEventBtn" id="archiveCompletedEvent">EVENT COMPLETE — RELEASE PHONES &amp; ARCHIVE</button><p>Final results remain available in Past Events. Connected phones are released and obsolete protected working copies are removed from each device.</p></section>`;
+        .join("")}</div><button class="finishEventBtn" id="archiveCompletedEvent">FINISH EVENT AND KEEP FINAL RESULTS</button><p>Final results remain available in Past Events. Connected phones are released for their next event.</p></section>`;
     } else if (organiser && !eventComplete && eventDays().some(eventDayComplete)) {
       const next = eventDays().find(day=>!eventDayComplete(day));
       eventControl = `<section class="finishControl dayCompleteControl"><h3>Completed days can be awarded — Event Remains Open</h3><p>Complete the remaining days before closing the trip.</p><button class="finishEventBtn" id="openNextDayBtn" data-nextday="${next}">OPEN DAY ${next}</button></section>`;
     } else if (organiser && !eventComplete) {
       eventControl = `<section class="finishControl eventInProgress"><h3>Event In Progress</h3><p>Complete the remaining scoring before closing the event. Prizes for a completed day can still be awarded above.</p></section>`;
     } else if (organiser) {
-      eventControl = `<section class="finishControl"><h3>Finish the Event</h3><p>Review the results, record the prizes, then confirm the results and close the event.</p><button class="finishEventBtn" id="finishEventBtn">${store.pendingEventClose?.eventId === String(store.cloud?.eventId || store.event.workspaceId || "local") ? "RETRY EVENT CLOSE" : "CONFIRM RESULTS &amp; CLOSE EVENT"}</button></section>`;
+      eventControl = `<section class="finishControl"><h3>Finish the Event</h3><p>Review the results, record the prizes, then confirm the results and close the event.</p><button class="finishEventBtn" id="finishEventBtn">CONFIRM RESULTS &amp; CLOSE EVENT</button></section>`;
     }
     const pastEventNotice = store.event.pastEventReadOnly
-      ? `<div class="cloudNote"><b>Past Event Results</b><span>This is a disconnected saved copy. Its old player join code remains inactive.</span>${!store.event.awardedResults?.finishedAt && (!store.event.finalResults?.cloudAcceptedAt || store.event.lastFinalResults && !store.event.finalResults) ? '<p>Scores changed after sign-off. Review the corrected results, then confirm them again.</p><button class="primary" id="reconfirmArchivedResults">CONFIRM FINAL RESULTS ONLINE</button>' : ''}</div>`
+      ? `<div class="cloudNote"><b>Past Event Results</b><span>This is a disconnected saved copy. Its old player join code remains inactive.</span><button class="soft" id="reviewArchivedCopies">Review Saved Copies</button>${!store.event.awardedResults?.finishedAt && (!store.event.finalResults?.cloudAcceptedAt || store.event.lastFinalResults && !store.event.finalResults) ? '<p>Scores changed after sign-off. Review the corrected results, then confirm them again.</p><button class="primary" id="reconfirmArchivedResults">CONFIRM FINAL RESULTS ONLINE</button>' : ''}</div>`
       : "";
-    host.innerHTML = `${pastEventNotice}<div class="leaderHead"><div><h2>Results Summary</h2><p>${esc(store.event.name)} · ${store.event.pastEventReadOnly ? "retained final results" : "winners and prize giving"}</p></div>${store.event.pastEventReadOnly ? "" : '<button class="soft leaderRefresh" id="leaderRefresh">Refresh</button>'}</div>${viewTabs}<div class="summaryGroups">${groups
+    const legacySignoffNotice = store.cloud?.eventId && store.event.finalResults?.confirmedAt && !store.event.finalResults.cloudAcceptedAt ? '<div class="cloudNote"><b>Legacy results retained</b><span>Review the accepted scorecards and confirm these results online to obtain a verified sign-off receipt.</span></div>' : '';
+    host.innerHTML = `${pastEventNotice}${legacySignoffNotice}<div class="leaderHead"><div><h2>Results Summary</h2><p>${esc(store.event.name)} · ${store.event.pastEventReadOnly ? "retained final results" : "winners and prize giving"}</p></div>${store.event.pastEventReadOnly ? "" : '<button class="soft leaderRefresh" id="leaderRefresh">Refresh</button>'}</div>${viewTabs}<div class="summaryGroups">${groups
       .map(
         (g) =>
           `<section class="summaryCard"><h3>${g.title}</h3>${g.defs
@@ -15723,7 +17703,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
             .join("")}</section>`,
       )
       .join("")}</div>${eventControl}<p class="leaderNote">Tap a result to open its full standings. Awarded prizes remain recorded here and are shared with connected phones.</p>`;
-    if ($("#reconfirmArchivedResults")) $("#reconfirmArchivedResults").onclick = reconfirmArchivedResults;
     $$("[data-summaryopen]").forEach((b) => {
       const open = () => {
         const d = defs.find((x) => x.id === b.dataset.summaryopen);
@@ -15766,6 +17745,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
         await syncCloudNow();
         renderLeaderboard();
       };
+    if ($("#reviewArchivedCopies")) $("#reviewArchivedCopies").onclick=()=>reviewSafeCloudConflicts(String(store.event.pastCloudEventId));
+    void appendAnnualStandings(host);
+    if ($("#reconfirmArchivedResults")) $("#reconfirmArchivedResults").onclick = reconfirmArchivedResults;
     if ($("#finishEventBtn"))
       $("#finishEventBtn").onclick = confirmResultsAndCloseEvent;
     if ($("#archiveCompletedEvent"))
@@ -15780,11 +17762,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
   function summaryRunnerUp(def, rows) {
     const row = rows?.find(entry=>!entry.disqualified && Number(entry.rank)===2);
     if (!row || row.total == null) return "";
+    const runnerUpName = /^Group \d+$/.test(row.name || "") && row.detail
+      ? `${row.detail.split(",")[0].trim()}’s Group`
+      : row.name;
     const scratch = ["scratch","scratchaggregate"].includes(def.type);
     const score = scratch && row.grossTotal != null ? row.grossTotal : row.total;
     const unit = scratch || ["strokeGross","strokeNet"].includes(def.type) ? "strokes"
       : def.type==="putts" ? "putts" : def.type==="ambrose" ? "net" : "pts";
-    return `<small class="summaryRunnerUp">Runner-up: ${esc(row.name)} · ${esc(score)} ${unit}${row.cb?" CB":""}</small>`;
+    return `<small class="summaryRunnerUp">Runner-up: ${esc(runnerUpName)} · ${esc(score)} ${unit}${row.cb?" CB":""}</small>`;
   }
   function renderArchivedLeaderboard(host, retained, legacy) {
     const event = store.event;
@@ -15839,7 +17824,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
         '<div class="card"><h2>Leaderboard</h2><p>Create an event first.</p></div>';
       return;
     }
-    if(isMatchplay())return renderMpPlayerJourney(true);
     const historical=store.event.awardedResults?.legacy || store.event.pastEventReadOnly && store.event.finalResults?.confirmedAt && !store.event.finalResults.cloudAcceptedAt;
     const retained=store.event.awardedResults;
     if(historical || retained?.finishedAt&&!retained.referenceOnly){
@@ -15925,7 +17909,26 @@ function estimateEventGa(handicap, rating, category, calculate) {
         toPar = (n) => (n === 0 ? "E" : n > 0 ? `+${n}` : `<span class="scratchMinus">−</span>${Math.abs(n)}`);
       body =
         def.type === "yellowBall" && !competitionComplete
-          ? '<div class="leaderEmpty yellowBallHidden"><b>Result announced at the end of play</b><span>Yellow Ball standings remain hidden until every scorecard for the day is complete and agreed.</span></div>'
+          ? (() => {
+              const viewerGroup = yellowBallViewerGroupIndex(def.day);
+              if (viewerGroup < 0)
+                return '<div class="leaderEmpty yellowBallHidden"><b>Result announced at the end of play</b><span>Yellow Ball standings remain hidden until every scorecard for the day is complete.</span></div>';
+              return [...rows]
+                .sort(
+                  (a, b) =>
+                    +String(a.id).replace(/^d\d+g/, "") -
+                    +String(b.id).replace(/^d\d+g/, ""),
+                )
+                .map((r) => {
+                  const groupIndex = +String(r.id).replace(/^d\d+g/, ""),
+                    ownTeam = groupIndex === viewerGroup,
+                    ownStatus = r.loss
+                      ? `Ball lost on Hole ${r.loss.hole} · ${r.survived} holes survived`
+                      : `Ball alive · Thru ${r.thru}`;
+                  return `<div class="leaderRow ${ownTeam ? "yellowBallOwnTeam" : "yellowBallOpponent"}"><span class="leaderRank">${ownTeam ? "YOU" : "—"}</span><span class="leaderName">${esc(r.name)}${r.detail ? `<small>${esc(r.detail)}</small>` : ""}</span><span class="leaderScore">${ownTeam ? `${r.total} <small>pts</small>` : "—"}</span><span class="leaderThru">${ownTeam ? ownStatus : "Score hidden until end of play"}</span></div>`;
+                })
+                .join("");
+            })()
           : rows
           .map((r, i) => {
             const waiting =
@@ -15975,7 +17978,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         ? `<span class="par3Total">Total Par 3 Holes <b>${def.day ? par3Count : eventDays().reduce((n,day) => n + (eventCourseScorecard(day).par || []).filter(p => +p === 3).length,0)}</b></span>`
         : "";
     const pastEventNotice = store.event.pastEventReadOnly
-      ? `<div class="cloudNote"><b>Past Event Results</b><span>This is a disconnected saved copy. Its old player join code remains inactive.</span>${!store.event.awardedResults?.finishedAt && (!store.event.finalResults?.cloudAcceptedAt || store.event.lastFinalResults && !store.event.finalResults) ? '<p>Scores changed after sign-off. Review the corrected results, then confirm them again.</p><button class="primary" id="reconfirmArchivedResults">CONFIRM FINAL RESULTS ONLINE</button>' : ''}</div>`
+      ? `<div class="cloudNote"><b>Past Event Results</b><span>This is a disconnected saved copy. Its old player join code remains inactive.</span><button class="soft" id="reviewArchivedCopies">Review Saved Copies</button>${!store.event.awardedResults?.finishedAt && (!store.event.finalResults?.cloudAcceptedAt || store.event.lastFinalResults && !store.event.finalResults) ? '<p>Scores changed after sign-off. Review the corrected results, then confirm them again.</p><button class="primary" id="reconfirmArchivedResults">CONFIRM FINAL RESULTS ONLINE</button>' : ''}</div>`
       : "";
     host.innerHTML = `${pastEventNotice}<div class="leaderHead"><div><h2>${store.event.pastEventReadOnly ? "Final Results" : "Live Leaderboard"}</h2><p>${esc(store.event.name)}${store.event.pastEventReadOnly ? " · retained event record" : " · official marker scores update as they arrive"}</p></div>${store.event.pastEventReadOnly ? "" : '<button class="soft leaderRefresh" id="leaderRefresh">Refresh</button>'}</div>${viewTabs}${tabs}<div class="leaderCard ${def.type === "yellowBall" ? "yellowBallLeaderboard" : ""}"><div class="leaderTitle"><div><h3>${esc(def.label)}${def.day && course(store.event["course"+def.day])?.name ? ` — ${esc(course(store.event["course"+def.day]).name)}` : ""}</h3><span>${def.countback ? "Automatic countback" : "Live standings"}</span></div>${par3Total}</div>${body}</div><p class="leaderNote">Live positions are provisional. <b>“Thru”</b> is the number of holes with official marker scores, regardless of the starting hole. Pending holes are never counted as zero. Scratch is shown against par during play and as gross strokes when final. Finalisation also requires the player’s checking scores to agree. CB means countback.</p>`;
     const tabStrip = host.querySelector(".leaderTabs");
@@ -16101,10 +18104,9 @@ function estimateEventGa(handicap, rating, category, calculate) {
       for (let hole = 1; hole <= 18; hole++) {
         const saved = draft.holes[hole],
           gross = normaliseGross(saved.gross),
-          putts = puttsRequired ? +saved.putts : "",
           record = scoreRecord(day, selected, hole);
-        record.self = { playerId: playerKey, gross, putts };
-        record.official = { playerId: playerKey, gross, putts };
+        record.self = { playerId: playerKey, gross, ...(puttsRequired ? { putts: +saved.putts } : {}) };
+        record.official = { playerId: playerKey, gross, ...(puttsRequired ? { putts: +saved.putts } : {}) };
       }
       const round = scorerStore(day, selected);
       round._meta = {
@@ -16145,14 +18147,24 @@ function estimateEventGa(handicap, rating, category, calculate) {
       renderPlayerExperience();
     };
   }
-  function eventMascots(day, maleImage = "away-golf-mascot-mini.png") {
-    const categories = eventPlayerCategories(day);
-    const man = '<img src="' + maleImage + '" alt="">';
-    const woman = '<img src="away-golf-woman-mascot.png" alt="">';
-    return categories.includes("women") ? (categories.includes("men") ? man + woman : woman) : man;
+  function playerMascot(day, playerId, maleImage = "away-golf-mascot-mini.png") {
+    const image = eventCourseCategory(day,store.event,playerId)==="women" ? "away-golf-woman-mascot.png" : maleImage;
+    return '<img src="' + image + '" alt="">';
   }
 
   function renderPlayerPreviewLayout(host, day, players, selected, phonePreview) {
+    const order=store.event.playerPreviewSort==="alphabetical"?"alphabetical":"team";
+    const grouped=new Map();
+    players=players.map(p=>({...p,group:playerGroupContext(p.id,day)?.groupIndex}));
+    if(order==="alphabetical")players.sort((a,b)=>a.name.localeCompare(b.name,"en-AU"));
+    else {
+      players.sort((a,b)=>(a.group??Infinity)-(b.group??Infinity));
+      for(const p of players){
+        const label=p.group===undefined?"Unassigned":"Team "+(p.group+1);
+        if(!grouped.has(label))grouped.set(label,[]);
+        grouped.get(label).push(p);
+      }
+    }
     const header = host.firstElementChild,
       picker = header?.querySelector("#previewPlayer"),
       phone = header?.nextElementSibling,
@@ -16161,15 +18173,25 @@ function estimateEventGa(handicap, rating, category, calculate) {
     // have not changed. Refresh the scorecard preview beside it in place.
     if (picker && phone?.classList.contains("phoneShell") &&
         (header.querySelector(".dayTabs")?.outerHTML || "") === tabs &&
-        picker.value === selected && picker.options.length === players.length &&
+        picker.dataset.order===order && picker.value === selected && picker.options.length === players.length &&
         players.every(({id, name}, i) =>
           picker.options[i].value === id && picker.options[i].text === name)) {
       phone.outerHTML = phonePreview;
       return;
     }
-    const options = players.map(({id, name}) =>
-      `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(name)}</option>`).join("");
-    host.innerHTML = `<div class="playerPreviewTop"><div><h2>Player View</h2><p>Phone preview — select a golfer to see exactly what that player will see.</p></div><div class="playerPreviewControls"><select id="previewPlayer" aria-label="Preview player">${options}</select>${tabs}</div></div>${phonePreview}`;
+    const optionsFor=rows=>rows.map(({id,name})=>
+      `<option value="${esc(id)}" ${id===selected?"selected":""}>${esc(name)}</option>`).join("");
+    const options=order==="team"?[...grouped].map(([label,rows])=>
+      `<optgroup label="${esc(label)}">${optionsFor(rows)}</optgroup>`).join(""):optionsFor(players);
+    host.innerHTML = `<div class="playerPreviewTop"><div><h2>Player View</h2><p>Phone preview — select a golfer to see exactly what that player will see.</p></div><div class="playerPreviewControls"><select id="previewPlayerOrder" aria-label="Player order"><option value="team" ${order==="team"?"selected":""}>Team order</option><option value="alphabetical" ${order==="alphabetical"?"selected":""}>Alphabetical order</option></select><select data-order="${order}" id="previewPlayer" aria-label="Preview player">${options}</select>${tabs}</div></div>${phonePreview}`;
+  }
+  function starterNoticeForPlayer(event,day) {
+    return event?.starterTeamNotices?.["day"+day]?.[String(store.cloud?.playerId)];
+  }
+  function pendingStarterNotice(day) {
+    if(store.cloud?.role!=="player")return null;
+    const notice=starterNoticeForPlayer(store.event,day);
+    return notice&&notice.stamp!==store.event.playerTeamNoticeAcks?.["day"+day]?notice:null;
   }
   function renderPlayerExperience() {
     const host = $("#playerExperience");
@@ -16183,7 +18205,6 @@ function estimateEventGa(handicap, rating, category, calculate) {
       host.innerHTML = `<div class="card cancelledEventCard"><h2>Event Cancelled</h2><p><b>${esc(store.event.name || "This event")}</b> has been cancelled by the organiser. Scoring is closed.</p></div>`;
       return;
     }
-    if(isMatchplay())return renderMpPlayerJourney();
     initialiseGroups();
     const days = store.event.days || 1;
     let day = Math.min(store.event.playerPreviewDay || 1, days);
@@ -16228,13 +18249,28 @@ function estimateEventGa(handicap, rating, category, calculate) {
         store.event.playerRoundMode = "preview"; store.event.playerHolePos = 0; writeLocalStore();
       }
     }
-    let field = dayFieldIds(day).filter((id) => String(id) !== NO_PARTNER_ID);
+    let field = dayFieldIds(day).filter((id) => String(id) !== NO_PARTNER_ID && !store.event.starterRegistration?.["day"+day]?.[id]?.withdrew);
     if (store.cloud?.role === "player")
       field = field.filter((id) => String(id) === String(store.cloud.playerId));
     let selected = String(store.event.playerPreviewId || field[0] || "");
     if (!field.includes(selected)) selected = String(field[0] || "");
     store.event.playerPreviewDay = day;
     store.event.playerPreviewId = selected;
+    const notice=pendingStarterNotice(day);
+    if(notice&&field.length){
+      host.innerHTML=`<div class="card startingHoleAlert"><div><strong>Your team has changed</strong>
+        <span>Day ${day} · ${esc(notice.team)} · Starting Hole ${esc(notice.hole)}. Check your updated group before playing.</span></div>
+        <button class="primary" id="ackStarterTeamChange">Got it</button></div>`;
+      $("#ackStarterTeamChange").onclick=()=>{
+        (store.event.playerTeamNoticeAcks ||= {})["day"+day]=notice.stamp;
+        store.event.playerRoundMode="preview";
+        store.event.playerHolePos=0;
+        writeLocalStore();
+        renderPlayerExperience();
+      };
+      return;
+    }
+    if(isPlayerDevice()&&!field.length)store.event.playerRoundMode="preview";
     if(store.event.courseLayouts?.['day'+day] && showLayoutAcknowledgement(day,selected,host))return;
     if (store.cloud?.role === "player") syncRecoveredPlayerRound(day, selected);
     scheduleScoringOpening(day);
@@ -16244,7 +18280,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
     }
     if (isPlayerDevice() && store.event.finalResults?.confirmedAt) {
       const message = finalMessageForPlayer(selected);
-      host.innerHTML = `<div class="playerFinish"><figure class="playerFinishMascots" aria-hidden="true">${eventMascots(day, "assets/away-golf-mascot-finish.png")}</figure><div><h1>${esc(message.heading)}</h1>${message.message ? `<h2>${esc(message.message)}</h2>` : ""}<p class="scoringCredit">${esc(message.scoringCredit)}</p></div></div>`;
+      host.innerHTML = `<div class="playerFinish"><figure class="playerFinishMascots" aria-hidden="true">${playerMascot(day, selected, "assets/away-golf-mascot-finish.png")}</figure><div><h1>${esc(message.heading)}</h1>${message.message ? `<h2>${esc(message.message)}</h2>` : ""}<p class="scoringCredit">${esc(message.scoringCredit)}</p></div></div>`;
       return;
     }
     if (store.event.playerRoundMode === "ambrosePending") {
@@ -16273,9 +18309,14 @@ function estimateEventGa(handicap, rating, category, calculate) {
       return;
     }
     if (isPlayerDevice() && !playerHasSeenWelcome(selected)) {
-      host.innerHTML = `<div class="playerWelcome"><div class="welcomeMascotWrap" aria-hidden="true">${eventMascots(day)}</div><div class="welcomeWords"><small>AWAY GOLF</small><h1>Welcome, ${esc(playerFirstName(selected))}.</h1><h2>Glad you could join us!</h2><p>You’re playing in <b>${esc(store.event.name || "today’s Away Golf event")}</b>.</p><button class="startRoundBtn" id="continueFromWelcome">VIEW TODAY’S RULES</button></div></div>`;
-      $("#continueFromWelcome").onclick = () =>
-        openPlayerRulesFromWelcome(selected);
+      host.innerHTML = `<div class="playerWelcome"><div class="welcomeMascotWrap" aria-hidden="true">${playerMascot(day, selected)}</div><div class="welcomeWords"><small>AWAY GOLF</small><h1>Welcome, ${esc(playerFirstName(selected))}.</h1><h2>Glad you could join us!</h2><p>You’re playing in <b>${esc(store.event.name || "today’s Away Golf event")}</b>.</p><button class="startRoundBtn" id="continueFromWelcome">VIEW TODAY’S RULES</button></div></div>`;
+      $("#continueFromWelcome").onclick = () => {
+        rememberPlayerWelcome(selected);
+        store.event.playerRulesOpen = true;
+        store.event.playerRoundMode = "preview";
+        save();
+        renderPlayerExperience();
+      };
       return;
     }
     const g = ctx.group,
@@ -16340,7 +18381,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
         store.event.locked && teeSelectionIsFinal(day) && ack && hcp != null && scoringOpen,
       ),
       rulesOpen = Boolean(store.event.playerRulesOpen);
-    const phonePreview = ` <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><span class="playerEventMascot" aria-hidden="true">${eventMascots(day)}</span><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
+    const phonePreview = ` <div class="phoneShell"><div class="phoneScreen"><div class="playerEventHero"><span class="playerEventMascot" aria-hidden="true">${playerMascot(day, selected)}</span><span>AWAY GOLF</span><h1>${esc(store.event.name)}</h1>${days > 1 ? `<h3>DAY ${day}</h3>` : ""}<p>${esc(c?.name || "Course")}</p><small>${esc(formatEventDate(store.event.date, day))}</small></div>
  <div class="eventUpdateBanner ${previewStage ? "preview" : "final"}"><b>${previewStage ? "Event Preview — details may change." : finalised ? "All Set ✓ — your scores are recorded. Time to play the 19th." : "All Set ✓ — Final event details received"}</b><span>${previewStage ? "Please check for and download the final event update the day before play." : `Updated ${esc(australianDateTime(store.event.finalUpdateAt || store.event.lockedAt || Date.now()))}`}</span></div>
  <div class="playerCard"><div class="playerCardTitle">YOUR GOLF</div><div class="playerFacts scheduleFacts"><div><small>Playing Tee</small><b>${previewStage ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : teeSelectionIsFinal(day) ? esc(eventTeeMarkerColour(day,store.event,eventCourseCategory(day,store.event,selected))) : "Awaiting"}</b></div><div><small>${handicapDisplay.label}</small><b>${esc(handicapDisplay.text)}</b></div><div><small>Starting Hole</small><b>${esc(startText)}</b></div><div><small>Tee Time</small><b>${esc(teeTime)}</b></div></div></div>
  <div class="playerCard"><div class="playerCardTitle"><strong>${esc(p.name)}</strong> — GROUP ${ctx.groupIndex + 1}</div><div class="phoneGroup">${groupNames.map((n) => `<div class="${n.name === "No Partner" ? "np" : ""} ${String(n.id) === selected ? "you" : ""} ${yellowBallOn && String(n.id) === String(openingYellowBallPlayer) ? "yellowBallTurn" : ""}">${esc(n.name)}</div>`).join("")}</div>${partner ? `<div class="phonePartner"><small>YOUR 4BBB PARTNER</small><b class="${isAffected ? "vpName" : ""}">${esc(partner.name)}${isAffected ? " (VP)" : ""}</b></div>` : ""}</div>
@@ -16348,7 +18389,7 @@ function estimateEventGa(handicap, rating, category, calculate) {
  ${isAffected || isExtra || yellowBallOn || ambroseIsOn(store.event, day) ? `<div class="specialInstruction"><strong>TODAY'S SPECIAL INSTRUCTIONS</strong>${ambroseIsOn(store.event, day) ? (() => { const roles = ambroseRoles(day, ctx.groupIndex), scorerName = eventPlayer(roles.scorerId, day)?.name || "the first listed player", markerName = eventPlayer(roles.markerId, day)?.name || "", role = selected === roles.scorerId ? roles.markerId ? `You are the Team Scorer recording the strokes and whose drive was taken on each hole. ${markerName} is your marker.` : "You are the Team Scorer recording the strokes and whose drive was taken on each hole. Note, there is no check marker in this Event." : selected === roles.markerId ? `You are the checking marker. ${scorerName} is your scorer.` : `The team scorer is ${scorerName}.${roles.markerId ? ` ${markerName} is the marker.` : " There is no check marker in this Event."}`; return `<p><b>Ambrose:</b> ${esc(role)}${roles.markerId && selected !== roles.scorerId ? " Record one team stroke score and the selected drive on every hole; the scorer and marker cards must agree." : ""}</p>`; })() : ""}${yellowBallOn ? `<p><b>Yellow Ball:</b> ${esc(eventPlayer(openingYellowBallPlayer, day)?.name || "The first player")} uses it on Hole ${start}, then it rotates through the team in the order shown. The player whose turn it is will have their name highlighted bright yellow on the scoring screen.</p>` : ""}${isAffected ? `<p>${ambroseIsOn(store.event, day) ? "This is a three-player Ambrose team; no virtual score is used." : "You have <b>No Partner</b> today, so the virtual partner listed will supply the missing scores in multiplayer competitions."}</p>` : ""}${isExtra ? `<p><b>NTP Extra Shot:</b> You may play <b>two tee shots</b>${extraNtpHoles.length ? ` on Hole ${extraNtpHoles.join(" and Hole ")}` : " on each NTP hole today"}. Either shot may qualify.</p>` : ""}</div>` : ""}
  <button class="playerRulesBtn" id="playerRulesBtn">Competitions &amp; Rules <span>${rulesOpen ? "⌃" : "›"}</span></button>${
    rulesOpen
-     ? `<div class="playerRulesPanel"><h4>Competitions <small>(Note: All prizes are quoted per player)</small></h4><div class="playerCompetitionList">${(
+     ? `<div class="playerRulesPanel"><h4>Competitions</h4><div class="playerCompetitionList">${(
          store.event.competitions || []
        )
          .filter(id => competitionIsOn(id,day))
@@ -16367,14 +18408,18 @@ function estimateEventGa(handicap, rating, category, calculate) {
          })
          .join(
            "",
-         )}</div><h4>Operation</h4><div class="playerRuleSection"><p>Your phone will retain every score you enter but transmission of those scores to the leaderboard may be delayed. If your score is not reflected on the leaderboard, keep playing, keep scoring and enjoy your round. The leaderboard will update.</p><p><b>Swipe left for the next hole and right for the previous hole.</b></p></div><h4>Rules</h4>${ruleSections.length ? ruleSections.map((section) => `<div class="playerRuleSection"><b>${esc(section.title)}</b>${eventRuleBodyHtml(section)}</div>`).join("") : "<p>No additional rules apply to this event.</p>"}</div>`
+         )}</div><h4>Event Rules</h4>${ruleSections.length ? ruleSections.map((section) => `<div class="playerRuleSection"><b>${esc(section.title)}</b>${eventRuleBodyHtml(section)}</div>`).join("") : "<p>No additional rules apply to this event.</p>"}</div>`
      : ""
  }<div class="playerAck"><div><b>Rules acknowledgement</b><small>Read today's rules before starting.</small></div><button id="playerGotIt" class="${ack ? "done" : ""}">${ack ? "✓ Rules acknowledged" : "GOT IT"}</button></div>
- <button class="startRoundBtn ${finalised ? "completedCardBtn" : ""}" id="startRoundPreview" ${finalised || canStart ? "" : "disabled"}>${finalised ? (["holeByHole","fullCardPlayer"].includes(dayScoringMethod(day))?"VIEW COMPLETED SCORECARD":"VIEW FINAL SCORE") : !store.event.locked ? "EVENT NOT YET LOCKED" : !teeSelectionIsFinal(day) ? "WAITING FOR ORGANISER TO FINALISE TEE" : hcp == null ? `${handicapDisplay.label.toUpperCase()} NOT SET` : !ack ? "TAP GOT IT TO OPEN THE SCORECARD" : !scoringOpen ? "SCORING OPENS 15 MINUTES BEFORE THE FIRST TEE TIME" : dayScoringMethod(day)==="holeByHole" ? "OPEN SCORECARD" : dayScoringMethod(day)==="fullCardPlayer" ? "ENTER FULL SCORECARD" : "ENTER FINAL SCORE"}</button>${!finalised && !canStart ? `<p class="lockHint">${!scoringOpen && store.event.locked && teeSelectionIsFinal(day) && hcp != null && ack ? `Scoring opens at ${esc(scoringOpeningLabel(day))} — 15 minutes before the first tee time.` : `The round opens when the event is locked, the playing tee is finalised, ${ambroseIsOn(store.event,day)?"the Team Handicap":"your Daily Handicap"} is set and you have acknowledged the rules.`}</p>` : ""}</div></div>`;
+ <button class="startRoundBtn ${finalised ? "completedCardBtn" : ""}" id="startRoundPreview" ${finalised || canStart ? "" : "disabled"}>${finalised ? (["holeByHole","fullCardPlayer"].includes(dayScoringMethod(day))?"VIEW COMPLETED SCORECARD":"VIEW FINAL SCORE") : !store.event.locked ? "EVENT NOT YET LOCKED" : !teeSelectionIsFinal(day) ? "WAITING FOR ORGANISER TO FINALISE TEE" : hcp == null ? `${handicapDisplay.label.toUpperCase()} NOT SET` : !ack ? "TAP GOT IT TO OPEN THE SCORECARD" : !scoringOpen ? (starterOpeningMode(day)==="organiser"?"WAITING FOR ORGANISER TO OPEN SCORING":"SCORING OPENS 15 MINUTES BEFORE THE FIRST TEE TIME") : dayScoringMethod(day)==="holeByHole" ? "OPEN SCORECARD" : dayScoringMethod(day)==="fullCardPlayer" ? "ENTER FULL SCORECARD" : "ENTER FINAL SCORE"}</button>${!finalised && !canStart ? `<p class="lockHint">${!scoringOpen && store.event.locked && teeSelectionIsFinal(day) && hcp != null && ack ? esc(scoringOpeningMessage(day)) : `The round opens when the event is locked, the playing tee is finalised, ${ambroseIsOn(store.event,day)?"the Team Handicap":"your Daily Handicap"} is set and you have acknowledged the rules.`}</p>` : ""}</div></div>`;
     renderPlayerPreviewLayout(host, day, field.map((id) => ({
       id,
       name: eventPlayer(id, day)?.name || "",
     })), selected, phonePreview);
+    $("#previewPlayerOrder").onchange = e => {
+      store.event.playerPreviewSort=e.target.value;
+      renderPlayerExperience();
+    };
     $("#previewPlayer").onchange = (e) => {
       store.event.playerPreviewId = e.target.value;
       store.event.playerRoundMode = "preview";
@@ -16463,747 +18508,17 @@ function estimateEventGa(handicap, rating, category, calculate) {
   }
   window.addEventListener("online", () => { if (!$("#modalShade").classList.contains("open")) void syncMasterCourses(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("#modalShade").classList.contains("open")) void syncMasterCourses(); });
-  if ("serviceWorker" in navigator && !window.AWAY_REVIEW_BUILD) {
+  if ("serviceWorker" in navigator) {
+    let reloadingForUpdate = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (reloadingForAppUpdate || !navigator.serviceWorker.controller) return;
-      if (activeScorecardSession()) {
-        controllerChangedDuringScorecard = true;
-        showPendingAppUpdate();
-        return;
-      }
-      reloadingForAppUpdate = true;
+      if (reloadingForUpdate || !navigator.serviceWorker.controller) return;
+      if(scorecardUpdateProtected || ["scoring","verify","fullCardEntry","finalEntry","ambrosePending"].includes(store.event?.playerRoundMode)){scorecardReloadPending=true;return;}
+      reloadingForUpdate = true;
       location.reload();
     });
     navigator.serviceWorker
       .register("sw.js")
-      .then((registration) => {
-        watchForAppUpdate(registration);
-        return registration.update();
-      })
+      .then((registration) => registration.update())
       .catch(() => {});
-  }
-  function isMatchplay(event=store.event){return GolfMatchplayPlanning.isMatchplay(event);}
-  function mpTeeControls(day){
-    const event=W.event,together=GolfMatchplayPlanning.finalsTogether(event);
-    const select=(id,label,value)=>`<label>${label}<select id="${id}">${EVENT_TEES.map(tee=>
-      `<option value="${tee}" ${value===tee?'selected':''}>${EVENT_TEE_LABELS[tee]}</option>`).join('')}</select></label>`;
-    const tee=event.teeSelection?.['day'+day]||'back';
-    return select('mpTee'+day,together?'Men’s playing tee':'Playing tee',tee)+
-      (together?select('mpWomenTee'+day,'Women’s playing tee',event.teeSelectionByCategory?.['day'+day]?.women||tee):'');
-  }
-  function mpSetupFields(){
-    const p=GolfMatchplayPlanning.ensure(W.event);
-    const size=GolfMatchplayPlanning.fieldSize(W.event);
-    const fixed=Object.keys(p.connectedDraws||{}).length||Object.values(p.draws||{}).some(draw=>Object.values(draw.matches).some(GolfMatchplay.hasStarted));
-    const together=GolfMatchplayPlanning.finalsTogether(W.event);
-    const categories=p.categories==='both'?['men','women']:[p.categories];
-    const ungraded=GolfMatchplayPlanning.isUngraded(p);
-    return `<section class="card mpSetup"><h3>Match Play setup</h3>
-      <div class="mpSetupRow">
-        <label>Play with Handicaps<select id="mpFormat" ${fixed?'disabled':''}>
-          <option value="handicapped" ${p.format==='handicapped'?'selected':''}>Yes</option>
-          <option value="scratch" ${p.format==='scratch'?'selected':''}>No — play off scratch</option>
-        </select></label>
-        <label>Play in Grades<select id="mpPlayInGrades" ${fixed?'disabled':''}>
-          <option value="yes">Yes</option><option value="no" ${ungraded?'selected':''}>No</option>
-        </select></label>
-        <label>First playoff round<select id="mpFieldSize" ${fixed?'disabled':''}><option value="16" ${size===16?'selected':''}>Round of 16</option><option value="8" ${size===8?'selected':''}>Quarterfinals</option></select></label>
-        <label>Categories<select id="mpCategories" ${fixed?'disabled':''}>${[['men','Men'],['women','Ladies'],['both','Both Men and ladies']].map(([value,label])=>`<option value="${value}" ${p.categories===value?'selected':''}>${label}</option>`).join('')}</select></label>
-        <label>Hole Index<select id="mpIndex">
-          <option value="universal" ${p.indexSource==='universal'?'selected':''}>Use universal matchplay index</option>
-          <option value="club" ${p.indexSource==='club'?'selected':''}>Use club’s hole index</option>
-        </select></label>
-      </div>
-      ${!ungraded&&p.format==='scratch'&&p.categories==='both'? `<div class="mpSetupRow"><label>Club Championship finals<select id="mpFinalsMode" ${fixed?'disabled':''}><option value="separate">Played separately</option><option value="together" ${together?'selected':''}>Played together</option></select></label></div>`:''}
-      ${together?`<p class="hint">Women start in the quarterfinals with eight qualifiers per grade. On finals day tee times alternate by division, starting with the men’s and women’s 36-hole championship finals.</p>
-        <div class="mpSetupRow">${[[1,'Women’s quarterfinals'],[2,'Women’s semifinals']].map(([round,label])=>`<label>${label} date<input type="date" id="mpWomenDate${round}" value="${esc(p.womenRounds?.[round]?.date||'')}" ${fixed?'disabled':''}></label><label>${label} first tee time<input type="time" id="mpWomenTime${round}" value="${esc(p.womenRounds?.[round]?.time||'07:30')}" ${fixed?'disabled':''}></label>`).join('')}</div>`:''}
-      ${categories.map(category=>{
-        const count=ungraded?1:Number(p[category]);
-        const longCount=Math.min(count,GolfMatchplayPlanning.longGradeCount(p,category));
-        const label=category==='men'?'Men’s':'Ladies’';
-        const lengths=count===1?[[0,'18 holes'],[1,'36 holes']]:
-          Array.from({length:count+1},(_,n)=>[n,n]);
-        const shortCount=count-longCount;
-        const summary=longCount===0?'All play 18 holes':shortCount===0?'All play 36 holes':
-          shortCount===1?'1 grade plays 18 holes':`${shortCount} grades play 18 holes`;
-        return `<div class="mpSetupRow">
-          ${ungraded?'':`<label>${label} grades<select id="mpCount-${category}" ${fixed?'disabled':''}>${[1,2,3,4,5].map(n=>`<option value="${n}" ${count===n?'selected':''}>${n}</option>`).join('')}</select></label>`}
-          <div class="mpLengthField">
-            <label for="mpLength-${category}">${count===1?'Match Length':'How many grades play 36-hole matches?'}</label>
-            <div class="mpLengthChoice">
-              <select id="mpLength-${category}" ${count>1?`class="mpLengthCount" aria-describedby="mpLengthSummary-${category}"`:''}>${lengths.map(([n,option])=>`<option value="${n}" ${longCount===n?'selected':''}>${option}</option>`).join('')}</select>
-              ${count>1?`<span id="mpLengthSummary-${category}">${summary}</span>`:''}
-            </div>
-          </div>
-        </div>`;
-      }).join('')}
-      <p class="hint">${size} qualifiers${ungraded?'':` per ${together?'men’s ':''}grade`} plus up to five reserves. Set the playoff dates, courses and starting times below. Playoff Day 1 is ${size===16?"the Round of 16":"the quarterfinals"}.</p></section>`;}
-
-  function bindMpSetup(){
-    if(!isMatchplay(W.event))return;
-    const p=W.event.matchplay;
-    const update=change=>{
-      syncEventFields();
-      change();
-      syncMpInvites();
-      W.competitions=new Set(GolfMatchplayPlanning.enforce(W.event));
-      renderStep1();
-    };
-    for(const [id,key] of [['mpFormat','format'],['mpCategories','categories'],['mpIndex','indexSource']]){
-      const select=$('#'+id);
-      select.onchange=()=>update(()=>{p[key]=select.value;});
-    }
-    const grades=$('#mpPlayInGrades');
-    grades.onchange=()=>update(()=>{p.playInGrades=grades.value==='yes';delete p.draws;});
-    const finals=$('#mpFinalsMode');
-    if(finals)finals.onchange=()=>update(()=>{p.finalsMode=finals.value;delete p.draws;});
-    for(const round of [1,2]){
-      const date=$('#mpWomenDate'+round),time=$('#mpWomenTime'+round);
-      if(!date)continue;
-      date.onchange=time.onchange=()=>{
-        p.womenRounds??={};
-        p.womenRounds[round]={date:date.value,time:time.value};
-      };
-    }
-    const size=$('#mpFieldSize');
-    size.onchange=()=>update(()=>{
-      p.fieldSize=Number(size.value);
-      W.event.days=p.fieldSize===8?3:4;
-      delete p.draws;
-    });
-    const saveLongCounts=()=>{
-      p.longGrades??=Object.fromEntries(['men','women'].map(category=>[category,GolfMatchplayPlanning.longGradeCount(p,category)]));
-    };
-    for(const category of ['men','women']){
-      const count=$('#mpCount-'+category);
-      const length=$('#mpLength-'+category);
-      if(!length)continue;
-      if(count)count.onchange=()=>update(()=>{
-        saveLongCounts();
-        p[category]=Number(count.value);
-        p.longGrades[category]=GolfMatchplayPlanning.longGradeCount(p,category);
-      });
-      length.onchange=()=>update(()=>{
-        saveLongCounts();
-        p.longGrades[category]=Number(length.value);
-      });
-    }
-  }
-  function mpRecords(event){return GolfMatchplayPlanning.gradeList(event).flatMap(g=>event.matchplay.grades[g.id]?.players||[]);}
-  function syncMpInvites(){W.invites=new Map(mpRecords(W.event).filter(p=>!/^R/.test(String(p.seed))).map(p=>[p.id,'accepted']));W.event.fieldSize=GolfMatchplayPlanning.gradeList(W.event).reduce((total,g)=>total+GolfMatchplayPlanning.fieldSize(W.event,g.category),0);}
-  function renderMpPlayers(editSeed = '') {
-    const P = GolfMatchplayPlanning;
-    const plan = P.ensure(W.event);
-    const grades = P.gradeList(W.event);
-    let resized = false;
-    for (const entry of grades) {
-      const draft = plan.grades[entry.id];
-      if (!draft?.players || P.fieldSize(W.event,entry.category)!==8 || plan.connectedDraws?.[entry.id] ||
-          Object.values(plan.draws?.[entry.id]?.matches || {}).some(GolfMatchplay.hasStarted)) continue;
-      const selected = P.selectQuarterfinalQualifiers(draft.players);
-      if (selected===draft.players) continue;
-      draft.players=selected;
-      delete plan.draws?.[entry.id];
-      resized=true;
-    }
-    if (resized) syncMpInvites();
-    const g = grades.find(grade => grade.id === W.mpGrade) || grades[0];
-    W.mpGrade = g.id;
-    const grade = plan.grades[g.id] || {};
-    const size = P.fieldSize(W.event,g.category);
-    const hcp = plan.format === 'handicapped';
-    const gradeLocked = id => Boolean(plan.connectedDraws?.[id] ||
-      Object.values(plan.draws?.[id]?.matches || {}).some(GolfMatchplay.hasStarted));
-    const fixed = gradeLocked(g.id);
-    const records = grade.players || [];
-    const range = grade.range || GolfMatchplay.DEFAULT_GRADE_RANGES[g.number-1];
-    const slots = [...Array.from({length:size},(_,i)=>String(i+1)), ...['R1','R2','R3','R4','R5']];
-    const openSlots = slots.filter(seed=>!records.some(person=>person.seed===seed));
-    const editing = records.find(person=>person.seed===editSeed);
-    const recordLabel = ({name,registration}) => esc(registration ? `${name} (${registration})` : name);
-    const gradeLabel = entry => {
-      const entered = (plan.grades[entry.id]?.players || []).filter(person=>!person.seed.startsWith('R')).length;
-      const required = P.fieldSize(W.event,entry.category);
-      return `${entry.name}${entry.ungraded?' Event':''} - ${required} players required, ${entered} entered`;
-    };
-    const gradeSetting = plan.categories==='both'?'the number of grades for the relevant category':
-      plan.categories==='men'?'Men’s grades':'Ladies’ grades';
-    const qualifierColumns = hcp?['Seed','Name','Hcp','Qualifying score']:['Division','Seed','Name','Qualifying score'];
-
-    $('#wizardBody').innerHTML = `<h3>Club qualifiers and reserves</h3>
-      <p>Use the club’s approved qualifying leaderboard order for seeds and reserves.</p>
-      ${size===8?'<p class="hint">For a longer ranked list, seeds 1–8 qualify and the next three players become reserves.</p>':''}
-      ${grades.length>1?`<div class="mpGradeChoice" role="group" aria-label="Select a grade or field">
-        ${grades.map(entry=>`<button type="button" class="${entry.id===g.id?'primary':'soft'}" data-mp-grade="${entry.id}" aria-pressed="${entry.id===g.id}">${esc(gradeLabel(entry))}</button>`).join('')}
-      </div>`:`<p><b id="mpSingleGrade">${esc(gradeLabel(g))}</b></p>
-        ${g.ungraded||fixed?'':`<p class="hint">To add B Grade or more grades, go back to Event details and increase ${gradeSetting}.</p>`}`}
-      <label>Division name<input id="mpDivisionName" maxlength="80" value="${esc(g.ungraded?'Not Applicable':grade.name||g.name)}" ${g.ungraded||fixed?'disabled':''}></label>
-      <label>Handicap Range<select id="mpRange" ${!hcp||g.ungraded||fixed?'disabled':''}>${hcp&&!g.ungraded?
-        GolfMatchplay.DEFAULT_GRADE_RANGES.map((r,i)=>`<option value="${i}" ${range.min===r.min&&range.max===r.max?'selected':''}>${r.min==null?'Up to '+r.max+' (including scratch / plus)':r.min+'–'+r.max}</option>`).join(''):
-        '<option>Not Applicable</option>'}</select></label>
-      ${fixed?'<p>The playoff list is locked. Use the draw to manage replacements.</p>':`
-        <details id="mpDatabaseEntry" ${W.mpManualEntry||editSeed?'':'open'}>
-          <summary>Select from Player Database</summary>
-          ${openSlots.length?`<p class="hint">Select players in qualifying order. They fill the available seeds first then reserve places.</p>
-          <div class="mpDatabaseColumns">
-            <section class="mpDatabasePanel" aria-labelledby="mpSavedPlayersHeading">
-              <h4 id="mpSavedPlayersHeading">Available players</h4>
-              <label>Search (optional)<input type="search" id="mpDatabaseSearch" placeholder="Name or GolfLink"></label>
-              <div id="mpDatabaseList" role="group" aria-labelledby="mpSavedPlayersHeading"></div>
-            </section>
-            <form id="mpDatabaseForm" class="mpDatabasePanel" aria-labelledby="mpSelectedPlayersHeading">
-              <h4 id="mpSelectedPlayersHeading">Selected players</h4>
-              <div id="mpDatabaseSelection"><p class="hint">Choose Select beside a player to assign a seed.</p></div>
-              <button type="submit" class="primary" disabled>Add selected players</button>
-              <p id="mpDatabaseError" role="alert"></p>
-            </form>
-          </div>`:'<p>All seeds and reserve places are filled.</p>'}
-        </details>
-        <details ${!W.mpManualEntry?'open':''} id="mpPasteEntry">
-          <summary>Paste the club’s list</summary>
-          <p class="hint">Paste tab-separated Excel cells <b>${qualifierColumns.join(' · ')}</b>. ${hcp?'Use the playing handicap.':'Use the division names shown above to import one or more divisions.'} Qualifying score is optional. Include a column heading for any GolfLink / Registration No. Use R1–R5 for reserves.</p>
-          <label>Club qualifier list<textarea id="mpPaste" rows="5" placeholder="${qualifierColumns.join('&#9;')}">${esc(W.mpPendingPaste?.[g.id])}</textarea></label>
-          <button type="button" class="primary" id="mpImport">Import club list</button>
-          <p id="mpImportError" role="alert"></p>
-        </details>
-        <details ${W.mpManualEntry?'open':''} id="mpManualEntry">
-          <summary>Enter players manually</summary>
-          ${editing||openSlots.length?`<form id="mpManualPlayer">
-            <div class="mpSetupRow">
-              <label>Seed<select name="seed">${(editing?[editing.seed]:openSlots).map(seed=>`<option>${seed}</option>`).join('')}</select></label>
-              <label>Player name<input name="playerName" required value="${esc(editing?.name)}"></label>
-              ${hcp?`<label>Playing handicap<input name="handicap" required value="${editing?.handicap!=null?GolfMatchplay.formatHcp(editing.handicap):''}"></label>`:''}
-              <label>GolfLink / Registration No (optional)<input name="registration" value="${esc(editing?.registration)}"></label>
-              <label>Qualifying total (optional)<input name="score" value="${esc(editing?.score)}"></label>
-            </div>
-            <button class="primary" type="submit">${editing?'Save player':'Add player'}</button>
-            ${editing?'<button class="soft" type="button" id="mpCancelEdit">Cancel edit</button>':''}
-            <p id="mpManualError" role="alert"></p>
-          </form>`:'<p>All seeds and reserve places are filled. Use Edit in the list below to change a player.</p>'}
-        </details>`}
-      <p id="mpImportStatus" role="status"></p>
-      <div class="mpTableWrap"><table class="mpTable mpQualifierTable">
-        <thead><tr><th>Seed</th><th>Player</th>${hcp?'<th>Playing Hcp</th>':''}<th>Qualifying total</th><th>Status</th>${fixed?'':'<th>Actions</th>'}</tr></thead>
-        <tbody>${records.map(person=>`<tr><td>${esc(person.seed)}</td><td>${recordLabel(person)}</td>
-          ${hcp?`<td>${person.handicap==null?'—':GolfMatchplay.formatHcp(person.handicap)}</td>`:''}
-          <td>${esc(person.score)}</td><td>${person.seed.startsWith('R')?'Reserve':'Accepted'}</td>
-          ${fixed?'':`<td><button type="button" class="soft" data-mp-edit="${esc(person.seed)}" aria-label="Edit ${esc(person.name)}">Edit</button>
-          <button type="button" class="soft" data-mp-remove="${esc(person.seed)}" aria-label="Remove ${esc(person.name)}">Remove</button></td>`}</tr>`).join('')}</tbody>
-      </table></div><p id="mpRangeWarning" class="mpWarning"></p>`;
-
-    $$('[data-mp-grade]').forEach(button=>button.onclick=()=>{
-      W.mpGrade=button.dataset.mpGrade;
-      renderMpPlayers();
-      $(`[data-mp-grade="${W.mpGrade}"]`)?.focus();
-    });
-    $('#mpDivisionName').onchange = event=>{
-      (plan.grades[g.id] ||= {}).name=event.target.value.trim();
-      const renamed=P.gradeList(W.event).find(entry=>entry.id===g.id);
-      if(plan.draws?.[g.id])plan.draws[g.id].config.division=renamed.name;
-      const label=$(`[data-mp-grade="${g.id}"]`) || $('#mpSingleGrade');
-      label.textContent=gradeLabel(renamed);
-    };
-    $('#mpRange').onchange = event=>{
-      (plan.grades[g.id] ||= {}).range={...GolfMatchplay.DEFAULT_GRADE_RANGES[Number(event.target.value)]};
-      mpShowRangeWarning();
-    };
-    mpShowRangeWarning();
-    if(fixed)return;
-
-    const withPlayerId = (row,target=g) => {
-      const prefix = plan.importKey ||= uid();
-      const id = plan.grades[target.id]?.players?.find(person=>person.seed===row.seed)?.id || `mp-${prefix}-${target.id}-${row.seed}`;
-      return {...row,id,gender:target.category==='women'?'female':'male',gaCategory:target.category};
-    };
-    const saveGrades = entries => {
-      const seedPosition = seed => seed.startsWith('R')?100+Number(seed.slice(1)):Number(seed);
-      for(const {grade:target,players} of entries){
-        (plan.grades[target.id] ||= {}).players=players.sort((a,b)=>seedPosition(a.seed)-seedPosition(b.seed));
-        delete plan.draws?.[target.id];
-      }
-      syncMpInvites();
-      renderMpPlayers();
-    };
-    const save = players => saveGrades([{grade:g,players}]);
-    const databaseForm=$('#mpDatabaseForm');
-    if(databaseForm)bindMpDatabasePicker(databaseForm,openSlots,hcp,size,players=>save([...records,...players.map(row=>withPlayerId(row))]));
-    const paste=$('#mpPaste');
-    paste.oninput=()=>{(W.mpPendingPaste ||= {})[g.id]=paste.value;};
-    $('#mpImport').onclick = ()=>{
-      try{
-        const entries=P.parseClubQualifierList(paste.value,W.event,g);
-        const locked=entries.find(entry=>gradeLocked(entry.grade.id));
-        if(locked)throw Error(locked.grade.name+' is locked. Use the draw to manage replacements.');
-        if(W.mpPendingPaste)delete W.mpPendingPaste[g.id];
-        W.mpManualEntry=false;
-        if(!entries.some(entry=>entry.grade.id===g.id))W.mpGrade=entries[0].grade.id;
-        saveGrades(entries.map(entry=>({...entry,players:entry.players.map(row=>withPlayerId(row,entry.grade))})));
-        $('#mpImportStatus').textContent='Imported '+entries.map(({grade:target,players})=>
-          target.name+' ('+players.filter(person=>!person.seed.startsWith('R')).length+' qualifiers)').join(', ')+'.';
-      }catch(error){$('#mpImportError').textContent=error.message;}
-    };
-    const form=$('#mpManualPlayer');
-    if(form)form.onsubmit=event=>{
-      event.preventDefault();
-      const values=new FormData(form);
-      try{
-        const player=P.parseQualifier({seed:values.get('seed'),name:values.get('playerName'),
-          handicap:values.get('handicap'),registration:values.get('registration'),score:values.get('score')},hcp,size);
-        if(editing?.sourcePlayerId && player.name===editing.name && player.registration===editing.registration)
-          player.sourcePlayerId=editing.sourcePlayerId;
-        W.mpManualEntry=true;
-        save([...records.filter(person=>person.seed!==player.seed),withPlayerId(player)]);
-        $('#mpManualPlayer [name="playerName"]')?.focus();
-      }catch(error){$('#mpManualError').textContent=error.message;}
-    };
-    if($('#mpCancelEdit'))$('#mpCancelEdit').onclick=()=>renderMpPlayers();
-    $$('[data-mp-edit]').forEach(button=>button.onclick=()=>{
-      W.mpManualEntry=true;
-      renderMpPlayers(button.dataset.mpEdit);
-      $('#mpManualPlayer [name="playerName"]')?.focus();
-    });
-    $$('[data-mp-remove]').forEach(button=>button.onclick=()=>{
-      const player=records.find(person=>person.seed===button.dataset.mpRemove);
-      if(confirm('Remove '+player.name+' from the playoff list?'))
-        save(records.filter(person=>person!==player));
-    });
-  }
-  function mpShowRangeWarning(){const p=W.event.matchplay,g=GolfMatchplayPlanning.gradeList(W.event).find(g=>g.id===W.mpGrade),grade=p.grades[g.id]||{},range=grade.range||GolfMatchplay.DEFAULT_GRADE_RANGES[g.number-1],issues=p.format==='handicapped'&&!g.ungraded?(grade.players||[]).filter(p=>range.min!=null&&p.handicap<range.min||range.max!=null&&p.handicap>range.max):[];if($('#mpRangeWarning'))$('#mpRangeWarning').textContent=issues.length?'Outside this grade’s handicap range: '+issues.map(p=>p.name+' ('+GolfMatchplay.formatHcp(p.handicap)+')').join(', '):'';}
-  function bindMpDatabasePicker(form,openSlots,handicapped,size,save) {
-    const P=GolfMatchplayPlanning;
-    const entered=mpRecords(W.event);
-    const roster=activePlayers().filter(p=>!p.system && playerMatchesEventRoster(p,W.event))
-      .map(p=>({id:String(p.id),name:p.name,registration:p.noOfficialHandicap?'':String(p.golfLink||'').trim()}))
-      .filter(p=>p.name?.trim());
-    const players=new Map(roster.filter(p=>!entered.some(row=>P.sameSavedPlayer(p,row))).map(p=>[p.id,p]));
-    const selected=new Map();
-    const search=$('#mpDatabaseSearch'),list=$('#mpDatabaseList'),selection=$('#mpDatabaseSelection');
-    const error=$('#mpDatabaseError'),add=form.querySelector('button[type="submit"]');
-    const renderList=()=>{
-      const query=search.value.trim().toLowerCase();
-      const matches=[...players.values()].filter(p=>!selected.has(p.id) && `${p.name} ${p.registration}`.toLowerCase().includes(query));
-      const empty= !roster.length?'This browser has no saved players. Add players on the Players page or paste a qualifying list below.':
-        query?'No available players match your search.':'All available saved players have been selected or entered.';
-      list.innerHTML=matches.length?matches.map(p=>`<div class="mpDatabasePlayer">
-        <span>${esc(p.name)}${p.registration?` <small>(${esc(p.registration)})</small>`:''}</span>
-        <button type="button" class="soft" data-mp-select="${esc(p.id)}" aria-label="Select ${esc(p.name)}${p.registration?' ('+esc(p.registration)+')':''}">Select</button></div>`).join(''):
-        `<p class="hint">${empty}</p>`;
-    };
-    const renderSelection=()=>{
-      selection.innerHTML=selected.size?`<p class="mpDatabaseCount">${selected.size} selected</p>
-        <table aria-labelledby="mpSelectedPlayersHeading">
-          <thead><tr><th scope="col">Seed</th><th scope="col">Player</th>${handicapped?'<th scope="col">Playing Hcp</th>':''}<th scope="col">Actions</th></tr></thead>
-          <tbody>${[...selected].map(([id,handicap],index)=>{
-            const name=esc(players.get(id).name);
-            return `<tr><td>${esc(openSlots[index])}</td><th scope="row">${name}</th>
-              ${handicapped?`<td><input aria-label="Playing handicap for ${name}" data-mp-handicap="${esc(id)}" value="${esc(handicap)}" required></td>`:''}
-              <td><button type="button" class="soft" data-mp-unselect="${esc(id)}" aria-label="Remove ${name} from selection">Remove</button></td>
-            </tr>`;
-          }).join('')}</tbody>
-        </table>`:'<p class="hint">Choose Select beside a player to assign a seed.</p>';
-      add.disabled=!selected.size;
-    };
-    search.oninput=renderList;
-    list.onclick=event=>{
-      const id=event.target.closest('[data-mp-select]')?.dataset.mpSelect;
-      if(!players.has(id)||selected.has(id))return;
-      error.textContent='';
-      if(selected.size===openSlots.length){
-        error.textContent='All available seed and reserve places are selected.';
-        return;
-      }
-      const registration=players.get(id).registration;
-      if(registration && [...selected.keys()].some(other=>players.get(other).registration===registration)){
-        error.textContent='A player with this GolfLink number is already selected.';
-        return;
-      }
-      const buttons=[...list.querySelectorAll('[data-mp-select]')];
-      const position=buttons.findIndex(button=>button.dataset.mpSelect===id);
-      selected.set(id,'');
-      renderList();
-      renderSelection();
-      const remaining=list.querySelectorAll('[data-mp-select]');
-      (remaining[Math.min(position,remaining.length-1)]||add).focus({preventScroll:true});
-    };
-    selection.onclick=event=>{
-      const id=event.target.closest('[data-mp-unselect]')?.dataset.mpUnselect;
-      if(!selected.delete(id))return;
-      error.textContent='';
-      renderList();
-      renderSelection();
-      ([...list.querySelectorAll('[data-mp-select]')].find(button=>button.dataset.mpSelect===id)||search).focus();
-    };
-    selection.oninput=event=>{
-      const id=event.target.dataset.mpHandicap;
-      if(id!==undefined)selected.set(id,event.target.value);
-    };
-    form.onsubmit=event=>{
-      event.preventDefault();
-      error.textContent='';
-      try{
-        if(!selected.size)return;
-        const additions=[...selected].map(([id,handicap],index)=>
-          ({...P.parseQualifier({...players.get(id),seed:openSlots[index],handicap},handicapped,size),sourcePlayerId:id}));
-        save(additions);
-        const nextDetails=$('#mpDatabaseEntry');
-        nextDetails.open=true;
-        nextDetails.querySelector('summary').focus();
-      }catch(reason){error.textContent=reason.message;}
-    };
-    renderList();
-  }
-  function renderMatchPlayMessages(){
-    const settings=W.event.matchplay.tvMessages||={};
-    const fields=[['opening','Opening Message'],['closing','Closing Message']];
-    $('#wizardBody').innerHTML=`<section class="mpOrganiserMessages">
-      <h3>Organiser’s Message</h3>
-      <p>These messages appear on the full-screen TV leaderboard.</p>
-      ${fields.map(([key,label])=>{
-        const value=settings[key]||{};
-        return `<fieldset><legend>${label}</legend>
-          <label><input type="radio" name="mp-message-${key}" value="yes" ${value.enabled?'checked':''}> Yes</label>
-          <label><input type="radio" name="mp-message-${key}" value="no" ${value.enabled?'':'checked'}> No</label>
-          <label for="mp-message-${key}">Message text</label>
-          <textarea id="mp-message-${key}" rows="5" maxlength="1200" ${value.enabled?'':'disabled'}>${esc(value.text||'')}</textarea>
-          <p class="hint">${key==='opening'?'Shows from 30 minutes before the first tee time on Day 1.':'Shows after the final winners have been displayed for 30 seconds.'}</p>
-        </fieldset>`;
-      }).join('')}
-    </section>`;
-    for(const [key] of fields){
-      const value=settings[key]||={enabled:false,text:''};
-      const input=$('#mp-message-'+key);
-      input.oninput=()=>{value.text=input.value;};
-      $$('input[name="mp-message-'+key+'"]').forEach(choice=>choice.onchange=()=>{
-        value.enabled=choice.value==='yes';
-        input.disabled=!value.enabled;
-        if(value.enabled)input.focus();
-      });
-    }
-  }
-
-  function matchPlayTvMessages(event){
-    const messages={};
-    for(const [key,label] of [['opening','Opening Message'],['closing','Closing Message']]){
-      const value=event.matchplay.tvMessages?.[key];
-      if(!value?.enabled)continue;
-      const text=value.text?.trim();
-      if(!text)throw Error('Enter your '+label+' on the NTP setup page or choose No.');
-      messages[key]=text.slice(0,1200);
-    }
-    return Object.keys(messages).length?messages:undefined;
-  }
-
-  async function openConnectedMatchPlayScoring(event){
-    const button=$('#mpOpenScoring'),status=$('#mpOpenScoringStatus');
-    button.disabled=true;
-    try{
-      const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'open_scoring',ids:Object.values(event.matchplay.connectedDraws||{})})});
-      const result=await response.json();
-      if(!response.ok)throw Error(result.error||'Scoring could not be opened.');
-      status.textContent='Opening-round scoring is open on connected devices.';
-    }catch(error){status.textContent=error.message;button.disabled=false;}
-  }
-
-  function renderMpCompetitions(){GolfMatchplayPlanning.enforce(W.event);W.competitions=new Set(['matchplay']);W.benefits={};$('#wizardBody').innerHTML=`<h3>Match Play</h3><p>${W.event.matchplay.format==='scratch'?'Scratch':'Handicapped'} knockout event.</p>`;}
-  function mpBuildDraws(event){GolfMatchplayPlanning.validate(event);matchPlayTvMessages(event);const p=event.matchplay;p.draws||={};for(const g of GolfMatchplayPlanning.gradeList(event)){const size=GolfMatchplayPlanning.fieldSize(event,g.category);const records=p.grades[g.id].players,old=p.draws[g.id];if(old&&(Object.values(old.matches).some(GolfMatchplay.hasStarted)||(p.localReview&&old.config.scheduled===g.scheduled&&old.seats.length===size)))continue;const state=GolfMatchplay.sampleDivision(g.scheduled,size);const schedule=Array.from({length:4},(_,r)=>{
-      const day=GolfMatchplayPlanning.roundDay(event,r);
-      return GolfMatchplayPlanning.roundSchedule(event,g,r,eventDate(day,event),startTimesFor(event,day)[0],teeIntervalsFor(event,day)[0]);
-    });if(GolfMatchplayPlanning.finalsTogether(event)&&g.category==='women'&&
-      (!p.womenRounds?.[1]?.date||!p.womenRounds?.[2]?.date||schedule[1].date>=schedule[2].date||schedule[2].date>=schedule[3].date))
-      throw Error('Set the women’s quarterfinal and semifinal dates in order before the shared final.');
-    state.config={...state.config,title:event.name,division:g.name,format:p.format,scheduled:g.scheduled,requireTurnConfirmation:true,indexSource:p.indexSource,universalIndex:[...GolfMatchplay.UNIVERSAL_INDEX],dates:schedule.map(round=>round.date),times:schedule.map(round=>round.time),intervals:Array.from({length:4},(_,r)=>teeIntervalsFor(event,GolfMatchplayPlanning.roundDay(event,r))[0]),tee:EVENT_TEE_LABELS[event.teeSelection?.day1||'back'],course:course(event.course1)?.name||'Course'};if(p.indexSource==='club')state.config.clubIndex=GolfMatchplay.primaryClubIndex(courseScorecard(course(event.course1),event.teeSelection?.day1||'back',false,g.category)?.index);state.config.roundSettings=Array.from({length:4},(_,r)=>{const {day,date,scheduled}=schedule[r],tee=event.teeSelectionByCategory?.['day'+day]?.[g.category]||event.teeSelection?.['day'+day]||'back',c=course(event['course'+day]||event.course1),card=courseScorecard(c,tee,false,g.category);return {day,courseId:c?.id,courseName:c?.name,tee,teeLabel:c?.teeDetails?.[tee]?.colour==='Black'?'Black Markers':tee==='back'?'Back Markers':EVENT_TEE_LABELS[tee]+' Markers',date,scheduled,startMethod:startMethodFor(event,day),startHoles:startHolesFor(event,day),startHole:startHolesFor(event,day)[0],par:[...(card?.par||[])],metres:[...(card?.metres||[])],clubIndex:p.indexSource==='club'?GolfMatchplay.primaryClubIndex(card?.index):null};});state.players=records.map(row=>({id:row.id,name:row.name,registrationNo:row.registration,playingHcp:row.handicap,gender:row.gender,total:row.score,seed:/^R/.test(row.seed)?null:Number(row.seed),status:/^R/.test(row.seed)?'standby':'accepted'}));state.seats=Array.from({length:size},(_,i)=>records.find(p=>p.seed===String(i+1)).id);state.reserveOrder=records.filter(p=>/^R/.test(p.seed)).sort((a,b)=>Number(a.seed.slice(1))-Number(b.seed.slice(1))).map(p=>p.id);state.published=old?.published??false;if(old){state.audit=old.audit||[];state.players.push(...old.players.filter(player=>player.status==='withdrawn'&&!state.players.some(current=>current.id===player.id)));}GolfMatchplay.freezeQualifyingHandicaps(state);p.draws[g.id]=state;}return p.draws;}
-  function renderMpReview(){try{GolfMatchplayPlanning.validate(W.event);}catch(error){$('#wizardBody').innerHTML=`<h3>Review Match Play</h3><p class="mpWarning">${esc(error.message)}</p><p>Return to Select players to complete qualifying.</p>`;return;}$('#wizardBody').innerHTML=`<h3>Match Play plan ready</h3><p><b>${esc(W.event.name)}</b> · ${W.event.matchplay.format==='scratch'?'Scratch':'Handicapped'}</p>${eventDays(W.event).map(day=>`<p>Day ${day} · ${esc(australianDate(eventDate(day,W.event)))} · ${esc(course(W.event['course'+day])?.name||'Course')} · ${startTimesFor(W.event,day)[0]}</p>`).join('')}<p>${GolfMatchplayPlanning.gradeList(W.event).map(g=>`${esc(g.name)} (${g.scheduled} holes)`).join(' · ')}</p><p>Save the event plan and fixed draw, then try player joining and scoring on this device. Publish the saved draw to the connected test for shared scoring.</p><button class="primary" id="mpSavePlan">Save Match Play plan and create draw</button>`;$('#mpSavePlan').onclick=()=>{try{mpBuildDraws(W.event);syncMpInvites();finishEvent();}catch(error){alert(error.message);}};}
-  function openMatchPlayReplacement(gradeId) {
-    const event = store.event;
-    const M = GolfMatchplay;
-    const P = GolfMatchplayPlanning;
-    const draw = event.matchplay.draws[gradeId];
-    const reserve = M.availableReserves(draw)[0];
-    const players = P.replaceablePlayers(draw,M);
-    $("#modalContent").innerHTML = `<h2>Replace Player</h2>
-      <p><b>${esc(draw.config.division)}</b> · Round of 16</p>
-      ${reserve && players.length ? `<label>Withdrawing player<select id="mpWithdrawal">
-        <option value="">Choose a player</option>${players.map(player=>`<option value="${esc(player.id)}">${player.seed}. ${esc(player.name)}</option>`).join("")}
-      </select></label>
-      <p>Next reserve <b>${esc(reserve.name)}</b> will take the withdrawn player’s place in the draw.</p>` :
-      `<p>${reserve ? "All Round of 16 matches have started." : "There are no available reserves in this grade."}</p>`}
-      <div class="rowBtns">${reserve && players.length ? '<button class="primary" id="mpConfirmReplacement" disabled>Confirm Replacement</button>':""}
-      <button class="soft" id="mpCloseReplacement">Close</button></div><p id="mpReplacementStatus" role="status"></p>`;
-    $("#modalShade").classList.add("open");
-    const close = () => $("#modalShade").classList.remove("open");
-    $("#mpCloseReplacement").onclick = close;
-    const select = $("#mpWithdrawal");
-    if (!select) return;
-    const confirm = $("#mpConfirmReplacement");
-    select.onchange = () => confirm.disabled = !select.value;
-    confirm.onclick = () => {
-      const nextEvent = structuredClone(event);
-      try {
-        P.replaceRoundOf16Player(nextEvent, gradeId, select.value, M);
-        store.event = nextEvent;
-        if (!persistStore()) {
-          store.event = event;
-          captureCurrentEvent();
-          throw Error("The replacement could not be saved. Please try again.");
-        }
-        close();
-        renderMpTeams();
-      } catch (error) {
-        $("#mpReplacementStatus").textContent = error.message;
-      }
-    };
-  }
-  function renderMpTeams(){const host=$('#teamsAdmin'),event=store.event,p=event.matchplay;if(event.pastEventReadOnly||awayMatchplayEnabled()&&store.cloud?.eventId){renderAwayMatchplayControls(host);return;}$('#teamsPageHeading').textContent='Match Play — Fixed Draw';if($('.teamsInstructions'))$('.teamsInstructions').textContent='Fixed knockout pairings, tee times and grade draws.';let draws;try{draws=mpBuildDraws(event);}catch(error){host.innerHTML=`<div class="card"><h3>Complete the qualifying list</h3><p>${esc(error.message)}</p><button id="mpEditPlan" class="primary">Edit event plan</button></div>`;$('#mpEditPlan').onclick=reopenEventPlan;return;}const grades=GolfMatchplayPlanning.gradeList(event);const id=grades.some(g=>g.id===p.activeGrade)?p.activeGrade:grades[0].id;p.activeGrade=id;const state=draws[id],opening=GolfMatchplay.firstRound(state),connected=Object.keys(p.connectedDraws||{}).length;host.innerHTML=`<div class="card"><h3>${esc(event.name)}</h3><p>Two matches per tee group. Position in the draw is fixed when tee times are assigned.</p>${window.AWAY_REVIEW_BUILD?'<p class="mpWarning">Development review: player joining and scoring save on this device. Use Publish to connected test for shared scoring.</p>':''}${connected?'<p class="hint">This draw has a published connected copy. To change the setup for a new test, duplicate the event in My Events.</p>':""}<label>Grade<select id="mpDrawGrade">${grades.map(g=>`<option value="${g.id}" ${g.id===id?'selected':''}>${esc(g.name)} · ${draws[g.id].config.scheduled} holes</option>`).join('')}</select></label><button class="soft" id="mpEditPlan" ${connected?"disabled":""}>← Back to event setup</button><button class="soft" id="mpReplacePlayer" ${p.connectedDraws?.[id]?"disabled":""}>Replace Player</button><button class="soft" id="mpEditPreferredLies" ${connected?"disabled":""}>Edit Preferred Lies</button>${window.AWAY_MATCHPLAY_RELEASE===true?'':'<button class="primary" id="mpTryJourney">Try player joining and scoring</button>'}${connected?'<button class="soft" id="mpOpenScoring">Open Scoring</button><p id="mpOpenScoringStatus" role="status"></p>':''}${window.AWAY_REVIEW_BUILD?`<button class="primary" id="mpPublishDraw">${p.connectedDraws?.[id]?'Show connected scoring links':'Publish to connected test'}</button><p id="mpPublishStatus" role="status"></p>`:''}</div><div class="mpDraw" style="grid-template-columns:repeat(${4-opening},minmax(200px,1fr))">${GolfMatchplay.ROUNDS.map((round,r)=>r<opening?"":`<section><h3>${round}</h3><p>${esc(state.config.dates[r])} · ${state.config.times[r]}</p><div class="mpDrawMatches" style="grid-template-rows:repeat(${state.seats.length},100px)">${Array.from({length:8/2**r},(_,m)=>`<div class="mpDrawSlot" style="grid-row:span ${2**(r+1-opening)}"><article class="card" data-mp-round="${r}"><small>Match ${m+1} · ${GolfMatchplay.teeTime(state,r,m)}</small>${GolfMatchplay.opponents(state,GolfMatchplay.keyFor(r,m)).map((pid,side)=>{const person=GolfMatchplay.getPlayer(state,pid);return `<p>${person?`<b>${person.seed}. ${esc(person.name)}</b>${p.format==='handicapped'?`<br>Hcp ${GolfMatchplay.formatHcp(person.playingHcp)}`:''}`:`Winner of ${r===1?'R16':r===2?'QF':'SF'} ${m*2+side+1}`}</p>`;}).join('')}</article></div>`).join('')}</div></section>`).join('')}</div><section class="card"><h3>${GolfMatchplay.ROUNDS[opening]} tee groups</h3>${GolfMatchplayPlanning.seededGroups(p.grades[id].players,state.seats.length).map((ids,i)=>`<p><b>Group ${i+1} · ${GolfMatchplay.teeTime(state,opening,i)}</b><br>${ids.map(pid=>esc(GolfMatchplay.getPlayer(state,pid).name)).join(' · ')}</p>`).join('')}</section>`;if(awayMatchplayEnabled()&&!store.cloud?.eventId){const publish=document.createElement('button');publish.className='primary';publish.textContent='Publish Match Play';publish.onclick=publishAwayMatchplay;host.querySelector('.card').append(publish);}$('#mpDrawGrade').onchange=()=>{p.activeGrade=$('#mpDrawGrade').value;renderMpTeams();};$('#mpEditPlan').onclick=()=>reopenEventPlan(true);$('#mpReplacePlayer').onclick=()=>openMatchPlayReplacement(id);$('#mpEditPreferredLies').onclick=openMatchPlayPreferredLies;if($('#mpOpenScoring'))$('#mpOpenScoring').onclick=()=>openConnectedMatchPlayScoring(event);if($('#mpPublishDraw'))$('#mpPublishDraw').onclick=()=>publishMatchPlayReview(event,id,state);if($('#mpTryJourney'))if($('#mpTryJourney'))$('#mpTryJourney').onclick=()=>{mpEnableLocalReview();nav('scorePage');};}
-
-
-  async function publishMatchPlayReview(event,gradeId){
-    const plan=event.matchplay,button=$('#mpPublishDraw'),status=$('#mpPublishStatus');
-    const grades=GolfMatchplayPlanning.gradeList(event);
-    const selected=grades.find(grade=>grade.id===gradeId);
-    const together=GolfMatchplayPlanning.finalsTogether(event);
-    const divisionGroup=plan.format==='scratch'
-      ? grades.filter(grade=>together||grade.category===selected.category) : [selected];
-    // Connected draws from earlier reviews have independent links and may already have scores.
-    const hasLegacyDraw=divisionGroup.some(grade=>plan.connectedDraws?.[grade.id]&&!plan.connectedChampionship?.[grade.id]);
-    const scope=hasLegacyDraw?[selected]:divisionGroup;
-    const ids=plan.connectedDraws||={};
-    button.disabled=true;
-    try {
-      const pending=scope.filter(grade=>!ids[grade.id]).map(grade=>{
-        const state=plan.draws[grade.id],config=state.config;
-        const draw={
-          title:event.name,tvMessages:matchPlayTvMessages(event),division:config.division,grade:{category:grade.category,number:grade.number},fieldSize:state.seats.length,format:config.format,
-          scheduled:config.scheduled,course:config.course,tee:config.tee,dates:config.dates,
-          times:config.times,intervals:config.intervals,indexSource:config.indexSource,playoff:config.playoff,
-          timeZone:event.timeZone||Intl.DateTimeFormat().resolvedOptions().timeZone,
-          qualifiers:state.seats.map(id=>{
-            const {name,playingHcp}=GolfMatchplay.getPlayer(state,id);
-            return {name,playingHcp};
-          }),
-          rounds:config.roundSettings.map((round,index)=>connectedReviewRound(event,round,index,grade.category)),
-        };
-        if(scope.length>1)draw.championship={
-          sourceId:workspaceIdFor(event),mode:together?'together':selected.category,
-          category:grade.category,number:grade.number,count:scope.length
-        };
-        return {grade,state,draw};
-      });
-      if(pending.length){
-        const courses=pending.map(({grade,state,draw})=>{
-          const opening=GolfMatchplay.firstRound(state);
-          return grade.name+'\n'+draw.rounds.slice(opening).map(({courseName,teeLabel},index)=>
-            `${GolfMatchplay.ROUNDS[index+opening]}: ${courseName} · ${teeLabel}`).join('\n');
-        }).join('\n\n');
-        if(!confirm(`Check selected course(s) and tees for ${event.name}\n\n${courses}\n\nPublish to the connected test?`))return;
-        status.textContent='Publishing the connected draw…';
-        for(const {grade,draw} of pending){
-          const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({action:'publish_draw',sourceId:workspaceIdFor(event)+'-'+grade.id,draw})});
-          const result=await response.json();
-          if(!response.ok||!/^draw-[0-9a-f]{24}$/.test(result.drawId))throw Error(result.error||'The draw could not be published.');
-          ids[grade.id]=result.drawId;
-          if(draw.championship)(plan.connectedChampionship||={})[grade.id]=true;
-          if(store.event===event)persistStore();
-        }
-      }
-      const playerLinks=scope.map(grade=>`<a href="/connected-review?draw=${encodeURIComponent(ids[grade.id])}" target="_blank" rel="noopener">${esc(scope.length===1?'Open connected draw':grade.name+' player link')}</a>`).join(' · ');
-      const spectator=scope.length===1?`draw=${encodeURIComponent(ids[gradeId])}&amp;view=spectator`:
-        `championship=${encodeURIComponent(scope.map(grade=>ids[grade.id]).join(','))}`;
-      status.innerHTML=`${playerLinks}<br><a href="/connected-review?${spectator}" target="_blank" rel="noopener">Open spectator leaderboard</a><br>Open links on devices signed in to this ChatGPT account.`;
-      if(scope.length===1&&!plan.connectedChampionship?.[gradeId])
-        await showConnectedMatchPlayClosure(status,ids[gradeId]);
-      button.textContent='Show connected scoring links';
-      if(!$('#mpOpenScoring')){
-        const open=document.createElement('button'),notice=document.createElement('p');
-        open.id='mpOpenScoring';open.className='soft';open.textContent='Open Scoring';
-        notice.id='mpOpenScoringStatus';notice.setAttribute('role','status');
-        open.onclick=()=>openConnectedMatchPlayScoring(event);
-        button.after(open,notice);
-      }
-      for(const id of ['#mpEditPlan','#mpReplacePlayer','#mpEditPreferredLies']){
-        const control=$(id);
-        if(control&&store.event===event)control.disabled=true;
-      }
-    } catch(error){status.textContent=error.message;}
-    finally{button.disabled=false;}
-  }
-
-  async function showConnectedMatchPlayClosure(host,drawId){
-    const section=document.createElement('section');
-    const message=document.createElement('p');
-    const button=document.createElement('button');
-    button.className='soft';
-    button.hidden=true;
-    button.textContent='Close and archive Match Play';
-    section.append(message,button);
-    host.append(section);
-    async function request(action){
-      const response=await fetch('/api/matchplay-review',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action,drawId})});
-      const result=await response.json();
-      if(!response.ok)throw Error(result.error);
-      return result;
-    }
-    function show({ready,archivedAt}){
-      button.hidden=!!archivedAt||!ready;
-      message.textContent=ready?'The final result is confirmed.':'Confirm the final before closing the event. Reopen these links to refresh.';
-      if(archivedAt){
-        message.textContent='Past Events';
-        const link=document.createElement('a');
-        link.href='/connected-review?'+new URLSearchParams({draw:drawId,view:'spectator'});
-        link.textContent='Open archived final results';
-        message.after(link);
-      }
-    }
-    button.onclick=async()=>{
-      if(!confirm('Close Match Play and save its final results to Past Events?'))return;
-      button.disabled=true;
-      try{show(await request('archive_draw'));}
-      catch(error){message.textContent=error.message;}
-      finally{button.disabled=false;}
-    };
-    try{show(await request('draw_closure'));}
-    catch(error){message.textContent=error.message;}
-  }
-
-  function connectedReviewRound(event,round,index,category){
-    const day=GolfMatchplayPlanning.roundDay(event,index);
-    const courseId=event['course'+day]||event.course1;
-    const tee=event.teeSelectionByCategory?.['day'+day]?.[category]||event.teeSelection?.['day'+day]||'back';
-    const label=GolfMatchplay.ROUNDS[Math.max(index,GolfMatchplayPlanning.firstRound(event))];
-    const courseName=course(courseId,true)?.name||round.courseName||'No course selected';
-    const teeLabel=round.teeLabel||tee;
-    const par=Array.from(round.par||[],Number);
-    if(!courseId||!round.courseName||String(round.courseId)!==String(courseId)||round.tee!==tee||
-       par.length!==18||par.some(value=>!Number.isInteger(value)||value<3||value>6)){
-      throw Error(`Check selected course(s) and tees. ${label}: ${courseName} (${teeLabel}). Return to event setup and confirm the intended course and tees with a complete scorecard.`);
-    }
-    if(round.startMethod&&round.startMethod!=='single')
-      throw Error('Choose Single Tee for Match Play before publishing.');
-    return {
-      courseName:round.courseName,teeLabel,par,startHole:round.startHole??round.startHoles?.[0]??1,
-      metres:(round.metres||[]).map(Number),
-      clubIndex:round.clubIndex,scheduled:round.scheduled,
-      preferredLie:GolfMatchplayPlanning.preferredLieText(GolfMatchplayPlanning.roundPreferredLie(event,index)),
-    };
-  }
-
-  function mpEnableLocalReview(){
-    const p=store.event.matchplay;
-    if(!p.localReview){mpBuildDraws(store.event);p.localReview=true;}
-    p.reviewCode||=window.AWAY_REVIEW_BUILD?'PLAY26':uid().slice(-6).toUpperCase();
-    for(const state of Object.values(p.draws)){state.published=true;}
-    writeLocalStore();
-  }
-  function mpFillHoleDistances(){
-    for(const [gradeId,state] of Object.entries(store.event.matchplay.draws||{})){
-      const category=gradeId.startsWith('women-')?'women':'men';
-      for(const setting of state.config.roundSettings||[]){
-        if(Array.isArray(setting.metres)&&setting.metres.some(n=>Number(n)>0))continue;
-        const c=course(setting.courseId);if(!c)continue;
-        const card=courseScorecard(c,setting.tee||'back',false,category);
-        setting.metres=[...(card?.metres||[])];
-        // Correct old review fixtures only. Accepted strokes and locked indexes are unchanged.
-        if(window.AWAY_REVIEW_BUILD&&c.masterSnapshotRevision)setting.par=[...(card?.par||setting.par||[])];
-      }
-    }
-  }
-  function renderMpPlayerJourney(leaderboard=false){
-    const host=$(leaderboard?'#leaderboardExperience':'#playerExperience');
-    if (store.event.pastEventReadOnly && store.event.archivedAt && store.event.matchplay.draws) {
-      const grades=store.event.matchplay.grades;
-      GolfMatchplayView.start({host,event:store.event,grades,connected:{role:"spectator"},liveAway:true,
-        leaderboard:true,championship:grades.length>1,initialRound:3,draw:()=>nav("home")});
-      return;
-    }
-    if((store.cloud?.matchplay || Array.isArray(store.event.matchplay.grades)) && store.cloud?.eventId)
-      return mountAwayMatchplay(host,leaderboard);
-    if(window.AWAY_MATCHPLAY_RELEASE===true){
-      renderAwayMatchplayControls(host);
-      return;
-    }
-    if(!store.event.matchplay.localReview){host.innerHTML='<div class="card"><h2>Match Play player review</h2><p>Try player joining, welcome and scoring using this event’s seeded draw. This review saves on this device.</p><button id="mpStartJourney" class="primary">Open player review</button></div>';$('#mpStartJourney').onclick=()=>{mpEnableLocalReview();renderMpPlayerJourney(leaderboard);};return;}
-    mpFillHoleDistances();
-    GolfMatchplayView.start({host,event:store.event,grades:GolfMatchplayPlanning.gradeList(store.event),save:persistStore,draw:()=>nav('teamsPage'),preferredLie:round=>GolfMatchplayPlanning.preferredLieText(GolfMatchplayPlanning.roundPreferredLie(store.event,round)),leaderboard,saveTVArtwork:saveMatchPlayTVArtwork});
-  }
-  function mountAwayMatchplay(host,leaderboard) {
-    const connection=store.cloud;
-    if (awayMatchplayClient?.connection !== connection) {
-      awayMatchplayClient?.client?.stop();
-      awayMatchplayClient={connection};
-    }
-    const panel=awayMatchplayClient;
-    if (!host.querySelector('[data-away-matchplay-host]')) {
-      host.innerHTML='<div class="card"><p data-away-matchplay-status role="status">Connecting to Match Play…</p><button type="button" class="soft" data-away-matchplay-compare hidden>Compare unsent entry</button></div><div data-away-matchplay-host></div>';
-      host.querySelector('[data-away-matchplay-compare]').onclick=()=>panel.client.compare(confirm).catch(error=>{
-        host.querySelector('[data-away-matchplay-status]').textContent=error.message;
-      });
-    }
-    panel.targets ??= new Map();
-    panel.targets.set(host,{host:host.querySelector('[data-away-matchplay-host]'),leaderboard,
-      status:host.querySelector('[data-away-matchplay-status]'),compare:host.querySelector('[data-away-matchplay-compare]')});
-    if (panel.client) {
-      panel.client.render();
-      void panel.client.refresh();
-      return;
-    }
-    if (panel.initialising) return;
-    panel.initialising=true;
-    Promise.all([import('./away-matchplay-client.mjs'),AwayCloud.ensureSignedIn()]).then(([module,session])=>{
-      if (store.cloud!==connection || panel!==awayMatchplayClient) return;
-      panel.client=module.createAwayMatchplayClient({
-        request:AwayCloud.matchplayRequest,userId:session.user.id,eventId:connection.eventId,storage:localStorage,
-        model:GolfMatchplay,view:GolfMatchplayView,
-        locate:()=>store.cloud===connection && [...panel.targets].find(([pageHost])=>pageHost.closest('.page.active'))?.[1],
-        leave:()=>nav(store.cloud.role==='organiser'?'teamsPage':'home')
-      });
-      return panel.client.refresh();
-    }).catch(error=>{
-      const message=host.querySelector('[data-away-matchplay-status]');
-      if (message) message.textContent=error.message;
-    }).finally(()=>{panel.initialising=false;});
-  }
-  function saveMatchPlayTVArtwork(artwork){
-    const plan=store.event.matchplay,previous=plan.tvArtwork;
-    plan.tvArtwork=artwork;
-    if(persistStore()) return true;
-    if(previous) plan.tvArtwork=previous;
-    else delete plan.tvArtwork;
-    captureCurrentEvent();
-    return false;
-  }
-  if(window.AWAY_REVIEW_BUILD){
-    for(const snapshot of window.AWAY_REVIEW_COURSES||[]){const c=store.courses.find(c=>c.id===snapshot.id);if(c)Object.assign(c,structuredClone(snapshot));else store.courses.push(structuredClone(snapshot));}
-    const killara=window.AWAY_REVIEW_COURSES?.find(snapshot=>snapshot.name==='Killara GC');
-    if(killara){
-      const legacyId='review-killara';
-      const savedEvents=[store.event,...(store.eventWorkspace||[]).map(record=>record.event)].filter(Boolean);
-      let keepLegacy=false;
-      for(const event of savedEvents){
-        const days=eventDays(event).filter(day=>event['course'+day]===legacyId);
-        if(!days.length)continue;
-        if(Object.keys(event.matchplay?.connectedDraws||{}).length||matchPlayHasScores(event)){
-          keepLegacy=true;
-          continue;
-        }
-        for(const day of days)event['course'+day]=killara.id;
-        if(event.matchplay?.draws)delete event.matchplay.draws;
-      }
-      if(!keepLegacy)store.courses=store.courses.filter(c=>c.id!==legacyId);
-      else{
-        const legacy=store.courses.find(c=>c.id===legacyId);
-        if(legacy)legacy.available=false;
-      }
-    }
-    // Exposed only in the isolated review build, never in the installed Away app.
-    window.AwayMatchplayReview={sample:(format='handicapped',scheduled=18)=>{
-      if(store.event?.matchplay?.localReview&&!confirm('Replace this review event and its local scores with a fresh sample?'))return;
-      const c=activeCourses().find(c=>/Oatlands/i.test(c.name))||activeCourses()[0];
-      const e={name:'TEST — Oatlands Club Matchplay',eventType:'matchplay',workspaceId:uid(),days:4,date:'2026-11-22',fieldSize:16,startMethod:'single',startMethods:{},startHoles:{},startTimes:{},teeIntervals:{},teeSelection:{},dayDates:{},competitions:['matchplay'],benefits:{},confirmed:[],invitationStatus:{},dayFields:{},status:'planned',locked:false,enabledTees:[...EVENT_TEES],matchplay:{format,categories:'men',men:1,women:1,scheduled,indexSource:'universal',grades:{},reviewCode:'PLAY26'}};
-      const sample=GolfMatchplay.sampleDivision(scheduled);e.matchplay.grades['men-1']={players:sample.players.slice(0,16).map((p,i)=>({id:'review-'+uid()+'-'+i,name:p.name,seed:String(i+1),handicap:i===0?-2:i===15?2:i%11,score:String(42-i),gender:'male'}))};
-      for(let d=1;d<=4;d++){e['course'+d]=c.id;e.dayDates['day'+d]=['2026-11-22','2026-11-29','2026-12-06','2026-12-13'][d-1];e.startMethods['day'+d]='single';e.startHoles['day'+d]=[1];e.startTimes['day'+d]=['07:00','07:00'];e.teeIntervals['day'+d]=[8,8];e.teeSelection['day'+d]='back';e.dayFields['day'+d]=e.matchplay.grades['men-1'].players.map(p=>p.id);}
-      e.confirmed=e.dayFields.day1;e.invitationStatus=Object.fromEntries(e.confirmed.map(id=>[id,'accepted']));store.event=e;delete store.cloud;mpBuildDraws(e);mpEnableLocalReview();save();$('#modalShade').classList.remove('open');$('#wizardShade').classList.remove('open');nav('scorePage');
-    }};
   }
 })();

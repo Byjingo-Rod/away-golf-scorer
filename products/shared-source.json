@@ -1,0 +1,24 @@
+{
+  "sourceRepository": "Byjingo-Rod/away-golf-scorer",
+  "sourceCommit": "9222928aa70056a08f8105c757ad8bb301f7a94d",
+  "sourceHashes": {
+    "index.html": "3c032b0b7bc47af55980d0acab0cec586f607526fd32c773b1f4f7d8980fbac0",
+    "app.js": "eaf8552a9b8e7e9b495fc7b05a8f405e3d8df83cd49b3bfe353c100599c1d7c6",
+    "cloud.js": "a444758679a4b66bda354224b99236af9f59b4e24dd404ac3f6677324175b022",
+    "safe-cloud.js": "aad441e261a9230c2778dc88fb9d07b8a82ffb6a5360be04bcd05cb44f96e626",
+    "shared-positions.js": "e41ec7b636fb222436ded983eec7fedbda4e6d1613b36a9945d641a72f8281f9",
+    "player-substitution.js": "5b582b0e2761aa66c9529a45be184e78cb8c51d55c44e5eea57213812c3f7a1f",
+    "organiser-guide.js": "3f4c06f46ce72ffdd802c4b8b334b2d54ca4ee4a3e746b276a8141bca6a60a13",
+    "organiser-guide.html": "4349b2ed61a6d258cd4bb35e2795cd1a05d319ad202d59b57977d85e33b44c92",
+    "supabase.js": "1b9ea9c884e05c52e5342dc495d92567e1bc08f82ef68c23ac4d59a2635c0344",
+    "data.js": "d5a90cfd67da9f67d96f48eeeff86ebaca02d791d9b3c99a188d16a2792c21f3",
+    "styles.css": "daff0252fa9592229f8661a2ad4b950e9cba6de7ac301449fad4387a845870a9",
+    "sw.js": "c64695805bdc73b1e8e8e39520976786a042dde0f01cc8b9cfce28b9636c1e10",
+    "manifest.webmanifest": "192482bf9a7c53951237e494bda0fd8a7f1ae97498eddafba6313dbba5011674",
+    "course-library.js": "0be643c0fbbb2076c32d58b216bf971920c1df13b16f68432661452d2b4d39e4",
+    "course-categories.js": "a4ddee4e974a9b65d1e1229fdedb6e189b6aff91daecc4dc51c77d26347bfb4a",
+    "course-locations.js": "45cdd46e801309f5d018124f384e6a84c2c0e8f82ede28c30920555e76972d0d",
+    "catalogue-review.js": "528f489bd7e11f9f4db39efe3fa466123c824fde331ae01c4a6f9d4cfb21c598"
+  },
+  "sourceVersion": "15.96.24"
+}

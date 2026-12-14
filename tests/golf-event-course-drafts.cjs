@@ -1,0 +1,22 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync('products/golf-event-scorer-assets/courses.mjs','utf8');
+const start=source.indexOf('function draftKey()'),end=source.indexOf('function holeInputs',start);
+const values=new Map(),nodes=new Map(),controls=[];
+function control(id,value,type='text',tagName='INPUT',extra={}){const n={id,value,type,tagName,dataset:{},classList:{contains:()=>false},options:[],append(o){this.options.push(o)},...extra};nodes.set(id,n);controls.push(n);return n;}
+const country=control('field-country','Vietnam','select-one','SELECT');country.options=[{value:'Vietnam'}];country.onchange=()=>{};
+control('field-state','Hue');control('field-region','Chan May – Lang Co');control('field-name','Laguna');control('field-notes','A break halfway through');
+const unit=control('middle-inputUnit','yards','select-one','SELECT',{dataset:{info:'distanceInputUnit'}});unit.options=[{value:'metres'},{value:'yards'}];unit.onchange=()=>{};
+const savedUnit=control('middle-savedUnit','yards','select-one','SELECT');savedUnit.options=unit.options;
+const panel={dataset:{tee:'middle'},querySelector:s=>s.includes('distanceInputUnit')?unit:included,dispatchEvent(){}};
+const included=control('',true,'checkbox','INPUT',{checked:true,classList:{contains:()=>true},closest:()=>panel,onchange(){}});
+const distance=control('', '', 'number','INPUT',{dataset:{card:'metres',hole:0},closest:()=>panel});
+const index=control('', '8/28', 'text','INPUT',{dataset:{card:'index',hole:0},closest:()=>panel});
+nodes.set('saveCourse',{querySelectorAll:()=>controls});nodes.set('teeEditors',{children:[panel]});nodes.set('draftStatus',{textContent:''});
+const ctx={editorCategory:'men',draftUser:'owner-1',current:{id:'laguna'},restoringDraft:false,dirty:true,Date,JSON,Object,Event:class {},Option:class{constructor(text,value){this.text=text;this.value=value}},$ : id=>nodes.get(id),localStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v)}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync('products/golf-event-scorer-assets/date-format.mjs','utf8').replaceAll('export ',''),ctx);vm.runInContext(source.slice(start,end),ctx);
+assert(ctx.saveDraft());assert.equal(ctx.dirty,false);const key=ctx.draftKey();assert.match(key,/owner-1:laguna$/);const snapshot=JSON.parse(values.get(key));assert.equal(snapshot.values['middle:metres:0'],'');assert.equal(snapshot.values['middle:index:0'],'8/28');assert.equal(snapshot.values['middle:included'],true);
+distance.value='999';index.value='1';unit.value='metres';included.checked=false;nodes.get('field-state').value='';nodes.get('field-notes').value='';
+ctx.restoreDraft();assert.equal(distance.value,'');assert.equal(index.value,'8/28');assert.equal(unit.value,'yards');assert.equal(included.checked,true);assert.equal(nodes.get('field-state').value,'Hue');assert.equal(nodes.get('field-notes').value,'A break halfway through');
+ctx.draftUser='different-organiser';distance.value='123';ctx.restoreDraft();assert.equal(distance.value,'123','another account must not restore owner draft');ctx.draftUser='owner-1';
+ctx.localStorage.setItem=()=>{throw Error('Storage full');};assert.equal(ctx.saveDraft(),false);assert.equal(ctx.dirty,true);assert.match(nodes.get('draftStatus').textContent,/could not be saved/);
+console.log('Passed: partial Event Scorer draft persistence/recovery, dual indexes, yard units, tee inclusion, overseas location, account isolation and storage failures.');

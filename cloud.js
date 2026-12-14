@@ -1,14 +1,10 @@
 (() => {
   "use strict";
 
-  const SUPABASE_URL = window.AWAY_STAGING_CONFIG?.projectUrl || "https://qlxcpsbyfhgatujrqxkd.supabase.co";
-  const SUPABASE_KEY = window.AWAY_STAGING_CONFIG?.publishableKey || "sb_publishable_fzOrPzsGh48ABTEoob5O0Q_gpdZTEmI";
-  const OWNER_REDIRECT_URL = window.AWAY_STAGING_CONFIG
-    ? new URL("./", window.location.href).href
-    : "https://byjingo-rod.github.io/away-golf-scorer/";
-  const AUTH_STORAGE_PREFIX = window.AWAY_STAGING_CONFIG
-    ? "sb-" + new URL(SUPABASE_URL).hostname.split(".")[0] + "-auth-token"
-    : "sb-qlxcpsbyfhgatujrqxkd-auth-token";
+  const SUPABASE_URL = "https://qlxcpsbyfhgatujrqxkd.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_fzOrPzsGh48ABTEoob5O0Q_gpdZTEmI";
+  const OWNER_REDIRECT_URL = "https://byjingo-rod.github.io/away-golf-scorer/";
+  const AUTH_STORAGE_PREFIX = "sb-qlxcpsbyfhgatujrqxkd-auth-token";
   const makeClient = () => window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
     global: {fetch:window.GolfCloudRequest?.fetch},
     auth: {
@@ -110,35 +106,6 @@
     return initPromise;
   }
 
-  function isExpiredSessionError(error) {
-    const status = +(error?.status || error?.statusCode || 0),
-      message = String(error?.message || error?.error_description || "");
-    return status === 401 || status === 403 ||
-      /jwt|token|session|not authenticated|unauthori[sz]ed/i.test(message);
-  }
-
-  async function refreshSecureSession() {
-    const refreshed = await within(
-      client.auth.refreshSession(),
-      10000,
-      "Secure sign-in refresh timed out.",
-    );
-    if (refreshed.error || !refreshed.data?.session)
-      throw Object.assign(
-        new Error("The secure connection expired. Your scores remain saved on this phone."),
-        { code: "AWAY_AUTH_EXPIRED", cause: refreshed.error },
-      );
-    return refreshed.data.session;
-  }
-
-  async function retryAfterSessionRefresh(operation) {
-    let result = await operation();
-    if (!isExpiredSessionError(result?.error)) return result;
-    await refreshSecureSession();
-    result = await operation();
-    return result;
-  }
-
   async function ownerAccount() {
     const session = await ensureSignedIn();
     const { data, error } = await client.auth.getUser();
@@ -222,17 +189,6 @@
     if(error)throw error;return data;
   }
 
-  async function confirmEvent(eventId, document, expectedRevision, scoreRevisions, archived = false) {
-    await ensureSignedIn();
-    const payload = JSON.parse(JSON.stringify(document));
-    payload.event.finalResults.expectedScoreRevisions = scoreRevisions;
-    const {data,error} = await client.rpc("golf_safe_away_save", {
-      p_kind:"event",p_event_id:eventId,p_day:null,p_player_id:null,p_data:payload,
-      p_expected_revision:expectedRevision,p_correction:false,p_reason:null,p_status:archived?"archived":"complete",
-    });
-    if(error)throw error;return data;
-  }
-
   async function syncEventPlayers(eventId, players) {
     await ensureSignedIn();
     const wanted = (players || []).map((player) => ({
@@ -255,8 +211,15 @@
       if (upsertError) throw upsertError;
     }
     const wantedIds = new Set(wanted.map((player) => player.player_id));
-    if ((existing || []).some(player => !wantedIds.has(String(player.player_id))))
-      throw new Error("Publish the event update before removing roster entries. Saved scorecards remain protected.");
+    for (const player of existing || []) {
+      if (wantedIds.has(String(player.player_id))) continue;
+      const { error: deleteError } = await client
+        .from("away_event_players")
+        .delete()
+        .eq("event_id", String(eventId))
+        .eq("player_id", String(player.player_id));
+      if (deleteError) throw deleteError;
+    }
   }
 
   async function invitation(code) {
@@ -292,28 +255,9 @@
     return data;
   }
 
-  async function matchplayRequest(body, expectedUserId) {
-    const {data} = await client.auth.getSession();
-    const session = data?.session || await ensureSignedIn();
-    if (!session?.user?.id || expectedUserId && session.user.id !== expectedUserId)
-      throw Object.assign(new Error("Reconnect with the account that opened this Match Play card."), {code:"unauthenticated"});
-    const response = await fetch(SUPABASE_URL + "/functions/v1/matchplay", {
-      method:"POST",
-      headers:{apikey:SUPABASE_KEY,Authorization:"Bearer " + session.access_token,"Content-Type":"application/json"},
-      body:JSON.stringify(body),
-      signal:AbortSignal.timeout(15000),
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      const code = response.status === 401 ? "unauthenticated" : result.code || "server_error";
-      throw Object.assign(new Error(result.error || result.message || "Match Play connection unavailable."), {code});
-    }
-    return result;
-  }
-
   async function loadEvent(eventId) {
     await ensureSignedIn();
-    const load = () => Promise.all([
+    const [eventResult, playersResult, scoresResult, spectatorResult] = await Promise.all([
       client
         .from("away_events")
         .select("id,join_code,name,status,event_data,revision,updated_at")
@@ -329,13 +273,6 @@
         .eq("event_id", eventId),
       client.rpc("away_event_spectator_count", { p_event_id: eventId }),
     ]);
-    let [eventResult, playersResult, scoresResult, spectatorResult] = await load();
-    const authError = [eventResult, playersResult, scoresResult, spectatorResult]
-      .find((result) => isExpiredSessionError(result?.error));
-    if (authError) {
-      await refreshSecureSession();
-      [eventResult, playersResult, scoresResult, spectatorResult] = await load();
-    }
     if (eventResult.error) throw eventResult.error;
     if (playersResult.error) throw playersResult.error;
     if (scoresResult.error) throw scoresResult.error;
@@ -347,73 +284,26 @@
     };
   }
 
-  async function loadRound(eventId, day, playerId) {
-    await ensureSignedIn();
-    const { data, error } = await retryAfterSessionRefresh(() =>
-      client
-        .from("away_round_scores")
-        .select("day,scorer_player_id,score_data,revision,updated_at")
-        .eq("event_id", eventId)
-        .eq("day", +day)
-        .eq("scorer_player_id", String(playerId))
-        .maybeSingle(),
-    );
-    if (error) throw error;
-    return data || {
-      day: +day,
-      scorer_player_id: String(playerId),
-      score_data: {},
-      revision: null,
-      updated_at: null,
-    };
-  }
-
-  async function eventAccess(eventId) {
-    await ensureSignedIn();
-    const { data: authData, error: authError } = await client.auth.getUser();
-    if (authError) throw authError;
-    const userId = String(authData?.user?.id || "");
-    if (!userId) return { role: "none" };
-    const [eventResult, playerResult] = await Promise.all([
-      client.from("away_events").select("organiser_id").eq("id", eventId).maybeSingle(),
-      client.from("away_event_players").select("player_id,member_user_id").eq("event_id", eventId).eq("member_user_id", userId).maybeSingle(),
-    ]);
-    if (eventResult.error) throw eventResult.error;
-    if (playerResult.error) throw playerResult.error;
-    if (String(eventResult.data?.organiser_id || "") === userId)
-      return { role: "organiser" };
-    if (playerResult.data?.player_id != null)
-      return { role: "player", playerId: String(playerResult.data.player_id) };
-    return { role: "spectator" };
-  }
-
   async function saveRound(eventId, day, playerId, scoreData, options={}) {
     await ensureSignedIn();
-    const args={
+    const {data,error}=await client.rpc("golf_safe_away_save",{
       p_kind:"score",p_event_id:eventId,p_day:+day,p_player_id:String(playerId),
       p_data:scoreData,p_expected_revision:options.expectedRevision??null,
       p_correction:!!options.correction,p_reason:options.reason||null,p_status:null,
-    };
-    const {data,error}=await retryAfterSessionRefresh(
-      () => client.rpc("golf_safe_away_save",args),
-    );
-    if(error)throw error;return data;
+    });if(error)throw error;return data;
   }
 
   async function releasePlayer(eventId, playerId) {
     await ensureSignedIn();
-    // Once member_user_id is cleared, RLS can make the released row invisible
-    // to the same request. Do not ask PostgREST to return exactly one row: the
-    // update can succeed while .single() incorrectly reports zero rows.
-    const { error } = await retryAfterSessionRefresh(() =>
-      client
-        .from("away_event_players")
-        .update({ member_user_id: null, joined_at: null })
-        .eq("event_id", eventId)
-        .eq("player_id", String(playerId)),
-    );
+    const { data, error } = await client
+      .from("away_event_players")
+      .update({ member_user_id: null, joined_at: null })
+      .eq("event_id", eventId)
+      .eq("player_id", String(playerId))
+      .select("player_id,display_name,joined_at")
+      .single();
     if (error) throw error;
-    return { player_id: String(playerId), joined_at: null };
+    return data;
   }
 
   async function saveWorkspace(workspaceData) {
@@ -443,13 +333,8 @@
     if (error) throw error;
     return data?.workspace_data || null;
   }
-  async function retentionCleanup(execute = false) {
-    await ensureSignedIn();
-    const {data,error}=await client.rpc("away_retention_cleanup",{p_execute:!!execute});
-    if(error)throw error;return data;
-  }
 
-  const MASTER_URL = SUPABASE_URL + "/functions/v1/course-master";
+  const MASTER_URL = "https://qlxcpsbyfhgatujrqxkd.supabase.co/functions/v1/course-master";
   function masterRow(row) {
     if (!row) return null;
     const id=String(row.id);
@@ -464,7 +349,7 @@
   }
   async function loadCourseLibrary() {
     const result=await masterRequest("load");
-    return {courses:result.courses.map(masterRow),countries:[...new Set(result.locations.map(r=>r.country))],authority:result.authority,proposals:result.proposals||[],proposalsAuthoritative:result.proposalsAuthoritative===true};
+    return {courses:result.courses.map(masterRow),countries:[...new Set(result.locations.map(r=>r.country))],authority:result.authority,proposals:result.proposals||[]};
   }
   async function loadMasterCourse(id) {return masterRow(await masterRequest("get",{id}));}
   async function saveMasterCourse(id,payload,revision) {return masterRow(await masterRequest("save",{id,data:payload,revision}));}
@@ -564,25 +449,10 @@
     return Boolean(data);
   }
 
-  async function isEventDeleted(eventId) {
-    await ensureSignedIn();
-    const {data,error}=await client.rpc("golf_storage_event_metadata",{p_event_ids:[eventId]});
-    if(error)throw error;return data?.some(row=>row.id===eventId&&row.status==='deleted')||false;
-  }
-  async function deleteTestEvent(eventId,confirmation) {
-    const bundle=await loadEvent(eventId);
-    const {data,error}=await client.rpc("away_delete_test_event",{p_event_id:eventId,p_confirmation:confirmation,p_expected_revision:bundle.event.revision});
-    if(error)throw error;return data;
-  }
-
   async function archiveAllOwnedEvents() {
     const session=await ensureSignedIn();
-    const {data,error}=await client.from("away_events").select("id,name,status").eq("organiser_id",session.user.id).neq("status","archived");
-    if(error)throw error;
-    // This command is deliberately restricted to plainly named TEST events.
-    // It must never archive a genuine event merely because the organiser owns it.
-    const tests=(data||[]).filter((row)=>/\btest\b/i.test(String(row.name||"")));
-    const result=[];for(const row of tests)result.push(await archiveEvent(row.id));return result;
+    const {data,error}=await client.from("away_events").select("id").eq("organiser_id",session.user.id).neq("status","archived");
+    if(error)throw error;const result=[];for(const row of data||[])result.push(await archiveEvent(row.id));return result;
   }
   async function archiveEvent(eventId) {
     const bundle=await loadEvent(eventId);
@@ -641,18 +511,13 @@
     sendOwnerSignInLink,
     createEvent,
     updateEvent,
-    confirmEvent,
     syncEventPlayers,
     invitation,
     joinEvent,
     spectateEvent,
-    matchplayRequest,
     loadEvent,
-    loadRound,
-    eventAccess,
     saveRound,
     releasePlayer,
-    isEventDeleted,deleteTestEvent,
     saveWorkspace,
     loadWorkspace,
     loadCourseLibrary,
@@ -663,10 +528,7 @@
     loadRecentOwnedEvents,
     loadPastOwnedEvents,
     archiveAllOwnedEvents,
-    finishAwardedEvent:async(id,snapshot,revision)=>{await ensureSignedIn();const {data,error}=await client.rpc("golf_finish_awarded_event",{p_event_id:id,p_snapshot:snapshot,p_expected_revision:revision});if(error)throw error;return data;},
-    storageEventMetadata:async ids=>{await ensureSignedIn();const {data,error}=await client.rpc('golf_storage_event_metadata',{p_event_ids:ids});if(error)throw error;return data||[];},
     archiveEvent,
-    retentionCleanup,
     createOrganiserKey,
     claimOrganiserAccess,
     createGuestOrganiserKey,
@@ -676,5 +538,4 @@
     subscribe,
   };
 })();
-
 

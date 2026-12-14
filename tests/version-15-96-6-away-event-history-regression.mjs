@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -20,6 +21,7 @@ assert.match(app, /australianDate\(date \+ "T12:00:00"\)/);
 assert.match(app, /courses: courses\.join\(" · "\)/);
 assert.match(app, /const awayGolfHistoryChanged = recordAwayGolfEventPlayed\(event\)/);
 assert.match(app, /return awayGolfHistoryChanged;/);
-assert.match(sw, /away-golf-v15-/);
+assertCurrentRelease('html', index);
+assertCurrentRelease('worker', sw);
 
 console.log("15.96.6 Away Golf player event history regression checks passed");

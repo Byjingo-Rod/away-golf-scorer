@@ -49,14 +49,14 @@
   }
   const key="golfSafeSaves.v1", retentionMs=30*24*60*60*1000;
   const finishedIds=new Set();
-  let activeEvent="",cloudStatus="",state={},unreadable=false;
+  let activeEvent="",cloudStatus="",state={},unreadable=false,scorecardExitHandler=null;
   const storageFailures=new Map();
   const storageFailureDetails=[];
   let measuredAt=0,measuredBytes=0;
   function showHealth(){
     if(typeof document==="undefined")return;
     let node=document.getElementById("golfSaveHealth");
-    if(!node){node=document.createElement("div");node.id="golfSaveHealth";node.setAttribute("role","status");node.setAttribute("aria-live","polite");node.style.cssText="padding:8px 14px;background:#edf4fa;color:#17324d;font-size:14px;font-weight:600;overflow-wrap:anywhere;display:flex;align-items:center;gap:10px;flex-wrap:wrap";const header=document.querySelector("header");if(header)header.after(node);else document.body?.prepend(node);}
+    if(!node){node=document.createElement("div");node.id="golfSaveHealth";node.setAttribute("role","status");node.setAttribute("aria-live","polite");node.style.cssText="box-sizing:border-box;padding:7px 12px;background:#edf4fa;color:#17324d;font:500 13px/1.35 system-ui,-apple-system,'Segoe UI',sans-serif;overflow-wrap:anywhere;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid #d6e3ef";const header=document.querySelector("header");if(header)header.after(node);else document.body?.prepend(node);}
     const counts=saveHealth(activeEvent),messages=[];
     if(storageFailures.size)messages.push(...new Set(storageFailures.values()));
     if(Date.now()-measuredAt>5000){measuredAt=Date.now();measuredBytes=0;try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);measuredBytes+=2*(k.length+(localStorage.getItem(k)||"").length);}}catch{}}
@@ -71,9 +71,9 @@
     }
     if(cloudStatus)messages.push(cloudStatus);
     let messageNode=node.querySelector(".golfSaveHealthMessage"),exitCell=node.querySelector(".golfSaveHealthExit");
-    if(!messageNode){node.textContent="";messageNode=document.createElement("span");messageNode.className="golfSaveHealthMessage";exitCell=document.createElement("span");exitCell.className="golfSaveHealthExit";const button=document.createElement("button"),note=document.createElement("span");button.type="button";button.textContent="← Exit";button.onclick=()=>document.querySelector(".page.active #exitScorecard")?.click();note.textContent="Scores remain saved.";exitCell.append(button,note);node.append(messageNode,exitCell);}
+    if(!messageNode){node.textContent="";messageNode=document.createElement("span");messageNode.className="golfSaveHealthMessage";messageNode.style.cssText="min-width:0;flex:1 1 150px";exitCell=document.createElement("span");exitCell.className="golfSaveHealthExit";exitCell.style.cssText="display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;white-space:nowrap";const button=document.createElement("button"),note=document.createElement("span");button.type="button";button.textContent="← Exit";button.setAttribute("aria-label","Exit player view");button.style.cssText="padding:6px 11px;border:1px solid #b8cadb;border-radius:7px;background:#fff;color:#173d61;font:600 13px/1.2 system-ui,-apple-system,'Segoe UI',sans-serif;cursor:pointer";button.onclick=()=>{if(document.querySelector(".page.active #playerExperience"))scorecardExitHandler?.();};note.textContent="Scores remain saved.";note.style.cssText="color:#526579;font-size:12px;font-weight:500";exitCell.append(button,note);node.append(messageNode,exitCell);}
     messageNode.textContent=messages.join(" ");
-    const scorecardExit=document.querySelector(".page.active #exitScorecard");exitCell.hidden=!scorecardExit;
+    const scorecardExit=document.querySelector(".page.active #playerExperience");exitCell.hidden=!scorecardExit||!scorecardExitHandler;
     node.hidden=!messages.length&&!scorecardExit;
     // App Storage already has a permanent button on the home page. Keep this
     // strip as a concise warning instead of presenting the same action twice.
@@ -169,6 +169,17 @@
       conflicts:rows.filter(([,s])=>s.conflict).length,
       blocked:rows.filter(([,s])=>s.blocked).length
     };
+  }
+  function hasDurablePendingPlan(id) {
+    if (!id || unreadable || storageFailures.has(key)) return false;
+    const record = entry(id,"event"), plan = state[record];
+    if (!plan?.pending || plan.conflict || plan.conflictId || plan.blocked) return false;
+    try {
+      const stored = JSON.parse(localStorage.getItem(key)||"{}");
+      return equal(stored[record],plan);
+    } catch {
+      return false;
+    }
   }
   const error=(message,code)=>Object.assign(new Error(message),{code});
   let api,raw;
@@ -276,6 +287,10 @@
         if(kind==="score"&&raw.loadRound){
           const row=await raw.loadRound(id,day,player);
           remote={data:row?.score_data||{},revision:row?.revision??null};
+        }else if(kind==="score"){
+          const bundle=await raw.loadEvent(id);
+          const row=(bundle.scores||[]).find(r=>Number(r.day)===Number(day)&&String(r.scorer_player_id??r.player_id)===String(player));
+          remote={data:row?.score_data||{},revision:row?.revision??null};
         }
       }
     }
@@ -303,7 +318,7 @@
   }
   function install(adapter){
     raw={...adapter};api=adapter;
-    adapter.loadAcceptedEvent=async (id, {readOnly=false}={})=>{const bundle=await raw.loadEvent(id);if(!readOnly)rememberCancelledRounds(id,bundle);if(!readOnly&&finished(bundle)){finishedIds.add(id);discardEventCopies(id);}return bundle;};
+    adapter.loadAcceptedEvent=async (id,{readOnly=false}={})=>{const bundle=await raw.loadEvent(id);if(!readOnly)rememberCancelledRounds(id,bundle);if(!readOnly&&finished(bundle)){finishedIds.add(id);discardEventCopies(id);}return bundle;};
     adapter.loadEvent=async id=>{
       activeEvent=id;
       const bundle=await raw.loadEvent(id);
@@ -358,8 +373,8 @@
     adapter.stageRound=(id,day,player,data)=>{if(finishedIds.has(id))return;activeEvent=id;const s=state[entry(id,"score",day,player)]||={};s.pending=copy(data);persist();};
     adapter.roundHoleAcknowledged = (id, day, player, hole, local, puttsRequired, onlineRow) => {
       const cached = state[entry(id, "score", day, player)];
-      // The organiser may be viewing a newer online card than the base kept
-      // for merging edits. Use that observation for display only.
+      // A refresh may see a newer online card than the base kept for merging
+      // edits. Use the verified server receipt for display only.
       const observedIsCurrent = onlineRow?.revision != null &&
         (cached?.revision == null || Number(onlineRow.revision) >= Number(cached.revision));
       const saved = (observedIsCurrent ? onlineRow.score_data : cached?.base)?.[String(hole)];
@@ -424,6 +439,6 @@
     adapter.safeReconcileAcknowledged=(id,kind,data,revision,day,player)=>{state[entry(id,kind,day,player)]={base:safeData(kind,data),revision,acknowledged:true,savedAt:Date.now()};persist();};
     return adapter;
   }
-  window.GolfSafeCloud={storageRecords,storageDiagnostics:()=>copy(storageFailureDetails),removeStorageRecord,discardTestEvent,discardEventCopies,discardDeletedEventCopies,discardAbandonedRecord,retryStorageRecord,merge,equal,install,storageWrite,pruneRecords,saveHealth,reportStatus:(message,id)=>{activeEvent=id||"";cloudStatus=message;showHealth();}};
+  window.GolfSafeCloud={storageRecords,storageDiagnostics:()=>copy(storageFailureDetails),removeStorageRecord,discardTestEvent,discardEventCopies,discardDeletedEventCopies,discardAbandonedRecord,retryStorageRecord,merge,equal,install,storageWrite,pruneRecords,saveHealth,hasDurablePendingPlan,setScorecardExitHandler:handler=>{scorecardExitHandler=typeof handler==="function"?handler:null;showHealth();},reportStatus:(message,id)=>{activeEvent=id||"";cloudStatus=message;showHealth();}};
   if(typeof window.addEventListener==="function")window.addEventListener("DOMContentLoaded",showHealth);
 })();

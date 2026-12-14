@@ -1,0 +1,25 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+for(const dir of ['.','dist/golf-event-scorer']){
+ const ctx={window:{}};vm.runInNewContext(fs.readFileSync(dir+'/organiser-guide.js','utf8'),ctx);const guide=ctx.window.GolfOrganiserGuide;
+ assert.equal(new Set(guide.topics.map(t=>t.id)).size,22);assert.equal(guide.phases.length,4);assert(guide.topics.some(t=>t.id==='annual'));assert(guide.topics.find(t=>t.id==='drawprint').steps.join(' ').includes('Save as PDF'));assert(guide.topics.some(t=>t.id==='finish'));assert(guide.topics.find(t=>t.id==='spreadsheet').steps.join(' ').includes('Paste GA Handicaps'));
+ assert.deepEqual(Array.from(guide.phases,p=>p.title),['A Guide to the Planning Phase','After Publishing but before Play','During Play','On Completion of Play before Cards are Final']);
+ const grouped=guide.phases.flatMap(p=>p.topics);assert.equal(grouped.length,guide.topics.length);assert.equal(new Set(grouped).size,guide.topics.length);assert(grouped.every(id=>guide.topics.some(t=>t.id===id)));
+ assert(guide.intro.includes('each player carries a paper score card'));assert(guide.intro.includes('Emergency Score Recovery on the Home page'));assert(guide.discretion.includes('agree it with the player and marker'));assert(guide.discretion.includes('organiser may use discretion'));
+ assert(guide.topics.every(t=>t.steps.every(step=>!step.toLowerCase().includes('paper'))));
+ for(const [query,id] of [['battery','phone'],['no-show','missing'],['offline','offline'],['manual','paper'],['conflict','copies']])assert(guide.matches(guide.topics.find(t=>t.id===id),query));
+ const phone=guide.topics.find(t=>t.id==='phone').steps.join(' ');assert(phone.includes('Select FAILED PHONE'));assert(phone.includes('different people'));assert(phone.includes('PLAYER self score'));assert(phone.includes('official scores recorded by their marker'));assert(phone.includes('Check both cards'));
+ for(const title of ['phone','check'])assert(guide.phases.find(p=>p.topics.includes(title)).id===(title==='phone'?'playing':'finishing'));
+ const html=fs.readFileSync(dir+'/index.html','utf8'),app=fs.readFileSync(dir+'/app.js','utf8'),sw=fs.readFileSync(dir+'/sw.js','utf8');assert(html.includes('id="organiserInstructions"'));assert(html.includes('id="wizardOrganiserInstructions"'));assert(app.includes('$("#wizardOrganiserInstructions").onclick = openOrganiserInstructions')); assert(html.includes('organiser-guide.js'));assert(app.includes('instructions.hidden=isPlayerDevice() || isSpectatorDevice()'));assert(sw.includes('organiser-guide.html'));assert(sw.includes('organiser-guide.js'));assert(fs.readFileSync(dir+'/organiser-guide.html','utf8').includes('GolfOrganiserGuide.expandAll'));
+ const rows=guide.topics.map(t=>({dataset:{guideTopic:t.id},hidden:false,open:false,scrollIntoView(){this.scrolled=true;}})),sections=guide.phases.map(p=>({dataset:{guidePhase:p.id},hidden:false,open:false,querySelector:()=>({focus(){}})})),search={value:''},select={value:''},empty={hidden:true},reset={},help={},helpButtons=guide.phases.map(()=>({}));
+ ctx.document={getElementById:()=>({}),head:{append(){}},createElement:()=>({})};
+ const host={innerHTML:'',querySelectorAll:s=>s==='[data-guide-topic]'?rows:s==='[data-guide-phase]'?sections:s==='[data-guide-help]'?helpButtons:[...rows,...sections],querySelector:s=>s==='#guideSearch'?search:s==='#guideTopic'?select:s==='#guideReset'?reset:s==='#guideHelp'?help:empty};guide.render(host);
+ assert.equal((host.innerHTML.match(/data-guide-phase=/g)||[]).length,4);assert(sections.every(s=>!s.open));assert(rows.every(r=>!r.open));
+ select.value='missing';select.onchange();assert.equal(rows.filter(r=>r.open).length,1);assert.equal(sections.find(s=>s.open).dataset.guidePhase,'published');
+ search.value='battery';search.oninput();assert.equal(rows.filter(r=>!r.hidden).length,1);assert.equal(rows.find(r=>!r.hidden).dataset.guideTopic,'phone');assert.equal(sections.find(s=>!s.hidden).dataset.guidePhase,'playing');assert(sections.find(s=>!s.hidden).open);
+ search.value='unmatchedword';search.oninput();assert.equal(rows.filter(r=>!r.hidden).length,0);assert(sections.every(s=>s.hidden));assert.equal(empty.hidden,false);
+ search.value='';search.oninput();assert(rows.every(r=>!r.hidden&&!r.open));assert(sections.every(s=>!s.hidden&&!s.open));
+ for(const button of [help,...helpButtons]){button.onclick();assert(rows.find(r=>r.open).dataset.guideTopic==='help');assert.equal(sections.find(s=>s.open).dataset.guidePhase,'planning');reset.onclick();assert(sections.every(s=>!s.open));}
+ search.value='battery';search.oninput();guide.expandAll(host);assert(rows.every(r=>!r.hidden&&r.open));assert(sections.every(s=>!s.hidden&&s.open));assert(empty.hidden);
+}
+assert(fs.readFileSync('products/golf-event-scorer-assets/groups.html','utf8').includes('href="organiser-guide.html">Organiser Instructions'));
+console.log('Organiser guide: four closed phases, exhaustive topic grouping, two-card recovery, discretion, search, direct topics, help access, reset and printable/offline bundles passed in both apps.');

@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -6,6 +7,8 @@ const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 
+assertCurrentRelease('html', html);
+assertCurrentRelease('worker', sw);
 assert.match(app, /function ensureTeeScorecards/);
 assert.match(app, /function courseScorecard/);
 assert.match(app, /function eventCourseScorecard/);

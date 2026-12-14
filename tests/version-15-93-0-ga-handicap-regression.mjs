@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -6,16 +7,19 @@ const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 
+assertCurrentRelease('html', html);
+assertCurrentRelease('worker', sw);
 assert.match(app, /function calculateDailyHandicap/);
 assert.match(app, /rating\.slope\) \/ 113/);
 assert.match(app, /rating\.scratch - rating\.par/);
 assert.match(app, /0\.93 \* consistency/);
 assert.match(app, /category === "women" \? 1\.0483 : 0\.9986/);
 assert.match(app, /function applyCalculatedEventHandicaps/);
-assert.match(app, /Calculate Event Handicaps/);
+assert.match(app, /id="calculateEventHandicaps"/);
 assert.match(app, /teeHandicapSources/);
 assert.match(app, /Calculated/);
 assert.match(app, /Manual/);
+assertCurrentRelease('backup', app);
 assert.match(css, /\.eventGaEntry/);
 assert.match(css, /\.hcpSource\.calculated/);
 

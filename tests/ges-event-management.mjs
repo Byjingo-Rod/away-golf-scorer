@@ -1,0 +1,32 @@
+import {australianDateTime} from '../products/golf-event-scorer-assets/date-format.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {eventManagementTarget,revealEventManagement,eventRetirementTarget} from '../products/golf-event-scorer-assets/event-navigation.mjs';
+import {linkedDraft,workspaceRows} from '../products/golf-event-scorer-assets/planner-workspace.mjs';
+const event=(id,workspaceId,updated_at,field_size=17)=>({id,status:'draft',name:'Training',event_date:'2026-11-05',field_size,updated_at,planning_data:{event:{workspaceId,name:'Training',fieldSize:field_size}}});
+const old=event('old','stable','2026-11-04T08:00:00Z',8),middle=event('middle','stable','2026-11-04T20:00:00Z'),latest=event('latest','stable','2026-11-05T01:00:00Z');
+const separate=event('separate','separate-workspace','2026-11-05T02:00:00Z',8),record={id:'stable',event:{workspaceId:'stable',name:'Training',fieldSize:17}};
+assert.equal(linkedDraft(record,[old,latest,middle]).id,'latest');
+assert.equal(linkedDraft({...record,draftId:'old'},[old,latest,middle]).id,'old','explicit saved links still identify the selected copy');
+const boundOlder=workspaceRows([{...record,draftId:'old'}],[old,middle,latest]);assert.equal(boundOlder.find(r=>r.record).earlier,false);assert.equal(boundOlder.find(r=>r.record).olderOnline,true,'local work remains visible even when linked to an older cloud copy');
+let rows=workspaceRows([record],[old,middle,latest,separate]);assert.equal(rows.length,4);assert.equal(rows.filter(r=>r.earlier).length,2);assert.equal(rows.find(r=>r.record)?.draft.id,'latest');assert.equal(rows.find(r=>r.draft?.id==='separate').earlier,false,'same names and dates are not event identity');
+rows=workspaceRows([record],[old,{...latest,status:'published'}]);assert.equal(rows.find(r=>r.draft?.id==='latest').earlier,false,'published events stay visible');
+assert.equal(eventRetirementTarget(old,[old,latest]).workspaceId,undefined,'retiring an earlier copy keeps the current device plan');assert.equal(eventRetirementTarget(old,[old,separate]).workspaceId,'stable');assert.equal(linkedDraft(record,[{...old,status:'archived',updated_at:'2026-11-06T01:00:00Z'},latest]).id,'latest','archiving an earlier copy cannot replace the current draft');
+const href=new URL(eventManagementTarget('group A','latest'),'https://golf.test').href;assert.equal(new URL(href).searchParams.get('manageEvent'),'latest');assert.equal(new URL(href).searchParams.get('group'),'group A');
+const calls=[];const el=id=>({id,hidden:false,classList:{add:c=>calls.push([id,'add',c]),remove:c=>calls.push([id,'remove',c])},scrollIntoView:args=>calls.push([id,'scroll',args.block]),focus:()=>calls.push([id,'focus'])});
+const section=el('events'),selected=el('event-record-latest'),other=el('event-record-old');const nodes={events:section,[selected.id]:selected,[other.id]:other};const document={getElementById:id=>nodes[id],querySelectorAll:()=>[other]};
+assert.equal(revealEventManagement(document,href,'group A').eventId,'latest');assert(calls.some(c=>c[0]===selected.id&&c[1]==='scroll'));assert(!calls.some(c=>c[0]===other.id&&c[1]==='scroll'));
+calls.length=0;assert.equal(revealEventManagement(document,href,'another group').opened,false);assert.equal(calls.length,0);
+section.hidden=true;assert.equal(revealEventManagement(document,href,'group A').opened,false);assert.equal(calls.length,0);section.hidden=false;
+assert.equal(revealEventManagement(document,'https://golf.test/groups.html?group=group+A&manageEvent=deleted#events','group A').missing,true);
+assert.equal(revealEventManagement(document,'https://golf.test/groups.html?group=group+A#events','group A').opened,true);
+const source=fs.readFileSync('products/golf-event-scorer-assets/groups.mjs','utf8');assert(source.includes('row.id="event-record-"+e.id'));assert(source.indexOf('revealEventManagement(document,location.href,g.id)')>source.indexOf("$('eventList').append(row)"));
+// The actual workspace renderer keeps every record, separates only previous
+// saves sharing an identity, and gives every management link its exact ID.
+let html='';const buttons={};const node=q=>buttons[q]||={classList:{add(){}},set innerHTML(s){html=s;}};
+const ctx={group:{id:'g',name:'STAGS'},events:[old,middle,latest,separate],courses:[],workspaceRows,eventManagementTarget};
+const scope={australianDateTime,window:{GES_PLANNER_CONTEXT:ctx},store:{event:null,eventWorkspace:[record]},captureCurrentEvent(){},openMyEvents(){},$:node,$$:()=>[],eventWorkspaceStatus:()=> 'Draft',esc:v=>String(v??''),formatEventDate:v=>v,Date,structuredClone,competitionNames:{}};
+vm.createContext(scope);vm.runInContext(fs.readFileSync('products/golf-event-scorer-workspace.js','utf8'),scope);scope.gesOpenMyEvents();assert.match(html,/Earlier saved copies \(2\)/);assert.match(html,/manageEvent=latest/);assert.match(html,/manageEvent=old/);assert.match(html,/Last saved/);assert.equal((html.match(/<article /g)||[]).length,4);
+const before=JSON.stringify(scope.store);scope.gesViewEarlierCopy({draft:old});assert.equal(JSON.stringify(scope.store),before);assert.match(html,/earlier copy is kept for inspection/);assert.match(html,/manageEvent=old/);
+console.log('Event management passed: exact group/event links, async section focus, missing-event handling, newest identity selection, recoverable earlier copies and read-only inspection.');

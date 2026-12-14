@@ -12,7 +12,7 @@ html=ctx.summaryRunnerUp({type:'ambrose'},[{name:'Group 1',rank:1,total:58},{nam
 console.log('Ambrose labels, numeric tied-group order, score priority and runner-up net-score summary passed.');
 
 ctx.player=id=>ctx.store.players.find(p=>p.id===id);
-vm.runInContext(source.slice(source.indexOf('  function handicapPlayerName('),source.indexOf('  function eventEstimateIsUsable(')),ctx);
+vm.runInContext(source.slice(source.indexOf('  function handicapPlayerName('),source.indexOf('  function deemedHandicapRows(')),ctx);
 ctx.store.players=[paul,ross1,ross2];
 assert.equal(ctx.handicapPlayerName('p'),'Paul Day (No G/L Number)');
 assert.equal((ctx.handicapPlayerName('r1').match(/No G\/L Number/g)||[]).length,1);

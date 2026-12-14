@@ -5,7 +5,7 @@ import vm from "node:vm";
 const source = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const modal = {};
 const nodes = {"#modalContent": modal, "#virtualScorer": {}, "#backEmergency": {},
-  "#reviewVirtualCard": {}, "#virtualCardCheck": {classList: {add() {}}}};
+  ".fastEntryHelp": {}, "#reviewVirtualCard": {}, "#virtualCardCheck": {classList: {add() {}}}};
 const cards = {};
 let putting = false;
 let accepted = 0;
@@ -36,8 +36,8 @@ for (const enabled of [false, true]) {
   assert.equal(modal.innerHTML.includes("<br>Putts"), enabled);
   assert.match(modal.innerHTML, enabled ? /of 72 entries/ : /of 36 entries/);
   nodes["#reviewVirtualCard"].onclick();
-  assert.equal(cards[18].self.putts, enabled ? 0 : "");
-  assert.equal(cards[18].official.putts, enabled ? 0 : "");
+  assert.equal(cards[18].self.putts, enabled ? 0 : undefined);
+  assert.equal(cards[18].official.putts, enabled ? 0 : undefined);
 }
 const card = [{h: 1, selfGross: "4", officialGross: "P", selfPutts: "", officialPutts: ""}];
 assert.equal(context.virtualCardWarnings(card, false).length, 0);

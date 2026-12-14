@@ -4,7 +4,7 @@ import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const event = {
-  locked: true, status: "locked", days: 3, course3: "queenstown", confirmed: ["luke", "alan"],
+  workspaceId: "trip-workspace", locked: true, status: "locked", days: 3, course3: "queenstown", confirmed: ["luke", "alan"],
   gaHandicaps: {luke: 14.3, alan: 11.1},
   teeSelectionByCategory: {day3: {men: "front"}},
   teeHandicaps: {day2: {front: {luke: 15}}, day3: {front: {luke: 15, alan: 12}, middle: {luke: 17}}},
@@ -23,10 +23,14 @@ let onlineScores = [];
 const context = vm.createContext({
   structuredClone, store: {event, cloud: connection},
   $: getNode, $$: () => fields, esc: String, course: () => ({name: "Queenstown"}),
-  dayFieldIds: () => ["luke", "alan"], NO_PARTNER_ID: "missing", eventCourseCategory: () => "men",
+  dayFieldIds: (_day,event) => event?.confirmed || ["luke", "alan"], NO_PARTNER_ID: "missing", eventCourseCategory: () => "men",
   selectedEventTee: () => "front", eventGaHandicap: id => event.gaHandicaps[id], sharedActualId: id => id,
   playerDailyHandicap: id => event.dailyHandicaps.day3[id], eventPlayerName: String,
   formatGaHandicap: String, formatPlayingHandicap: String, teeMarkerColour: () => "Blue",
+  eventDays: () => [1,2,3], renderHome() {}, renderTeamsPage() {}, renderPlayerExperience() {}, renderLeaderboard() {}, writeLocalStore:()=>true,
+  enabledEventTeesForCategory: (_event,_day,category)=>[category==="women"?"red":"front"],
+  teeRatingForDailyHandicap:()=>({valid:true,slope:113,scratch:72,par:72}),
+  calculateDailyHandicap: (ga,_rating,category)=>Math.round(ga*(category==="women"?1.05:0.93)),
   scoreEntered: value => value !== "" && value != null,
   GolfSafeCloud: {saveHealth: () => ({})}, cloudTimeout: p => p,
   AwayCloud: {
@@ -41,8 +45,11 @@ const context = vm.createContext({
   },
   applyRemoteCloud: bundle => { loaded = bundle.event.event_data.event; }, setCloudMessage() {},
 });
-for (const name of ["firstDayScoreEntry", "dailyHandicapLocked", "clubHandicapPlan", "openDailyHandicapOverride"]) {
-  const start = source.indexOf("  function " + name + "(");
+for (const name of ["firstDayScoreEntry", "dailyHandicapLocked", "checkEventHandicapRow", "clubHandicapReviewApplies", "clubHandicapPlan",
+  "eventHandicapRows", "eventHandicapTitle", "starterHandicap", "missingHandicapPlan", "courseHandicapReviewItems",
+  "saveEventHandicapChanges", "openDailyHandicapOverride"]) {
+  const declaration=name==="saveEventHandicapChanges"?"  async function ":"  function ";
+  const start = source.indexOf(declaration + name + "(");
   vm.runInContext(source.slice(start, source.indexOf("\n  }", start) + 4), context);
 }
 
@@ -61,6 +68,27 @@ assert.equal(loaded.dailyHandicaps.day2.luke, 15);
 assert.equal(loaded.dailyHandicaps.day3.alan, 12);
 assert.equal(loaded.gaHandicaps.luke, 14.3);
 assert.equal(loaded.teeHandicapSources.day3.front.luke, "club-confirmed");
+assert.equal(context.store.courseHandicapReviews.queenstown.tees["men|front"],true);
+assert.equal(context.courseHandicapReviewItems(event).length,0);
+assert.equal(context.courseHandicapReviewItems({...event,workspaceId:"future"}).length,1);
+assert.equal(context.eventHandicapTitle({...event,days:1},1,"Daily Handicaps"),"Daily Handicaps");
+assert.equal(context.eventHandicapTitle(event,3,"Daily Handicaps"),"Day 3 Daily Handicaps");
+
+const deferred={...structuredClone(event),strokeIntakeMode:"unknown",gaHandicaps:{},teeHandicaps:{day3:{front:{luke:15}}},dailyHandicaps:{day3:{luke:15}}};
+const added=context.missingHandicapPlan(deferred,3,"queenstown",[
+  {id:"luke",category:"men",tee:"front",previous:15,value:20,kind:"ga"},
+  {id:"alan",category:"men",tee:"front",previous:"",value:0,playing:0,kind:"stated"},
+]);
+assert.equal(added.gaHandicaps.luke,20);
+assert.equal(added.dailyHandicaps.day3.luke,19);
+assert.equal(added.dailyHandicaps.day3.alan,0);
+assert.equal(added.dailyHandicaps.day2,undefined);
+assert.equal(added.teeHandicapSources.day3.front.alan,"late-stated");
+assert.equal(added.courseHandicapReviewSignals,undefined);
+const deemed={...event,teeHandicapSources:{day3:{front:{luke:"deemed"}}}};
+const corrected=context.clubHandicapPlan(deemed,3,"queenstown",[{id:"luke",category:"men",tee:"front",previous:15,ga:"",value:17}]);
+assert.equal(corrected.dailyHandicaps.day3.luke,17);
+assert.equal(corrected.courseHandicapReviewSignals,undefined);
 
 context.openDailyHandicapOverride(3);
 onlineScores = [{day: 3, scorer_player_id: "alan", score_data: {1: {self: {gross: 4}}}}];

@@ -35,7 +35,8 @@ console.log('GA balance passed: independent optimum, signed GA, odd fields, 60 p
 // Exercise the real draw action with isolated planning state.
 const actionStart=source.indexOf('  function applyGaBalancedDraw('),actionEnd=source.indexOf('\n  function ',actionStart+10);
 const action={store:{event:{days:2,groupSetup:{day1:{groups:[['a','b'],['c','d']],saved:false},day2:{groups:[['a','c'],['b','d']],saved:true}}}},firstDayScoreEntry:()=>false,dayFieldIds:()=>['a','b','c','d'],NO_PARTNER_ID:'np',groupGaTotal:([id])=>({a:1,b:5,c:20,d:24}[id]),eventPlayerName:id=>id,competitionIsOn:()=>true,eventDays:()=>[1,2],makeGroups:()=>[['a','b'],['c','d']],ambroseIsOn:()=>false,startMethodFor:()=> 'single',defaultStarts:()=>[1,1],ensureShortTeamSelections:()=>{},writeLocalStore:()=>action.saved++,renderTeamsPage:()=>action.rendered++,alert:()=>action.alerts++,solveGaBalancedGroups:solve,saved:0,rendered:0,alerts:0};
-vm.createContext(action);vm.runInContext(source.slice(source.indexOf('  function gaBalancedDrawResult('),actionStart)+source.slice(actionStart,actionEnd),action);
+vm.createContext(action);vm.runInContext(source.slice(source.indexOf('  function balanceHandicap('),actionStart)+source.slice(actionStart,actionEnd),action);
+action.sharedActualId=id=>id;
 const otherDay=JSON.stringify(action.store.event.groupSetup.day2);
 action.applyGaBalancedDraw(1);assert.equal(action.saved,1);assert.equal(action.store.event.drawMode,'ga');assert.equal(JSON.stringify(action.store.event.groupSetup.day2),otherDay);
 for(const guard of ['locked','saved','score','manual']){
@@ -44,6 +45,10 @@ for(const guard of ['locked','saved','score','manual']){
 }
 action.store.event.locked=false;action.store.event.groupSetup.day1.saved=false;action.store.event.manualScorecards={};action.firstDayScoreEntry=()=>false;action.groupGaTotal=()=>null;
 action.applyGaBalancedDraw(1);assert.equal(action.saved,1);assert.equal(action.alerts,1);
+action.store.event.strokeSuppliedHandicaps={a:0,b:-2,c:18,d:35};
+action.applyGaBalancedDraw(1,'hcp');assert.equal(action.saved,2);assert.equal(action.store.event.handicapBalanceBasis,'hcp');
+delete action.store.event.strokeSuppliedHandicaps.d;
+action.applyGaBalancedDraw(1,'hcp');assert.equal(action.saved,2);assert.equal(action.alerts,2);
 console.log('GA draw action passed: other days unchanged; locked, saved, scored, manual cards and missing GA protected.');
 const totalsCtx={store:{event:{}},NO_PARTNER_ID:'np',sharedActualId:(id,day)=>id==='slot'?(day===1?'first':'second'):id,eventPlayer:(id)=>id==='sub'?{profileId:'replacement',ga:-4}:{name:id},eventGaHandicap:id=>({first:5,second:25,zero:0,sub:30}[id]??'')};
 vm.createContext(totalsCtx);const totalsStart=source.indexOf('  function groupGaTotal('),totalsEnd=source.indexOf('  function applyGaBalancedDraw(',totalsStart);vm.runInContext(source.slice(totalsStart,totalsEnd),totalsCtx);

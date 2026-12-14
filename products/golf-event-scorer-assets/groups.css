@@ -1,0 +1,158 @@
+:root{font-family:system-ui,sans-serif;color:#153552;background:#edf4fc;line-height:1.5}
+body{margin:0}header{display:flex;align-items:center;gap:18px;padding:22px;background:linear-gradient(120deg,#123c69,#276bb0);color:white}header img{width:64px;border-radius:16px}h1{font-size:1.5rem;margin:0}header p{margin:3px 0}main{max-width:850px;margin:auto;padding:20px}section,.event-intake-panel{background:white;border:1px solid #ccdcf0;border-radius:14px;padding:22px;margin:16px 0}h2{font-size:1.2rem;margin-top:0}label{display:block;margin:12px 0}input,select,textarea{display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid #a9bed6;border-radius:7px;font:inherit}button{background:#205e9c;color:white;border:0;padding:12px 18px;border-radius:7px;font:inherit;cursor:pointer}button.secondary{background:#e3edfa;color:#174b7e}button:disabled{opacity:.55;cursor:wait}a{color:#205e9c}.entry{border-top:1px solid #dce5f0;padding:14px 0}.entry button{margin:8px 8px 0 0}#message{padding:12px;background:#dceaf8;border-radius:8px}#message.error{background:#fff0ee;color:#962e28}[hidden]{display:none!important}ul{padding-left:20px}@media(max-width:480px){main{padding:12px}section,.event-intake-panel{padding:16px}header{padding:16px}}
+body{background:#0b2545}main>p>a{color:#c6dffc}main{max-width:960px}h3{font-size:1rem}.badge{display:inline-block;background:#e4eefb;padding:7px 12px;border-radius:20px}.check{display:flex;align-items:flex-start;gap:12px}.check input{width:20px;height:20px;flex-shrink:0;margin:2px 0}details{border:1px solid #b9cde3;border-radius:8px;padding:14px;margin:14px 0}summary{cursor:pointer;font-weight:600}fieldset:not(:where(.event-intake-panel)){border:0;padding:12px 0;margin:0}legend{font-weight:600}#courseOptions{max-height:340px;overflow-y:auto}.courseDetails{background:#f3f7fc}.courseDetails pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.875rem}.customer-row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #dce5f0}#countHelp,#setupIntro{color:#365472}button,a{touch-action:manipulation}
+.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.875rem}td,th{padding:7px 10px;border-bottom:1px solid #cedded;text-align:left}caption{text-align:left;font-weight:600;padding:8px 0}
+
+#organiserList .entry button{margin-left:18px}#setupFeedback:not(:empty){background:#dceaf8;padding:12px;border-radius:8px}
+
+.active-status{font-size:1.5rem;font-weight:800;color:#0b2e59}.planning-button{display:inline-block;background:#205e9c;color:white;padding:12px 18px;border-radius:7px;text-decoration:none}
+
+header .ges-header-mascot{margin-left:auto;width:64px;height:90px;object-fit:contain;border-radius:0;flex-shrink:0}@media(max-width:480px){header .ges-header-mascot{width:48px;height:72px}header{gap:12px}}
+
+header>img:first-child{background:#a9d8ff;padding:5px;border:2px solid #c8e7ff;box-shadow:0 0 0 2px #8bc8fa}
+
+#playerJoin{background:#dceeff;border:2px solid #93c8f5}#playerJoin h2{color:#123c69;font-size:1.4rem}.player-join-button{font-size:1.15rem;font-weight:700;text-align:center;box-sizing:border-box;width:100%;padding:18px}.organiser-divider{color:#dceeff;font-size:1.2rem;font-weight:700;border-top:2px solid #658ab1;padding-top:24px;margin-top:32px}
+
+.record-actions{display:flex;gap:18px;flex-wrap:wrap;margin-top:20px}button.danger{background:#7d2434;color:white}header .ges-header-mascot{width:82px;height:112px}@media(max-width:480px){header .ges-header-mascot{width:64px;height:90px}}
+
+#customerEngagement{background:#dceeff;border:2px solid #93c8f5}.engagement-link-row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.engagement-link-row a{font-weight:700;overflow-wrap:anywhere}.engagement-link-row button{display:inline-flex;align-items:center;gap:8px}#copyLinkStatus:empty{display:none}
+
+.customer-fields{display:grid;grid-template-columns:minmax(120px,170px) minmax(0,1fr);gap:18px;align-items:end}.customer-fields input,.customer-fields select{background:#e1efff}.customer-fields input[readonly]{text-align:center;font-weight:700}.field-help{font-size:.9rem}#invitationText{margin-top:12px;overflow-wrap:anywhere}#invitationText td{border:0;padding:0}#invitationText table:not([width]){width:auto}#invitationReady{margin-top:18px}.invitation-actions{display:grid;justify-items:start;gap:16px}.invitation-method p{margin:6px 0 0;font-size:.9rem} @media(max-width:480px){.customer-fields{grid-template-columns:105px minmax(0,1fr);gap:10px}.customer-fields input,.customer-fields select{padding:10px 7px}}
+
+#courseScrollRegion{max-height:340px;max-height:min(340px,50dvh);overflow-y:auto;overscroll-behavior-y:contain;touch-action:pan-y;scrollbar-gutter:stable;background:#e1efff;border:2px solid #93bce4;border-radius:8px;padding:0 14px;-webkit-overflow-scrolling:touch}#courseScrollRegion:focus-visible{outline:3px solid #205e9c;outline-offset:3px}#courseOptions{max-height:none;overflow:visible;min-width:0}#courseOptions .check{padding:9px 0;margin:0;border-bottom:1px solid #c0d7ef}.course-scroll-help{font-size:.9rem;color:#365472}#pendingRequests{background:#f4f9ff;border:2px solid #205e9c;border-radius:9px;padding:14px;margin-bottom:22px}#pendingRequestList button{display:block;width:100%;text-align:left;margin:10px 0}
+
+.approval-status-line{display:flex;align-items:center;gap:16px;flex-wrap:wrap}#joiningRequestNotice{flex:1;min-width:220px;font-weight:700;color:#123c69;text-decoration:underline;text-underline-offset:3px}#review{scroll-margin-top:20px}
+
+#activationApproved{background:#dceeff;border:2px solid #93c8f5;color:#123c69}#activationApproved p:first-child{margin-top:0}#activationApproved strong{font-size:1.15rem}.compact-player-join{padding:12px 18px!important}.compact-player-join .player-join-button{padding:10px;font-size:1rem}.compact-player-join p{margin:8px 0 0;font-size:.9rem}
+
+.account-navigation{display:flex;flex-wrap:wrap;gap:12px;margin:0 0 18px}.account-navigation a{display:inline-block;background:#dceeff;color:#123c69;border-radius:8px;padding:12px 18px;font-weight:700;text-decoration:none}.account-navigation a:focus-visible{outline:3px solid #fff;outline-offset:3px}#organiserAccess,#customerEngagement{scroll-margin-top:16px}
+
+/* Keep event status and each action visibly separate on phones and desktop. */
+.event-list-entry{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 0}
+.event-list-entry>span{flex:1 0 100%}
+.event-list-entry>button,.event-list-entry>a{margin:0;display:inline-flex;align-items:center;min-height:44px}
+
+.invitation-email-row{display:flex;align-items:flex-start;gap:18px;margin:16px 0}.invitation-email-row .planning-button{flex:0 0 auto}.invitation-email-row p{margin:0;flex:1;min-width:0}#invitationStatus:empty{display:none}@media(max-width:600px){.invitation-email-row{flex-direction:column;gap:12px}}
+
+.course-search-controls{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin:12px 0}.course-search-controls label{flex:1 1 180px;margin:0}.course-search-controls #courseSearchBy{background:#205e9c;color:white;border-color:#205e9c;font-weight:600}.course-search-controls #courseSearchBy option{background:white;color:#172e48}
+
+.quick-player-list{display:grid;gap:12px;margin:16px 0}.quick-player-row{display:grid;grid-template-columns:100px minmax(100px,1fr) minmax(100px,1fr) 205px auto;gap:10px;align-items:end;padding:12px;background:#edf5fc;border-radius:10px}.quick-player-row label{min-width:0;margin:0}.quick-player-row input{box-sizing:border-box;width:100%;font-size:16px}.quick-player-row button{min-height:44px}#setupPlayers details,#quickPlayers details{margin:14px 0}#quickPlayerPanel{margin:18px 0;padding:16px;border:1px solid #bad1e6;border-radius:12px}#quickPlayerPanel textarea{box-sizing:border-box;width:100%;font-size:16px}@media(max-width:700px){.quick-player-row{grid-template-columns:1fr 1fr}.quick-player-row label:nth-child(4){grid-column:1/3}.quick-player-row button{grid-column:2;justify-self:end}}
+
+.player-name-link{background:transparent;border:0;color:inherit;text-align:left;font-weight:bold;padding:0;text-decoration:underline;min-height:44px}.roster-entry small{display:block}.quick-player-row select{font-size:16px;max-width:100%;width:100%}
+
+.gesProposedHandicap{padding:12px;background:#e1effa;color:#163a57;border-radius:8px;margin-bottom:12px}.gesProposedHandicap>div{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.gesProposedHandicap label{flex:1;min-width:150px}.gesProposedHandicap input,.gesProposedHandicap select{font-size:16px;width:100%;box-sizing:border-box}.gesProposedHandicap small{display:block;margin:6px 0}
+
+/* One account toolbar; customer status stays beside the customer selector. */
+.account-navigation{align-items:center}.account-navigation #account{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;color:#dceeff;min-width:0}.account-navigation #signedInAs{margin:0;overflow-wrap:anywhere}.account-navigation #account button{min-height:44px;white-space:nowrap}.account-navigation #account[hidden]{display:none!important}@media(max-width:700px){.account-navigation #account{margin-left:0;flex-basis:100%}}
+
+.engagement-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}.engagement-columns h3{margin:0 0 14px;font-size:1rem}.engagement-new,.engagement-help{min-width:0}.engagement-help .planning-button{margin:0 0 8px}.engagement-help .entry{overflow-wrap:anywhere}#organiserHelpHost>#helpInbox{background:white;border:1px solid #ccdcf0;border-radius:14px;padding:22px;margin:16px 0}@media(max-width:700px){.engagement-columns{grid-template-columns:1fr;gap:24px}}
+
+#setupSubmitButton[data-awaiting-approval="true"]{opacity:1;cursor:default;background:#e1efff;color:#123c69;font-weight:700}
+
+#ownerAlerts{background:#dceeff;color:#123c69}#ownerRequestCount{font-weight:700}.owner-alert-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+
+#setupDraftStatus:not(:empty){background:#e3effc;color:#123c69;padding:12px;border-radius:8px}#coursePasteFeedback{color:#123c69}#restoreSetupDraft,#downloadSetupDraft{margin:0 12px 12px 0}
+
+.installation-guide-card{display:flex;align-items:center;gap:14px;margin:14px 0 18px;padding:16px 18px;border:2px solid #8db8df;border-radius:12px;background:#f8fbff;color:#123c69;text-decoration:none;box-shadow:0 2px 6px #123c6912}.installation-guide-card:hover,.installation-guide-card:focus-visible{background:#eef6ff;border-color:#205e9c;outline:3px solid #205e9c55;outline-offset:2px}.installation-guide-card strong,.installation-guide-card small{display:block}.installation-guide-card strong{font-size:1.05rem}.installation-guide-card small{margin-top:4px;color:#355877}.installation-guide-icon{display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;border-radius:10px;background:#205e9c;color:white;font-size:1.4rem}.installation-guide-arrow{margin-left:auto;font-size:2rem;line-height:1;color:#205e9c}
+
+.course-request-row{padding:14px 0;border-bottom:1px solid #c6d6e6}.course-request-row>strong,.course-request-row>a{display:block;margin:8px 0}.course-request-row select{width:100%;margin:8px 0}.course-request-row button{margin:6px 8px 6px 0}.pending-course{background:#e7ebef;color:#586574;border-left:4px solid #8b98a4;padding:12px}
+
+.courseNamePick:disabled{background:#e7ebef;color:#586574;cursor:not-allowed;opacity:1}.gesLinkedRow.pending-course{background:#e7ebef;color:#586574}
+
+.supplied-player-details{margin:12px 0;border:1px solid #c6d6e6;border-radius:8px;padding:12px}.supplied-player-details>summary{cursor:pointer;font-weight:600;color:#164c83;min-height:24px}.supplied-player-details[open]>summary{margin-bottom:10px}
+
+/* Keep the short Sex prompt readable and bound the Golf ID controls. */
+.quick-player-row label:first-child select{font-size:14px;padding:12px 9px}.quick-player-row label:nth-child(4){font-size:13px}.quick-player-row label:nth-child(4) select{font-size:14px;padding:12px 8px}.quick-player-row label:nth-child(4) input{margin-top:6px;font-size:15px}.quick-player-row select{min-width:0}
+@media(max-width:850px){.quick-player-row{grid-template-columns:100px minmax(0,1fr) minmax(0,1fr)}.quick-player-row label:nth-child(4){grid-column:2/4;width:min(100%,205px)}.quick-player-row button{grid-column:1;grid-row:2;justify-self:start}}
+@media(max-width:480px){.quick-player-row{grid-template-columns:100px minmax(0,1fr)}.quick-player-row label:nth-child(3){grid-column:2}.quick-player-row label:nth-child(4){grid-column:1/3;width:min(100%,205px)}.quick-player-row button{grid-column:2;grid-row:auto;justify-self:end}}
+
+.player-save-status:not(:empty){padding:12px;border:1px solid #93c8f5;border-radius:8px;background:#e1efff;white-space:pre-line}.player-save-status.error{background:#fff0ee;border-color:#cf8a83;color:#8b2424}
+
+.invite-course-options{max-height:260px;overflow:auto;border:1px solid #c6d6e6;border-radius:8px;padding:10px}.invite-course-options label{margin:8px 0}#inviteReadySetup{margin:14px 0;border:1px solid #c6d6e6;border-radius:8px}#inviteReadySetup legend{font-weight:bold}
+
+.quick-player-row.quick-player-intake { grid-template-columns: repeat(auto-fit,minmax(min(100%, 155px),1fr)); }
+.quick-player-row.quick-player-intake label,
+.quick-player-row.quick-player-intake button { grid-column:auto; grid-row:auto; width:auto; }
+
+#setupStrokePlayers { min-width:0; }
+
+.planning-limits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.planning-limits span {
+  background: #e3effc;
+  border: 1px solid #c6d6e6;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 600;
+}
+
+#eventScoringFormat { margin: 16px 0; scroll-margin-top: 20px; }
+#eventScoringFormatHeading { font-size: 1.15rem; margin: 0 0 10px; }
+.scoring-format-options { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.scoring-format-options #genericHandicapChoice { width: 8rem; margin: 0; }
+.scoring-format-options .planning-button { font: inherit; line-height: 1.25; }
+.scoring-format-options button.secondary { background: #e8f2ff; color: #123c69; font-weight: 700; }
+.scoring-format-options button.secondary[aria-pressed="true"] { background: #123c69; color: white; }
+
+#setupIntro:empty, #countHelp:empty, #setupDraftStatus:empty { display: none; }
+.planning-limits[hidden] { display: none; }
+
+#approvedPlayerEntry { margin-top: 18px; }
+#playerEntryMenu { margin: 0; }
+#playerEntryMenu summary { box-sizing: border-box; width: 100%; }
+.player-entry-options { padding-top: 10px; }
+.player-entry-options h3 { margin: 10px 0; }
+.planning-heading,
+.planning-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.planning-heading { justify-content: space-between; margin-bottom: 16px; }
+.planning-heading h2 { font-size: 1.6rem; margin: 0; }
+#eventDrafts { margin: 16px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid #c6d6e6; }
+
+#organiserAccountDetails {
+  scroll-margin-top: 16px;
+  background: #dceeff;
+  color: #123c69;
+}
+#organiserAccountDetails summary { font-size: 1.1rem; }
+#organiserAccountDetails #groups { margin-bottom: 0; }
+
+
+.organiser-request-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.organiser-request-options details { margin: 12px 0 0; }
+#additionalCourseList li { margin: 8px 0; }
+#additionalCourseList button { padding: 6px 10px; }
+@media (max-width: 520px) {
+  .organiser-request-options { grid-template-columns: 1fr; gap: 0; }
+}
+
+.stroke-list-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.stroke-list-heading h3 { margin: 0; }
+
+.event-player-sheet { overflow-x: auto; margin-block: .75rem; }
+.event-player-sheet table { width: 100%; min-width: 635px; table-layout: fixed; border-collapse: collapse; }
+.event-player-sheet :is(th, td) { padding: .3rem; text-align: left; border-bottom: 1px solid #cbd9e8; }
+.event-player-sheet input { width: 100%; min-width: 0; box-sizing: border-box; }
+.event-player-sheet th[data-field="gaCategory"] { width: 3rem; }
+.event-player-sheet th[data-field="name"] { width: 27%; }
+.event-player-sheet th:is([data-field="ga"], [data-field="stated"]) { width: 4rem; }
+.event-player-sheet th:last-child { width: 5rem; }
+
+.scoring-format-options:not(:has(#chooseStrokePlay:not([hidden]))) #setupOpenMatch { margin-inline-start: auto; }
+
+#knownPlayerData .planning-actions { column-gap: 20px; }
+#knownPlayerData .check { align-items: center; gap: 5px; white-space: nowrap; }

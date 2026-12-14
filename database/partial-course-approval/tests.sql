@@ -1,0 +1,53 @@
+begin;
+do $$
+declare owner_id uuid;organiser uuid;email text;g uuid;ev uuid;rev bigint;doc jsonb;cid text:='synthetic-ready-'||gen_random_uuid();pending text:='synthetic-pending-'||gen_random_uuid();added text;requests jsonb;result jsonb;card jsonb;par jsonb;idx jsonb;metres jsonb;plan jsonb;pid uuid;
+begin
+ select i.owner_id,i.user_id,u.email into owner_id,organiser,email from ges_private.customer_invitation_requests i join auth.users u on u.id=i.user_id where u.email_confirmed_at is not null and not coalesce(u.is_anonymous,false) order by i.created_at desc limit 1;
+ perform set_config('request.jwt.claim.sub',owner_id::text,true);
+ select jsonb_agg(4),jsonb_agg(n::text),jsonb_agg(350) into par,idx,metres from generate_series(1,18) n;
+ card=jsonb_build_object('par',par,'index',idx,'metres',metres);
+ doc=jsonb_build_object('name','Synthetic complete GC','available',true,'teeDetails',jsonb_build_object('middle',jsonb_build_object('name','White','slope','120','scratch','72','par','72')),'teeScorecards',jsonb_build_object('middle',card));
+ perform golf_master_private.write_course(cid,doc,null,'ges:'||owner_id,true,true);
+ perform golf_master_private.write_course(pending,jsonb_set(doc,'{name}','"Synthetic pending GC"'),null,'ges:'||owner_id,true,true);
+ result=public.ges_prepare_testable_organiser_invitation(gen_random_uuid(),organiser,email,'Synthetic partial approval',true);g=(result->>'id')::uuid;
+ select setup_revision into rev from public.ges_groups where id=g;
+ perform set_config('request.jwt.claim.sub',organiser::text,true);
+ perform public.ges_submit_named_setup(g,rev,'TEST synthetic approval',8,array[cid,pending],E'Oatlands\nSynthetic new requested course','[{"firstName":"Sample","lastName":"Player","registration":"0012345678","noOfficialHandicap":false}]');
+ perform set_config('request.jwt.claim.sub',owner_id::text,true);select setup_revision into rev from public.ges_groups where id=g;
+ requests=public.ges_course_requests(g);
+ if jsonb_array_length(requests)<>4 then raise exception 'All requested courses were not retained';end if;
+ if not exists(select 1 from jsonb_array_elements(requests) r where r->>'requested_name'='Oatlands' and r->>'course_id'='away-c47') then raise exception 'Safe short-name match failed';end if;
+ if cardinality(ges_private.ready_course_ids(g))<>0 then raise exception 'New customer inherited unrelated approvals';end if;
+ perform public.ges_review_requested_course(g,'course:'||cid,cid,true,rev,1);select setup_revision into rev from public.ges_groups where id=g;
+ -- A stale review must not overwrite another owner review.
+ begin perform public.ges_review_requested_course(g,'course:'||pending,pending,true,rev-1,1);raise exception 'FAIL stale review accepted';exception when serialization_failure then null;end;
+ perform public.ges_activate_group(g,rev,array[cid],false);
+ if (select setup_status from public.ges_groups where id=g)<>'active' then raise exception 'Partial activation failed';end if;
+ if (select count(*) from public.ges_players where group_id=g)<>1 then raise exception 'Player list not applied';end if;
+ perform set_config('request.jwt.claim.sub',organiser::text,true);
+ if public.ges_can_edit_course(pending) then raise exception 'Pending course data exposed for editing';end if;
+ if not public.ges_can_edit_course(cid) then raise exception 'Confirmed course inaccessible';end if;
+ begin perform public.ges_review_requested_course(g,'course:'||pending,pending,true,rev,1);raise exception 'FAIL organiser confirmed course';exception when insufficient_privilege then null;end;
+ ev=public.ges_create_event(g,'Synthetic plan',current_date,8);
+ plan=jsonb_build_object('name','Synthetic plan','date',current_date,'days',1,'course1',pending,'fieldSize',8);
+ begin perform public.ges_save_event(ev,1,'Synthetic plan',current_date,8,jsonb_build_object('event',plan));raise exception 'FAIL pending draft accepted';exception when others then if sqlerrm='FAIL pending draft accepted' or position('owner-approved' in sqlerrm)=0 then raise;end if;end;
+ select id into pid from public.ges_players where group_id=g limit 1;
+ begin perform ges_private.live_call('create',jsonb_build_object('draft_id',ev,'payload',jsonb_build_object('event',plan,'players',jsonb_build_array(jsonb_build_object('id',pid)))));raise exception 'FAIL pending publication accepted';exception when others then if sqlerrm='FAIL pending publication accepted' or position('approved courses' in sqlerrm)=0 then raise;end if;end;
+ plan=jsonb_set(plan,'{course1}',to_jsonb(cid));perform public.ges_save_event(ev,1,'Synthetic plan',current_date,8,jsonb_build_object('event',plan));
+ perform set_config('request.jwt.claim.sub',owner_id::text,true);
+ result=public.ges_save_confirmed_course(cid,(select updated_at from public.ges_courses where id=cid),'Synthetic complete GC',doc,true);
+ perform set_config('request.jwt.claim.sub',organiser::text,true);
+ begin perform public.ges_save_event(ev,2,'Synthetic plan',current_date,8,(select planning_data from public.ges_events where id=ev));raise exception 'FAIL stale card accepted';exception when others then if sqlerrm='FAIL stale card accepted' or position('Refresh draft course cards' in sqlerrm)=0 then raise;end if;end;
+ begin perform public.ges_save_event(ev,2,'Synthetic plan',current_date,8,jsonb_build_object('event',plan,'courseSnapshots','[]'::jsonb));raise exception 'FAIL stale fallback card accepted';exception when others then if sqlerrm='FAIL stale fallback card accepted' or position('Refresh draft course cards' in sqlerrm)=0 then raise;end if;end;
+ perform set_config('request.jwt.claim.sub',owner_id::text,true);select setup_revision into rev from public.ges_groups where id=g;
+ added=public.ges_create_requested_course(g,'name:synthetic new requested course',rev);
+ if added is null or added=any(ges_private.ready_course_ids(g)) then raise exception 'Placeholder incorrectly usable';end if;
+ result=public.ges_save_confirmed_course(added,(select updated_at from public.ges_courses where id=added),'Synthetic new requested course',jsonb_set(doc,'{name}','"Synthetic new requested course"'),true);
+ if not added=any(ges_private.ready_course_ids(g)) then raise exception 'Confirmed master did not unlock existing request';end if;
+ -- Master revision changes invalidate the current confirmation until reviewed again.
+ perform golf_master_private.write_course(added,jsonb_set(doc,'{name}','"Synthetic new requested course"'),(result->>'revision')::bigint,'ges:'||owner_id,true,true);
+ if added=any(ges_private.ready_course_ids(g)) then raise exception 'Changed master stayed confirmed without review';end if;
+ perform set_config('request.jwt.claim.sub',gen_random_uuid()::text,true);
+ begin perform public.ges_course_requests(g);raise exception 'FAIL unrelated account read customer';exception when insufficient_privilege then null;end;
+end $$;
+rollback;

@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {courseSearchChoices,courseSearchMatches,alphabeticalCourses,courseIsAvailable} from '../products/golf-event-scorer-assets/course-search.mjs';
+const courses=[{id:'v',name:'Hoiana',details:{country:'Vietnam',state:'Da Nang',region:'Duy Nghia'}},{id:'a',name:'Oatlands',details:{state:'NSW',region:'Sydney'}},{id:'b',name:'Ba Na Hills',details:{country:'Vietnam',state:'Da Nang',region:'Ba Na Commune'}}];
+assert.deepEqual(courseSearchChoices(courses,'country'),['Australia','Vietnam']);
+assert.equal(courses.filter(c=>courseSearchMatches(c,'country','Vietnam')).length,2);
+assert.equal(courses.filter(c=>courseSearchMatches(c,'region','Sydney')).length,1);
+assert.equal(courses.filter(c=>courseSearchMatches(c,'state','NSW')).length,1);
+assert.equal(courses.filter(c=>courseSearchMatches(c,'alphabetical','B')).length,1);
+assert(courseSearchMatches(courses[0],'state','Da Nẵng'));
+assert.deepEqual(alphabeticalCourses(courses).map(c=>c.id),['b','v','a']);assert.equal(courses[0].id,'v');
+const boxes=courses.map(c=>({value:c.id,checked:c.id!=='b',parentElement:{hidden:false}}));
+const nodes={courseSearchBy:{value:'country'},courseSearchValue:{value:'Vietnam'},courseScrollRegion:{scrollTop:100},courseSearchResult:{},courseOptions:{querySelectorAll:selector=>selector.includes(':checked')?boxes.filter(b=>b.checked):boxes}};
+const ctx=vm.createContext({courses,courseSearchMatches,courseIsAvailable,$:id=>nodes[id]});
+const source=fs.readFileSync(new URL('../products/golf-event-scorer-assets/groups.mjs',import.meta.url),'utf8');
+for(const name of ['checked','applyCourseSearch'])vm.runInContext(source.split('\n').find(line=>line.startsWith('function '+name+'(')),ctx);
+ctx.applyCourseSearch();assert(boxes[1].parentElement.hidden);assert.deepEqual(Array.from(ctx.checked('courseOptions')),['v','a']);
+nodes.courseSearchValue.value='Australia';ctx.applyCourseSearch();assert(!boxes[1].parentElement.hidden);assert.deepEqual(Array.from(ctx.checked('courseOptions')),['v','a']);
+nodes.courseSearchValue.value='__all__';ctx.applyCourseSearch();assert(boxes.every(b=>!b.parentElement.hidden));
+console.log('Passed: country/state/region/letter filtering, alphabetical ordering, overseas accents, legacy Australian courses and selections retained across filters.');
+
+const inactive={id:'test',name:'Oatlands Test Card',details:{available:false}};courses.push(inactive);const stale={value:'test',checked:false,parentElement:{hidden:false}};boxes.push(stale);ctx.applyCourseSearch();assert.equal(stale.parentElement.hidden,true);assert.match(nodes.courseSearchResult.textContent,/of 3 courses/);assert.equal(courseIsAvailable(inactive),false);assert.equal(courseIsAvailable({details:{available:'false'}}),false);assert.equal(courseIsAvailable({}),true);

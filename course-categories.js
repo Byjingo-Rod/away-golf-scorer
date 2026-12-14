@@ -35,6 +35,6 @@
   target.teeDetails||={};target.teeScorecards||={};target.teeDetails[destinationTee]={...structuredClone(course.teeDetails?.[sourceTee]||{}),name};target.teeScorecards[destinationTee]={...structuredClone(card),tee:destinationTee};
   target.activeScorecardTee=destinationTee;target.needsReview=true;return result;
  }
- function category(event,id,day,profile=()=>null){if(!event?.courseCategoryVersion)return 'men';const actual=root.GolfSharedPositions?.actual(event,id,day)||id;return (event.gaCategories?.[String(actual)]||profile(actual,day)?.gaCategory||'men')==='women'?'women':'men';}
+ function category(event,id,day,profile=()=>null){const registered=event?.starterRegistration?.['day'+day]?.[String(id)]?.category;if(registered==='men'||registered==='women')return registered;if(!event?.courseCategoryVersion)return 'men';const actual=root.GolfSharedPositions?.actual(event,id,day)||id;return (event.gaCategories?.[String(actual)]||profile(actual,day)?.gaCategory||'men')==='women'?'women':'men';}
  const api={data,copyMen,copyMenTee,category,keys,positionKeys,labels,positionLabel,positionCount,positions,storedCount};if(typeof module!=='undefined')module.exports=api;root.GolfCourseCategories=api;
 })(typeof window!=='undefined'?window:globalThis);

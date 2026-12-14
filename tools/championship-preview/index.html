@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Championship test | Golf Event Scorer</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="blue-theme.css">
+  <link rel="stylesheet" href="matchplay.css">
+</head>
+<body class="ges-matchplay-page">
+<main class="ges-matchplay-main">
+  <p class="card">Private test · Version {{version}} · Sample data · Emails simulated</p>
+  <h1>Golf Event Scorer Match Play</h1>
+  <section class="card ges-matchplay-form">
+    <h2>Organise a play-off</h2>
+    <div class="ges-matchplay-actions">
+      <a class="primary" href="matchplay.html?group={{group}}&amp;event={{scratch}}">Open scratch Championship (96 players)</a>
+      <a class="soft" href="matchplay.html?group={{group}}&amp;event={{handicap}}">Open handicap play-offs (24 players)</a>
+      <a class="soft" href="matchplay.html?group={{group}}">Start a new Match Play event</a>
+    </div>
+    <ul id="saved-events" hidden></ul>
+  </section>
+  <section class="card ges-matchplay-form">
+    <h2>Play or watch</h2>
+    <p>After publishing, open the spectator link and two opposing scorecards from the organiser screen. Keep all three views in the same browser so they share the sample event.</p>
+    <div class="ges-matchplay-actions">
+      <a class="primary" href="matchplay.html">Enter a player or spectator code</a>
+      <a class="soft" href="matchplay.html?lookup=1">Find a division and player</a>
+    </div>
+  </section>
+</main>
+<script type="module">
+  const saved = JSON.parse(localStorage.getItem('scorerChampionshipTest:v1') || 'null');
+  const list = document.getElementById('saved-events');
+  for (const row of saved?.drafts || []) {
+    if (!row.name || ['{{scratch}}','{{handicap}}'].includes(row.id)) continue;
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = 'matchplay.html?group={{group}}&event=' + encodeURIComponent(row.id);
+    link.textContent = row.name;
+    item.append(link);
+    list.append(item);
+    list.hidden = false;
+  }
+</script>
+</body>
+</html>

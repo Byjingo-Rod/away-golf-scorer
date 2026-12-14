@@ -121,14 +121,14 @@ revoke all on function golf_safe_private.awarded_field(jsonb,integer),golf_safe_
 
 create or replace function public.golf_finish_awarded_event(p_event_id uuid,p_snapshot jsonb,p_expected_revision bigint)
 returns jsonb language plpgsql security definer set search_path='' as $$
-declare e public.away_events; snapshot jsonb; revisions jsonb; cards jsonb; legacy boolean; receipt jsonb; compact jsonb;
+declare e ges_private.live_events; snapshot jsonb; revisions jsonb; cards jsonb; legacy boolean; receipt jsonb; compact jsonb;
 begin
- if auth.uid() is null or not coalesce(public.is_away_event_organiser(p_event_id),false) then raise exception 'Organiser access required' using errcode='42501';end if;
- select * into e from public.away_events where id=p_event_id for update;
+ if auth.uid() is null or not coalesce(ges_private.live_owner(p_event_id),false) then raise exception 'Organiser access required' using errcode='42501';end if;
+ select * into e from ges_private.live_events where id=p_event_id for update;
  if not found then raise exception 'Event unavailable';end if;
  if e.event_data->'event'->'awardedResults'->>'finishedAt' is not null then return e.event_data->'event'->'awardedResults';end if;
- if e.revision is distinct from p_expected_revision then raise exception 'Results changed. Reload before finishing' using errcode='40001';end if;
- select coalesce(jsonb_object_agg(day::text||':'||scorer_player_id,revision),'{}') into revisions from public.away_round_scores s where event_id=p_event_id;
+ if e.revision is distinct from p_expected_revision then raise exception 'Results changed. Reload before finishing' using errcode='PT409';end if;
+ select coalesce(jsonb_object_agg(day::text||':'||scorer_player_id,revision),'{}') into revisions from (select * from ges_private.live_scores union all select * from ges_private.live_trip_scores) s where event_id=p_event_id;
  legacy=e.status='archived' and e.event_data->'event'->'finalResults'->>'confirmedAt' is not null and e.event_data->'event'->'finalResults'->>'cloudAcceptedAt' is null;
  if legacy then
   if p_snapshot->>'legacy' is distinct from 'true' or jsonb_typeof(e.event_data->'event'->'finalResults'->'outcomes') is distinct from 'object' then raise exception 'Original awarded outcomes are required for legacy preservation';end if;
@@ -137,21 +137,31 @@ begin
   if e.event_data->'event'->'finalResults'->>'cloudAcceptedAt' is null then raise exception 'Final online sign-off required';end if;
   if p_snapshot->>'signoff' is distinct from e.event_data->'event'->'finalResults'->>'confirmedAt' or p_snapshot->>'eventId' is distinct from p_event_id::text then raise exception 'Invalid awarded sign-off';end if;
   if revisions is distinct from e.event_data->'event'->'finalResults'->'acceptedScoreRevisions' then raise exception 'Scorecards changed after sign-off';end if;
-  select coalesce(jsonb_object_agg(d,c),'{}') into cards from (select day::text d,jsonb_object_agg(scorer_player_id,score_data) c from public.away_round_scores s where event_id=p_event_id group by day) days;
+  select coalesce(jsonb_object_agg(d,c),'{}') into cards from (select day::text d,jsonb_object_agg(scorer_player_id,score_data) c from (select * from ges_private.live_scores union all select * from ges_private.live_trip_scores) s where event_id=p_event_id group by day) days;
   perform golf_safe_private.validate_awarded_snapshot(e.event_data->'event',coalesce(e.event_data->'courses','[]'),cards,p_snapshot);
   snapshot=p_snapshot;
  end if;
  receipt=jsonb_build_object('schema',2,'eventId',p_event_id,'workspaceId',e.event_data->'event'->>'workspaceId','acceptedScoreRevisions',revisions,'sourceDigest',encode(sha256(convert_to(e.event_data::text||revisions::text,'UTF8')),'hex'),'clearedReviews',(select count(*) from golf_safe_private.conflicts where event_id=p_event_id),'clearedCorrections',(select count(*) from golf_safe_private.corrections where event_id=p_event_id));
  snapshot=snapshot||jsonb_build_object('finishedAt',clock_timestamp(),'finishedBy',auth.uid(),'name',e.name,'date',e.event_data->'event'->>'date','retentionReceipt',receipt,'test',coalesce((e.event_data->'event'->>'testMode')::boolean,false) or coalesce((e.event_data->'event'->>'ridgeTestMode')::boolean,false) or e.name ~* E'\\mTEST\\M','originalOutcomes',coalesce(e.event_data->'event'->'finalResults'->'outcomes','{}'));
- 
+ snapshot=snapshot||jsonb_build_object('groupId',e.group_id,'retentionReceipt',receipt||jsonb_build_object('draftId',e.draft_id));
  compact=golf_safe_private.compact_awarded_document(e.event_data,snapshot);
- update public.away_events set event_data=compact,status='archived'  where id=p_event_id;
- 
+ update ges_private.live_events set event_data=compact,status='archived' ,revision=revision+1,updated_at=clock_timestamp() where id=p_event_id;
+ update public.ges_events set status='archived',planning_data=jsonb_build_object('event',(compact->'event')||jsonb_build_object('awardedResults',jsonb_build_object('eventId',p_event_id,'finishedAt',snapshot->>'finishedAt','referenceOnly',true)),'courseSnapshots',compact->'courses'),revision=revision+1,updated_at=clock_timestamp() where id=e.draft_id;
  delete from golf_safe_private.conflicts where event_id=p_event_id;
  delete from golf_safe_private.corrections where event_id=p_event_id;
- 
+ delete from golf_safe_private.conflicts where event_id=e.draft_id;delete from golf_safe_private.corrections where event_id=e.draft_id;delete from ges_private.event_signoffs where event_id=p_event_id;
  return snapshot;
 end;$$;
 revoke all on function public.golf_finish_awarded_event(uuid,jsonb,bigint) from public,anon;
 grant execute on function public.golf_finish_awarded_event(uuid,jsonb,bigint) to authenticated;
+create or replace function golf_safe_private.protect_finished_draft() returns trigger language plpgsql set search_path='' as $$
+begin
+ if old.planning_data->'event'->'awardedResults'->>'finishedAt' is not null then
+  if tg_op='DELETE' then raise exception 'GOLF_FINISHED: Retained event reference cannot be deleted' using errcode='42501';end if;
+  if (new.planning_data,new.results_data,new.name,new.event_date,new.status,new.field_size) is distinct from (old.planning_data,old.results_data,old.name,old.event_date,old.status,old.field_size) then raise exception 'GOLF_FINISHED: Retained event reference is final' using errcode='42501';end if;
+ end if;
+ if tg_op='DELETE' then return old;end if;return new;
+end;$$;
+revoke all on function golf_safe_private.protect_finished_draft() from public,anon,authenticated;
+create trigger golf_finished_draft_guard before update or delete on public.ges_events for each row execute function golf_safe_private.protect_finished_draft();
 commit;

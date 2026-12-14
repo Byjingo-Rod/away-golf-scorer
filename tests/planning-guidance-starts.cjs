@@ -2,6 +2,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const source=fs.readFileSync(process.argv[2]||'app.js','utf8');
 const ctx={store:{event:{},players:[]},NO_PARTNER_ID:'np',esc:s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'),firstDayScoreEntry:()=>false};vm.createContext(ctx);
 function load(a,b){vm.runInContext(source.slice(source.indexOf('  function '+a+'('),source.indexOf('  function '+b+'(')),ctx);}
+load('deferredStrokeHandicaps','enabledEventTeesForCategory');
 load('playerIdentityLabel','ntpNameLineCount');
 const original={id:'original',name:'Rod Ruston',golfLink:'12345678'},demo={id:'demo1',name:'Rod Ruston',demoBatch:'demo',demoCode:'D01'};
 const a={id:'demo2',name:'Ross Smith',demoBatch:'demo',demoCode:'D02'},b={id:'demo3',name:'Ross Smith',demoBatch:'demo',demoCode:'D03'};

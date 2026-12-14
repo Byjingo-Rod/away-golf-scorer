@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {stripTypeScriptTypes} from 'node:module';
+import {pendingSetups,applicationKey} from '../products/golf-event-scorer-assets/owner-notifications.mjs';
+assert.equal(pendingSetups([{enabled:true,setup_status:'pending_review'},{enabled:false,setup_status:'pending_review'},{enabled:true,archived_at:'yesterday',setup_status:'pending_review'},{enabled:true,setup_status:'active'}]).length,1);
+assert.deepEqual([...applicationKey('AQID')],[1,2,3]);
+let identity={id:'owner-id',is_anonymous:false},owner=true,sent=0,calls=[];
+const config={public_key:'public-vapid',private_key:'private-vapid',webhook_secret:'server-only'};
+globalThis.__pushClient=(_url,_key,options)=>options?.global?{auth:{getUser:async()=>({data:{user:identity},error:null})},rpc:async()=>({data:owner,error:null})}:{rpc:async(_name,args)=>{calls.push(args);return {data:args.p_action==='config'?config:args.p_action==='claim'?null:{ok:true},error:null};}};
+globalThis.__webpush={setVapidDetails(){},async sendNotification(){sent++;}};
+globalThis.Deno={env:{get:()=> 'server-value'}};
+let src=fs.readFileSync('supabase/functions/owner-notifications/index.ts','utf8').replace(/import \{createClient\}[^\n]+/,'const createClient=globalThis.__pushClient;').replace(/import webpush[^\n]+/,'const webpush=globalThis.__webpush;').replace('if(import.meta.main)Deno.serve(handle);','');
+const {handle,validSubscription}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(src)).toString('base64'));
+const subscription={endpoint:'https://fcm.googleapis.com/wp/browser-token',keys:{p256dh:'A'.repeat(87),auth:'A'.repeat(22)}};
+assert(validSubscription(subscription));assert(!validSubscription({...subscription,endpoint:'https://127.0.0.1/private'}));assert(!validSubscription({...subscription,endpoint:'https://fcm.googleapis.com.evil.test/'}));assert(!validSubscription({...subscription,keys:{auth:'bad'}}));
+const request=(body,headers={})=>new Request('https://example.test',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+assert.equal((await handle(request({action:'config'}))).status,401);
+assert.equal((await handle(request({action:'deliver'}))).status,403);
+assert.equal((await handle(request({action:'config'},{origin:'https://evil.test'}))).status,403);
+identity=null;assert.equal((await handle(request({action:'config'},{authorization:'Bearer user-token'}))).status,401);
+identity={id:'owner-id'};owner=false;assert.equal((await handle(request({action:'subscribe',subscription},{authorization:'Bearer user-token'}))).status,403);
+owner=true;const response=await handle(request({action:'config'},{authorization:'Bearer user-token'}));assert.deepEqual(await response.json(),{publicKey:'public-vapid'});
+assert.equal((await handle(request({action:'subscribe',subscription},{authorization:'Bearer user-token'}))).status,200);
+assert(calls.some(c=>c.p_action==='subscribe'&&c.p_args.owner_id==='owner-id'));
+assert.equal((await handle(request({action:'deliver'},{'x-notification-secret':'server-only'}))).status,200);
+assert.equal(sent,0);
+// Service worker consumes payload safely and only navigates within this application.
+let handlers={},notification,opened;
+const context={URL,self:{location:{origin:'https://app.golfeventscorer.com'},registration:{scope:'https://app.golfeventscorer.com/',showNotification:async(title,options)=>{notification={title,...options};}},addEventListener:(name,fn)=>handlers[name]=fn,clients:{matchAll:async()=>[],openWindow:async url=>{opened=url;}}}};
+vm.runInNewContext(fs.readFileSync('products/golf-event-scorer-assets/owner-notifications-sw.js','utf8'),context);
+let work;handlers.push({data:{json:()=>({title:'New setup request',body:'Carey submitted',groupId:'11111111-1111-4111-8111-111111111111'})},waitUntil:p=>work=p});await work;
+assert(notification.data.url.includes('reviewGroup='));assert(notification.data.url.endsWith('#review'));
+handlers.notificationclick({notification:{...notification,close(){}},waitUntil:p=>work=p});await work;assert(opened.startsWith('https://app.golfeventscorer.com/groups.html'));
+opened=null;handlers.notificationclick({notification:{data:{url:'https://evil.test'},close(){}},waitUntil:p=>work=p});assert.equal(opened,null);
+console.log('Owner push permissions, private configuration, subscription validation, pending count and notification routing passed.');
+
+// An in-flight request must not repopulate private information after sign-out.
+const {startOwnerNotifications}=await import('../products/golf-event-scorer-assets/owner-notifications.mjs');
+const nodes=new Map();const fakeNode=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:''});return nodes.get(id);};
+globalThis.document={hidden:false,getElementById:fakeNode,addEventListener(){},removeEventListener(){}};
+globalThis.window={};Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});
+let resolveQuery,received=false;const query=new Promise(resolve=>resolveQuery=resolve);
+const controls=startOwnerNotifications({client:{from:()=>({select:()=>({order:()=>query})})},isOwner:()=>true,onRequests:()=>received=true,onOpen(){}});
+await controls.stop();resolveQuery({data:[],error:null});await new Promise(resolve=>setImmediate(resolve));assert.equal(received,false);

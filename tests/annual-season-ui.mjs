@@ -1,0 +1,12 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
+const source=fs.readFileSync('app.js','utf8'),a=source.indexOf('  async function openAnnualStableford() {'),b=source.indexOf('  function renderHome()',a);
+const nodes=new Map(),node=q=>{if(!nodes.has(q))nodes.set(q,{value:q==='#annualYear'?'2026':q==='#annualDrop'?'2':'',innerHTML:'',textContent:'',classList:{add(){},remove(){}}});return nodes.get(q);};
+const history=[1,2,3].map(n=>({version:2,eventId:'e'+n,name:'Example event '+n,date:'2026-01-0'+n,finishedAt:'receipt',rounds:[{day:1,date:'2026-01-0'+n,eligible:true,players:[{id:'a',name:'Ann Example',points:30+n}]}]}));
+const members=[{id:'a',name:'Ann Example'}],calls=[];let state={revision:3,settings:{drop:1,eventIds:['e1','e2']},award:null};
+const ctx={window:{GES_PLANNER_CONTEXT:{group:{name:'Example group'},players:members}},$:node,$$:()=>[],esc:String,australianDate:String,australianDateTime:String,confirm:()=>true,console,Date,AwayCloud:{awardedHistory:async()=>history,annualSeason:async(year,action='load',revision,settings)=>{calls.push({year,action,revision,settings});if(action==='load')return structuredClone(state);assert.equal(revision,state.revision);state={revision:state.revision+1,settings,award:action==='award'?{...ctx.window.GolfAwardedResults.aggregate(history.filter(e=>settings.eventIds.includes(e.eventId)),members,year,settings.drop),awardedAt:'2026-12-01'}:null};return structuredClone(state);}}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync('awarded-results.js','utf8'),ctx);ctx.GolfAwardedResults=ctx.window.GolfAwardedResults;vm.runInContext(source.slice(a,b),ctx);
+await ctx.openAnnualStableford();assert.equal(node('#annualDrop').value,'1');assert(node('#annualReport').innerHTML.includes('Best 1 of 2'));
+await node('#saveAnnualSettings').onclick();assert.equal(calls.at(-1).action,'save');assert.deepEqual([...calls.at(-1).settings.eventIds],['e1','e2']);
+await node('#awardAnnualPrize').onclick();assert.equal(calls.at(-1).action,'award');assert.equal(node('#annualDrop').disabled,true);assert(node('#annualReport').innerHTML.includes('Awarded'));
+members[0].name='Changed later';await ctx.openAnnualStableford();assert(node('#annualReport').innerHTML.includes('Ann Example'));assert(!node('#annualReport').innerHTML.includes('Changed later'));assert.equal(node('#saveAnnualSettings').disabled,true);
+console.log('Annual panel reloads saved choices, explicitly saves/awards with revisions, locks controls and displays the original awarded member names.');

@@ -4,7 +4,7 @@ import vm from 'node:vm';
 const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const block = (start,end) => app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
 const ntpCount = vm.runInNewContext(block('  function ntpCount(', '  const gcCourseName')+';ntpCount');
-const event={days:5,competitions:['ntp'],ntpCounts:{day5:2},ntpDay2Count:2};
+const event={name:'Corporate golf day',days:5,competitions:['ntp'],ntpCounts:{day5:2},ntpDay2Count:2};
 assert.deepEqual([1,2,3,4,5].map(day=>ntpCount(day,event)),[1,1,1,1,2]);
 assert.equal(ntpCount(2,{days:2}),2);
 assert.equal(ntpCount(2,{days:2,ntpDay2Count:1}),1);
@@ -24,6 +24,14 @@ vm.createContext(context);for(const name of ['ntpNameLineCount','ntpPrintCardHtm
 assert.deepEqual(Array.from(event.ntpSelections.day2),[12]);
 assert.deepEqual([1,2,3,4,5].map(d=>event.ntpSelections['day'+d].length),[1,1,1,1,2]);
 assert.equal((body.innerHTML.match(/class="ntpSelectCard"/g)||[]).length,6);
+assert.equal((body.innerHTML.match(/class="ntpPrintCard /g)||[]).length,6);
+assert.match(body.innerHTML, /Corporate golf day.*away-golf-mascot-mini.png/);
+assert.match(body.innerHTML, /Punch here/);
+assert.match(body.innerHTML, /Small tags/);
+body.onchange({target:{value:'scorecard'}});
+assert.match(body.innerHTML, /Distance to pin \(m\)/);
+assert.match(body.innerHTML, /148 × 105 mm/);
+
 // Final-NTP jackpot only: five unclaimed four-ball prizes reach the last slot.
 event.ntpJackpot=true;event.ntpJackpotMode='final';event.benefits={ntp:{balls:4}};
 const jackpotContext={store:{event},ntpHolesInPlayingOrder:day=>event.ntpSelections['day'+day],currentNtpHolder:()=>null,eventDayComplete:()=>true};

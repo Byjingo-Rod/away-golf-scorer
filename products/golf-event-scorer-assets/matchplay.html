@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#164c83">
+  <title>Match Play | Golf Event Scorer</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="blue-theme.css">
+  <link rel="stylesheet" href="matchplay.css">
+  <link rel="stylesheet" href="tv-winner-shot.css">
+</head>
+<body class="ges-matchplay-page">
+<main class="ges-matchplay-main">
+  <div class="ges-matchplay-banner">
+    <div><p>Golf Event Scorer</p><h1>Match Play</h1></div>
+    <div class="ges-matchplay-mascots" aria-hidden="true">
+      <img id="gesMatchplayMenMascot" src="away-golf-mascot-mini.png" alt="">
+      <img id="gesMatchplayWomenMascot" src="away-golf-woman-mascot.png" alt="">
+    </div>
+  </div>
+  <div class="ges-matchplay-actions ges-matchplay-top-actions">
+    <p id="gesMatchplayStatus" role="status" aria-live="polite"></p>
+    <a id="gesMatchplayBack" href="matchplay.html">Join another event</a>
+    <button type="button" class="soft" id="gesMatchplayMyScorecard" hidden>Open my scorecard</button>
+  </div>
+  <button type="button" class="soft" id="gesMatchplayCompare" hidden>Review unsent entry</button>
+
+  <form id="gesMatchplayJoin" class="card ges-matchplay-form" hidden>
+    <label>Player or Spectator code<input name="code" maxlength="12" autocapitalize="characters" autocomplete="off" required></label>
+    <button type="submit" class="primary">Find event</button>
+    <button type="button" class="soft" id="gesMatchplayResume" hidden>Resume my scorecard</button>
+    <a href="matchplay.html?lookup=1">Find my division and name</a>
+    <section id="gesMatchplayInvitation" hidden>
+      <h2 id="gesMatchplayInvitationName"></h2>
+      <p id="gesMatchplayQualifier"></p>
+      <label hidden>Division<select id="gesMatchplayJoinDivision"></select></label>
+      <label hidden>Player name<select id="gesMatchplayJoinName"></select></label>
+      <button type="button" class="primary" id="gesMatchplayJoinPlayer">Confirm and open my scorecard</button>
+    </section>
+  </form>
+
+  <form id="gesMatchplaySetup" class="card ges-matchplay-form" hidden>
+    <h2 id="gesMatchplayGroup"></h2>
+    <fieldset class="ges-organiser-sign-in">
+      <legend>Organiser must sign in to open Event Planning</legend>
+      <div class="ges-organiser-sign-in-row">
+        <div id="gesMatchplayOrganiserNameControl" class="ges-organiser-name-control">
+          <label for="gesMatchplayOrganiserName">Name</label>
+          <div class="ges-organiser-name-input">
+            <input id="gesMatchplayOrganiserName" name="organiserName" maxlength="100" autocomplete="off" required
+              aria-controls="gesMatchplayOrganiserChoices" aria-expanded="false" role="combobox" aria-autocomplete="none" aria-haspopup="dialog">
+            <button type="button" class="soft" id="gesMatchplayToggleOrganisers" aria-label="Choose saved organiser"
+              aria-controls="gesMatchplayOrganiserChoices" aria-expanded="false" aria-haspopup="dialog">▾</button>
+          </div>
+          <div id="gesMatchplayOrganiserChoices" class="ges-organiser-choices" role="dialog" aria-label="Saved organisers" hidden></div>
+        </div>
+        <label>Phone<input name="organiserPhone" type="tel" maxlength="60" autocomplete="tel" required></label>
+        <label>Email<input name="organiserEmail" type="email" maxlength="254" autocomplete="email" required></label>
+        <div class="ges-matchplay-actions ges-organiser-details">
+          <button type="button" class="soft" id="gesMatchplaySaveDetails">Save details</button>
+          <button type="button" class="soft" id="gesMatchplayDeleteDetails">Delete details</button>
+        </div>
+      </div>
+      <p id="gesMatchplayPlanningHelp">Enter a name, phone number and email to start planning.</p>
+      <span id="gesMatchplayDetailsStatus" role="status"></span>
+    </fieldset>
+    <fieldset id="gesMatchplayPlanning" class="ges-matchplay-planning" aria-label="Event planning" disabled>
+      <label class="ges-matchplay-event-name">Event name<input name="title" maxlength="120" required></label>
+    <div class="ges-matchplay-options ges-matchplay-event-options">
+      <label>Format<select name="format"><option value="scratch">Scratch</option><option value="handicapped">Handicap</option></select></label>
+      <label>Tee interval<select name="interval"><option value="5">5 minutes</option><option value="6">6 minutes</option><option value="7">7 minutes</option><option value="8" selected>8 minutes</option><option value="9">9 minutes</option><option value="10">10 minutes</option><option value="11">11 minutes</option><option value="12">12 minutes</option><option value="13">13 minutes</option><option value="14">14 minutes</option><option value="15">15 minutes</option></select></label>
+      <label>Course<select name="course" required></select></label>
+      <label>Venue time zone<select name="timeZone" aria-describedby="gesMatchplayTimeZoneHelp" required></select></label>
+    </div>
+    <div class="ges-matchplay-draw-controls">
+      <label>Match Play Play-off Structure
+        <select name="structure" required>
+          <option value="">Select play-off structure</option>
+          <option value="men">Men’s Play-offs</option>
+          <option value="women">Women’s Play-offs</option>
+          <option value="both">Men’s and Women’s Play-offs combined</option>
+        </select>
+      </label>
+      <label id="gesMatchplayDateMode" hidden>Playing dates
+        <select name="dateMode">
+          <option value="shared">Same dates for men and women</option>
+          <option value="separate">Separate play-off rounds, combined final</option>
+        </select>
+      </label>
+      <div class="ges-matchplay-actions ges-matchplay-draw-shortcuts" role="group" aria-label="Draw shortcuts">
+        <button type="button" class="soft" id="gesMatchplayGoMen" hidden>Go to Men’s Draw</button>
+        <button type="button" class="soft" id="gesMatchplayGoWomen" hidden>Go to Women’s Draw</button>
+      </div>
+    </div>
+    <div class="ges-matchplay-actions">
+      <details id="gesMatchplayRoundDates" class="ges-matchplay-group-one">
+        <summary class="soft">Set Play-off round dates</summary>
+        <div id="gesMatchplayDateRows" class="ges-matchplay-schedule-rows"></div>
+        <button id="gesMatchplayDatesDone" type="button" class="soft">Done</button>
+      </details>
+      <details id="gesMatchplayGroupOneTees" class="ges-matchplay-group-one">
+        <summary class="soft">Set Group 1 first tee time</summary>
+        <div id="gesMatchplayGroupOneRounds" class="ges-matchplay-schedule-rows"></div>
+        <button id="gesMatchplayGroupOneDone" type="button" class="soft">Done</button>
+      </details>
+      <details id="gesMatchplayTeeOrder" class="ges-matchplay-group-one">
+        <summary class="soft">Change order of play</summary>
+        <ol id="gesMatchplayOrderList" aria-label="Division tee order"></ol>
+        <div class="ges-matchplay-actions">
+          <button id="gesMatchplayResetOrder" type="button" class="soft">Restore standard order</button>
+          <button id="gesMatchplayOrderDone" type="button" class="soft">Done</button>
+        </div>
+      </details>
+      <button id="gesMatchplayPreviewTees" type="button" class="soft">Preview tee times</button>
+    </div>
+    <div id="gesMatchplayTeePreview" aria-live="polite"></div>
+    <p id="gesMatchplayTimeZoneHelp">Enter tee times in the selected venue time zone. Scoring opens 15 minutes before the first tee time for the division or play-off.</p>
+    <datalist id="gesMatchplayGroupRoster"></datalist>
+    <div id="gesMatchplayDivisions"></div>
+    <button type="button" id="gesMatchplayClearPlayers" class="soft" hidden>Clear Player’s List</button>
+    <div class="ges-matchplay-actions">
+      <button type="button" class="soft" id="gesMatchplayAddMen">Add men’s draw</button>
+      <button type="button" class="soft" id="gesMatchplayAddWomen">Add women’s draw</button>
+    </div>
+    <details class="ges-matchplay-group-one">
+      <summary class="soft">Organiser’s Message</summary>
+      <p>These messages appear on the full-screen TV leaderboard. Standard messages fill in the details in brackets.</p>
+      <fieldset>
+        <legend>Opening Message</legend>
+        <label>Show opening message<select name="openingEnabled"><option value="yes">Yes</option><option value="no">No</option></select></label>
+        <label>Opening message text<textarea name="openingText" rows="4" maxlength="1200"></textarea></label>
+        <p>Shows from 30 minutes before the first tee time on Day 1.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Closing Message</legend>
+        <label>Show closing message<select name="closingEnabled"><option value="yes">Yes</option><option value="no">No</option></select></label>
+        <label>Closing message text<textarea name="closingText" rows="5" maxlength="1200"></textarea></label>
+        <p>Shows after the final winners have been displayed for 30 seconds.</p>
+      </fieldset>
+    </details>
+    <div class="ges-matchplay-actions">
+      <button type="submit" class="soft" formnovalidate>Save draft</button>
+      <button type="submit" class="primary" value="publish">Publish Match Play</button>
+    </div>
+    <p class="ges-matchplay-publish-help">After publishing, open <strong>Player invitations and connections</strong> to review and send invitations.</p>
+    <p id="gesMatchplayDraftStatus" role="status" aria-live="polite"></p>
+    </fieldset>
+  </form>
+
+  <section id="gesMatchplayPublished" class="card" hidden>
+    <h2 id="gesMatchplayPublishedName"></h2>
+    <div class="ges-matchplay-actions ges-matchplay-published-status">
+      <p id="gesMatchplayPublishedCode"></p>
+      <a href="groups.html" id="gesMatchplayExitEvent" class="productGroupsLink" hidden>Exit this Event and return Home</a>
+    </div>
+    <div id="gesMatchplayTeeEditor"></div>
+    <button type="button" class="soft" id="gesMatchplayReplacePlayer" aria-expanded="false" aria-controls="gesMatchplayReplacement" hidden>Replace Player</button>
+    <section id="gesMatchplayReplacement" hidden>
+      <form id="gesMatchplayReplacementForm" class="ges-matchplay-actions" hidden>
+        <label>Player who withdrew<select id="gesMatchplayOutgoingPlayer" required></select></label>
+        <p id="gesMatchplayReplacementPlayer" role="status" hidden></p>
+        <button type="submit" class="primary" id="gesMatchplayConfirmReplacement" disabled>Confirm replacement</button>
+      </form>
+      <p id="gesMatchplayReplacementStatus" role="status"></p>
+    </section>
+    <div class="ges-matchplay-actions">
+      <a id="gesMatchplayPlayerEntry" href="matchplay.html">Player entry</a>
+      <a id="gesMatchplayPlayerLink">Spectator link</a>
+      <button type="button" class="soft" id="gesMatchplayCopyLink">Copy spectator link</button>
+      <label id="gesMatchplayOpeningDivision">Division<select id="gesMatchplayOpenRound"></select></label>
+      <button type="button" class="soft" id="gesMatchplayOpen">Open scoring now</button>
+      <button type="button" class="soft" id="gesMatchplayClose">Close Match Play</button>
+    </div>
+    <form id="gesMatchplayReleasePhones" class="ges-matchplay-actions ges-matchplay-release" hidden>
+      <label>Release Phone<select id="gesMatchplayReleaseTarget" required><option value="">Choose phones to release</option></select></label>
+      <button class="soft" id="gesMatchplayReleaseSubmit" type="submit" disabled>Release Phone</button>
+      <span id="gesMatchplayReleaseStatus" role="status" aria-live="polite"></span>
+    </form>
+    <details id="gesMatchplayAttached"><summary>Player invitations and connections</summary>
+      <p id="gesMatchplayEmailSummary"></p>
+      <label>Sender and replies<select id="gesMatchplaySenderRole"><option value="club">The Club</option><option value="organiser">The Organiser</option></select></label>
+      <p id="gesMatchplaySenderSummary" role="status"></p>
+      <details><summary>Organiser information</summary>
+        <form id="gesMatchplayOrganiserContact">
+          <div class="organiserContactFields">
+            <label>Name<input name="name" maxlength="100" autocomplete="name"></label>
+            <label>Phone<input name="phone" type="tel" maxlength="60" autocomplete="tel"></label>
+            <label>Email<input name="email" type="email" maxlength="254" autocomplete="email"></label>
+          </div>
+          <button class="soft" type="submit">Save organiser information</button>
+        </form>
+      </details>
+      <details><summary>Review player invitations</summary>
+        <p>Preview any player’s email. Send All Player Invitations sends every pending invitation.</p>
+        <div class="ges-matchplay-actions">
+          <label>Player email<select id="gesMatchplayPreviewPlayer"></select></label>
+          <button type="button" class="soft" id="gesMatchplayEditEmail" aria-expanded="false" aria-controls="gesMatchplayEditEmailForm" hidden>Edit email address</button>
+          <button type="button" class="soft" id="gesMatchplaySendSelected" disabled>Send Selected Invitation</button>
+        </div>
+        <form id="gesMatchplayEditEmailForm" hidden>
+          <label>Recipient email address<input name="email" type="email" maxlength="254" required></label>
+          <button type="submit" class="primary">Save email address</button>
+          <button type="button" class="soft" id="gesMatchplayCancelEditEmail">Cancel</button>
+        </form>
+        <p id="gesMatchplayEditEmailStatus" role="status"></p>
+        <pre id="gesMatchplayEmailPreviewHeaders"></pre>
+        <iframe id="gesMatchplayEmailPreview" title="Match Play invitation preview" sandbox="" referrerpolicy="no-referrer" hidden></iframe>
+      </details>
+      <button type="button" class="primary" id="gesMatchplaySend">Send All Player Invitations</button>
+      <button type="button" class="soft" id="gesMatchplayRefreshRoster">Refresh players</button>
+      <div class="ges-matchplay-actions ges-matchplay-roster-filters">
+        <label>Players<select id="gesMatchplayRosterCategory"><option value="">All players</option><option value="men">Men</option><option value="women">Women</option></select></label>
+        <label>Sort by<select id="gesMatchplayRosterOrder"><option value="division">Division</option><option value="surname">Surname</option><option value="seed">Seed</option></select></label>
+      </div>
+      <ul id="gesMatchplayRoster"></ul>
+    </details>
+  </section>
+  <section id="gesMatchplayLookup" class="card ges-matchplay-form" hidden>
+    <h2>Find my division and name</h2>
+    <label>Spectator code<input id="gesMatchplayLookupCode" maxlength="6"></label>
+    <button type="button" class="soft" id="gesMatchplayLoadDivisions">Find divisions</button>
+    <div id="gesMatchplayLookupSelectors" hidden>
+      <label>Select Division<select id="gesMatchplayFindDivision"></select></label>
+      <label>Select Player Name<select id="gesMatchplayFindPlayer"></select></label>
+      <p id="gesMatchplayLookupResult"></p>
+      <a href="matchplay.html">Enter my Player code</a>
+    </div>
+  </section>
+  <div id="gesMatchplayBoard" class="mpJourney"></div>
+</main>
+<script src="supabase.js"></script>
+<script src="cloud-request.js"></script>
+<script src="account-config.js"></script>
+<script src="matchplay/matchplay-core.js"></script>
+<script src="matchplay/matchplay-session.js"></script>
+<script src="matchplay/tv-winner-shot.js"></script>
+<script src="matchplay/matchplay-view.js"></script>
+<script type="module" src="scorer-matchplay.mjs"></script>
+</body>
+</html>

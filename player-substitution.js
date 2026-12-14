@@ -27,13 +27,13 @@
     if (String(replacement.id) === slot || options.usedProfile(String(replacement.id))) throw Error('This golfer already has a position in this event. Choose a different substitute.');
     for (let d=1; d<day; d++) if (!options.complete(d)) throw Error('Complete the earlier rounds before substituting a player for a later round.');
     if (String(event.capTeams?.virtualPlayer)===slot) throw Error("This position supplies virtual cap-team scores. Resolve it with the event owner first.");
-    const calculated = {};
+    const calculated = {}, category = replacement.gaCategory || "men";
     for (let d=day; d<=event.days; d++) {
       if (options.started(d)) throw Error('Scoring has already begun in an affected round. A substitution cannot change that round.');
       if (String(event.emergencyReplacements?.['day'+d]?.missingPlayerId) === slot || String(event.emergencyReplacements?.['day'+d]?.virtualPlayerId) === slot || Object.values(event.groupSetup?.['day'+d]?.shortTeams || {}).some(t=>String(t.virtualPlayer)===slot)) throw Error('This position is involved in a virtual-player replacement. Resolve it with the event owner first.');
       calculated['day'+d] = {};
-      for (const tee of options.tees(d)) {
-        const hcp = options.calculate(d, tee, +replacement.ga, replacement.gaCategory || 'men');
+      for (const tee of options.tees(d,category)) {
+        const hcp = options.calculate(d, tee, +replacement.ga, category);
         if (hcp == null || !Number.isFinite(hcp)) throw Error('Course ratings are incomplete for Day '+d+' — '+tee+'. Complete the ratings before substituting.');
         calculated['day'+d][tee] = hcp;
       }
@@ -48,13 +48,19 @@
     result.teeHandicaps ||= {}; result.teeHandicapSources ||= {}; result.dailyHandicaps ||= {};
     for (const [key,tees] of Object.entries(calculated)) {
       result.teeHandicaps[key] ||= {}; result.teeHandicapSources[key] ||= {};
+      for (const map of Object.values(result.teeHandicaps[key])) delete map[slot];
+      for (const map of Object.values(result.teeHandicapSources[key])) delete map[slot];
       for (const [tee,hcp] of Object.entries(tees)) {
         result.teeHandicaps[key][tee] ||= {}; result.teeHandicaps[key][tee][slot]=hcp;
         result.teeHandicapSources[key][tee] ||= {}; result.teeHandicapSources[key][tee][slot]='substitution';
       }
       result.dailyHandicaps[key] ||= {};
-      const selected=result.teeSelection?.[key] || (Object.hasOwn(tees,'middle') ? 'middle' : Object.keys(tees)[0]);
+      const day=Number(key.slice(3));
+      const selected=options.selectedTee?.(day,category) || result.teeSelection?.[key] ||
+        (Object.hasOwn(tees,'middle') ? 'middle' : Object.keys(tees)[0]);
       result.dailyHandicaps[key][slot]=tees[selected];
+      const registered=result.starterRegistration?.[key]?.[slot];
+      if(registered)result.starterRegistration[key][slot]={...registered,category,kind:'ga',value:+replacement.ga};
     }
     result.realPlayerSubstitutionPending={slot,fromDay:day,name:replacement.name,at:options.at};
     delete result.finalUpdateCloudSentAt;

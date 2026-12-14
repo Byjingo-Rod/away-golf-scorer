@@ -1,0 +1,13 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const css=fs.readFileSync('dist/golf-event-scorer/blue-theme.css','utf8');
+assert(css.includes('#ownerAccount,#organiserTabletCode{display:none!important}'));
+assert(css.includes('body.gesGuestRoute #guestOrganiserAccess:not([hidden])'));
+assert(fs.existsSync('dist/golf-event-scorer/guest.html'));
+assert(fs.readFileSync('dist/golf-event-scorer/groups.html','utf8').includes('href="guest.html"'));
+const adapter=fs.readFileSync('dist/golf-event-scorer/cloud.js','utf8');
+assert(adapter.includes("guestRoute?'golfEventScorerGuestAuth':participantRoute?'golfEventScorerParticipantAuth':'golfEventScorerGroupAuth'"));
+assert(adapter.includes("auth.rpc('ges_guest'"));
+assert(!css.includes('body.gesOrganiser #organiserTabletCode'));
+const ges=fs.readFileSync('dist/golf-event-scorer/app.js','utf8');assert(ges.includes('No tablet code is needed.'));assert(ges.includes('sign in with the same organiser account'));
+const away=fs.readFileSync('dist/away-golf-scorer/app.js','utf8');assert(away.includes('Connect Organiser Tablet'));assert(!away.includes('gesDeviceHelp'));
+console.log('GES guest controls connected; owner/tablet controls remain hidden; account guidance present; Away access controls retained.');

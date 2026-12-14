@@ -4,7 +4,7 @@ import vm from 'node:vm';
 const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const block=(a,b)=>app.slice(app.indexOf(a),app.indexOf(b,app.indexOf(a)));
 const code=block('  const competitionNames =','  function capRoster(')+block('  function competitionDays(','  function countingRounds(');
-const ctx={};vm.createContext(ctx);vm.runInContext(code,ctx);
+const ctx={};vm.createContext(ctx);ctx.sharedPositionId=id=>String(id);ctx.sharedActualId=id=>String(id);ctx.GolfSharedPositions={members:()=>[],label:(event,id,name)=>name(id)};vm.runInContext(code,ctx);
 const event={days:5,singleStablefordFormat:'both',par3Mode:'overallPairs',scratchFormat:'daily',competitions:['combined','fourball','teamPutts','best3of4','yellowBall','par3','ntp','capTeams','scratch'],competitionDays:{teamPutts:[1,3,5],yellowBall:[1]}};
 assert.equal(event.competitions.length,9);
 assert.deepEqual([1,2,3,4,5].map(d=>ctx.dailyCompetitionSummary(d,event).length),[10,8,9,8,9]);

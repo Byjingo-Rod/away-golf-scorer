@@ -5,7 +5,7 @@ const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
 assert.match(app, /function eclecticCourseGroups\(/, "Repeated-course Eclectic groups must be detected");
-assert.match(app, /selectedEclecticGroups\(store\.event\)\.forEach/, "Every selected repeated course must receive its own leaderboard");
+assert.match(app, /selectedEclecticGroups\(event\)\.forEach/, "Every selected repeated course must receive its own leaderboard");
 assert.match(app, /Eclectic — \$\{group\.courseName\} · Days/, "Eclectic result must name its course and playing days");
 assert.match(app, /name="strokeDailyResults"/, "Stroke must support separate daily results");
 assert.match(app, /name="strokeAggregateMode" value="aggregate"/, "Stroke must support all selected rounds");

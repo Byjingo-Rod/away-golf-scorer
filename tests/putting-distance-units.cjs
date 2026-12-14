@@ -7,11 +7,9 @@ function node(key){if(!nodes.has(key))nodes.set(key,{value:'',parentElement:{set
 function parse(html){for(const match of html.matchAll(/<input\b([^>]+)>/g)){const id=match[1].match(/\bid="([^"]+)"/),val=match[1].match(/\bvalue="([^"]*)"/);if(id)node('#'+id[1]).value=val?.[1]||'';}for(const match of html.matchAll(/<select\b([^>]+)>([\s\S]*?)<\/select>/g)){const id=match[1].match(/\bid="([^"]+)"/);if(!id)continue;const n=node('#'+id[1]);n.options=[...match[2].matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/g)].map(m=>({value:m[1].match(/value="([^"]*)"/)?.[1]??m[2],textContent:m[2],selected:/\bselected\b/.test(m[1]),disabled:/\bdisabled\b/.test(m[1])}));n.value=(n.options.find(o=>o.selected)||n.options[0])?.value||'';}for(const match of html.matchAll(/<textarea\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g))node('#'+match[1]).value=match[2];}
 const draftStorage=new Map();
 const localStorage={getItem:k=>draftStorage.get(k)||null,setItem:(k,v)=>draftStorage.set(k,v),removeItem:k=>draftStorage.delete(k)};
-const ctx={australianDateTime:value=>String(value),structuredClone,GolfCourseCategories:require("../course-categories.js"),localStorage,window:{},console,JSON,Math,Number,Array,Map,Set,Date,store:{courses:[],event:{days:3,competitions:['teamPutts'],competitionDays:{teamPutts:[2]}}},EVENT_TEES:['back','middle','front'],EVENT_TEE_LABELS:{back:'Back',middle:'Middle',front:'Front'},TEE_MARKER_COLOURS:['Blue','White','Yellow'],$:node,$$:selector=>selector==='.teeDetailEntry'?['back','middle','front'].flatMap(tee=>['Colour','Slope','Scratch','Par','Length'].map(field=>node('#'+tee+field))):[],esc:String,gcCourseName:String,teeMarkerColour:tee=>({back:'Blue',middle:'White',front:'Yellow'}[tee]),ensureCourseData(){},renderCoursesAdmin(){},writeLocalStore(){},confirm:()=>true,alert:m=>{ctx.lastAlert=m},save:()=>{ctx.saved=plain(ctx.store);return true},course:id=>ctx.store.courses.find(c=>c.id===id),version:c=>c?.versions?.[0]};
-// Simulate an immediately confirmed master save. Production now retains the
-// draft until this confirmation rather than deleting it before cloud sync.
-ctx.queueMasterCourse=course=>localStorage.removeItem('awayGolfCourseDraft:'+course.id);ctx.queueMasterCountry=()=>{};vm.createContext(ctx);vm.runInContext(fs.readFileSync('course-locations.js','utf8'),ctx);ctx.GolfCourseLocations=ctx.window.GolfCourseLocations;vm.runInContext('const COURSE_AU_STATES = ["ACT","NSW","NT","QLD","SA","TAS","VIC","WA"];',ctx);
-for(const name of ['cleanCourseLocation','courseCountryList','canonicalCourseCountry','addCourseCountry','courseLocationMatches','courseLocationIssues','courseRegionList','courseRegionField','bindCourseRegion','bindCourseProvince','courseLocationFields','courseStateField','eventDays','competitionDays','competitionIsOn','courseDistanceUnit','courseDistanceAbbrev','courseHoleDistance','courseInputDistance','recordCourseDistances','courseDistanceTotal','cloneCourseCard','ensureTeeScorecards','courseScorecard','validateCourseScorecard','courseDetail','scoreEntryControls','compareHoleEntries'])vm.runInContext(extract(name),ctx);
+const ctx={structuredClone,GolfCourseCategories:require("../course-categories.js"),localStorage,window:{},console,JSON,Math,Number,Array,Map,Set,Date,store:{courses:[],event:{days:3,competitions:['teamPutts'],competitionDays:{teamPutts:[2]}}},EVENT_TEES:['back','middle','front'],EVENT_TEE_LABELS:{back:'Back',middle:'Middle',front:'Front'},TEE_MARKER_COLOURS:['Blue','White','Yellow'],$:node,$$:selector=>selector==='.teeDetailEntry'?['back','middle','front'].flatMap(tee=>['Colour','Slope','Scratch','Par','Length'].map(field=>node('#'+tee+field))):[],esc:String,gcCourseName:String,teeMarkerColour:tee=>({back:'Blue',middle:'White',front:'Yellow'}[tee]),ensureCourseData(){},renderCoursesAdmin(){},writeLocalStore(){},confirm:()=>true,alert:m=>{ctx.lastAlert=m},save:()=>{ctx.saved=plain(ctx.store);return true},course:id=>ctx.store.courses.find(c=>c.id===id),version:c=>c?.versions?.[0]};
+ctx.queueMasterCourse=()=>{};ctx.queueMasterCountry=()=>{};vm.createContext(ctx);vm.runInContext(fs.readFileSync('course-locations.js','utf8'),ctx);ctx.GolfCourseLocations=ctx.window.GolfCourseLocations;vm.runInContext('const COURSE_AU_STATES = ["ACT","NSW","NT","QLD","SA","TAS","VIC","WA"];',ctx);
+for(const name of ['cleanCourseLocation','courseCountryList','canonicalCourseCountry','addCourseCountry','courseLocationMatches','courseLocationIssues','courseRegionList','courseRegionField','bindCourseRegion','bindCourseProvince','courseLocationFields','courseStateField','eventDays','competitionDays','competitionIsOn','courseDistanceUnit','courseDistanceAbbrev','courseHoleDistance','courseInputDistance','recordCourseDistances','courseDistanceTotal','cloneCourseCard','ensureTeeScorecards','courseScorecard','validateCourseScorecard','courseDetail','scoreEntryControls','scoreEntriesMismatch'])vm.runInContext(extract(name),ctx);
 ctx.scoreEntered=value=>value!==''&&value!=null;
 let card={};ctx.recordCourseDistances(card,[300,400,150,'',0], 'yards','yards');assert.deepEqual(card.metres,[274,366,137,'','']);assert.deepEqual(card.yards,[300,400,150,'','']);assert.equal(ctx.courseHoleDistance(card,0),300);assert.equal(ctx.courseDistanceAbbrev(card),'yd');
 ctx.recordCourseDistances(card,card.yards,'yards','metres');assert.equal(ctx.courseHoleDistance(card,0),274);assert.equal(ctx.courseInputDistance(card,0),300);assert.equal(card.distanceUnit,'metres');
@@ -86,43 +84,43 @@ for(const day of [1,2,3])for(const section of ['official','self']){
  if(day===2){assert.match(html,/Putts/);assert(!html.includes('noPutting'));assert.match(html,/PICK-UP RECORDED/)}else{assert(!html.includes('Putts'));assert.match(html,/noPutting/);assert.match(html,/✓ PICK-UP \(P\)/);assert.equal((html.match(/data-pickup=/g)||[]).length,1)}
 }
 ctx.store.event.competitions=[];assert.equal(ctx.competitionIsOn('teamPutts',2),false);
-ctx.grossScoresAgree=(day,playerId,hole,left,right)=>String(left).toUpperCase()===String(right).toUpperCase();
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:5},false),'mismatch');
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},false),'complete');
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4,putts:2},{gross:4,putts:3},true),'mismatch');
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:5},true),'mismatch');
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:4},{gross:4},true),'waiting');
-assert.equal(ctx.compareHoleEntries(1,'p1',1,{gross:'P'},{gross:'p'},false),'complete');
+assert(ctx.scoreEntriesMismatch({gross:4},{gross:5},false));assert(!ctx.scoreEntriesMismatch({gross:4,putts:2},{gross:4,putts:3},false));assert(ctx.scoreEntriesMismatch({gross:4,putts:2},{gross:4,putts:3},true));assert(!ctx.scoreEntriesMismatch({gross:4},{gross:5},true));assert(!ctx.scoreEntriesMismatch({gross:'P'},{gross:'p'},false));
 assert.match(source,/courseDistanceUnit\(v\)\.toUpperCase\(\)/);assert(!source.includes('<small>METRES</small>'));
 console.log('Passed: day-specific putting/pickup layout, stroke-only mismatches, legacy metre cards, retained yards, rounded conversion, editor totals/save/reopen, repeated-save stability, new tee/copy metadata and phone/NTP unit labels.');
 
-// An incomplete device draft must not displace a more complete accepted card.
-const acceptedBeforeDraft=plain(ctx.store.courses[0]);
-const acceptedId=acceptedBeforeDraft.id;
-ctx.courseDetail(acceptedId,'middle');
-node('#scMet0').value='';
+// Partial draft recovery and completed master isolation, using the actual editor handlers.
+const masterBefore=plain(ctx.store.courses[0]);
+const draftId=masterBefore.id;
+ctx.courseDetail(draftId,'middle');
+node('#scMet0').value='';node('#scIdx1').value='';node('#mcnotes').value='Resume after my break';
 node('#modalContent').oninput();
-assert.equal(JSON.parse(localStorage.getItem('awayGolfCourseDraft:'+acceptedId)).course.teeScorecards.middle.metres[0],'');
-node('#closeModal').onclick();
-ctx.courseDetail(acceptedId,'middle');
-assert.equal(node('#scMet0').value,String(ctx.courseInputDistance(acceptedBeforeDraft.teeScorecards.middle,0)));
-assert.equal(localStorage.getItem('awayGolfCourseDraft:'+acceptedId),null);
-assert.deepEqual(plain(ctx.store.courses[0]),acceptedBeforeDraft);
-console.log('Passed: incomplete device drafts cannot replace the complete accepted course card.');
+assert.deepEqual(plain(ctx.store.courses[0]),masterBefore,'autosave must not modify accepted master');
+let partial=JSON.parse(localStorage.getItem('awayGolfCourseDraft:'+draftId));
+assert.equal(partial.course.teeScorecards.middle.metres[0],'');
+assert.equal(partial.course.teeScorecards.middle.index[1],'');
+node('#closeModal').onclick();ctx.courseDetail(draftId,'middle');
+assert.equal(node('#scMet0').value,'');assert.equal(node('#scIdx1').value,'');assert.equal(node('#mcnotes').value,'Resume after my break');
+ctx.lastAlert=undefined;node('#saveCourseModal').onclick();assert.match(ctx.lastAlert,/cannot be saved/);
+assert.deepEqual(plain(ctx.store.courses[0]),masterBefore,'invalid completion must not replace master');
+const realSet=localStorage.setItem;localStorage.setItem=()=>{throw Error('Storage full');};
+node('#mcnotes').value='Unsaved after storage failure';node('#saveCourseDraft').onclick();
+assert.match(node('#courseDraftStatus').textContent,/could not be saved/);localStorage.setItem=realSet;
+node('#scMet0').value=String(ctx.courseInputDistance(masterBefore.teeScorecards.middle,0));node('#scIdx1').value=masterBefore.teeScorecards.middle.index[1];
+ctx.lastAlert=undefined;node('#saveCourseModal').onclick();assert.equal(ctx.lastAlert,undefined);assert.equal(localStorage.getItem('awayGolfCourseDraft:'+draftId),null);
+assert.equal(ctx.store.courses[0].notes,'Unsaved after storage failure');
+console.log('Passed: incomplete autosave, close/reopen recovery, accepted master isolation, validation, storage failure reporting, completed save clears draft.');
 
-// A complete hidden Red card must not cause the two-tee choice to reset to three.
-const limitedCourse={id:'tee-count-test',name:'Tee Count Test',teePositionCount:3,activeScorecardTee:'front',teeDetails:{back:{colour:'Blue'},middle:{colour:'White'},front:{colour:'Red'}},teeScorecards:Object.fromEntries(['back','middle','front'].map((tee,i)=>[tee,{tee,distanceUnit:'metres',distanceInputUnit:'metres',par:Array(18).fill(4),index:Array.from({length:18},(_,n)=>String(n+1)),metres:Array(18).fill(400-i*10)}]))};
-limitedCourse.womenTeeData=ctx.GolfCourseCategories.copyMen(limitedCourse).womenTeeData;limitedCourse.womenTeeData.needsReview=false;ctx.store.courses=[limitedCourse];
-const savedRed=plain(limitedCourse.teeScorecards.front);
-ctx.courseDetail(limitedCourse.id,'front');
-node('#courseTeePositionCount').value='2';node('#courseTeePositionCount').onchange({target:node('#courseTeePositionCount')});
-assert.equal(node('#courseTeePositionCount').value,'2');
-assert.deepEqual(node('#scorecardTeeSelect').options.map(o=>o.value),['back','middle']);
-assert.deepEqual(plain(JSON.parse(localStorage.getItem('awayGolfCourseDraft:'+limitedCourse.id)).course.teeScorecards.front),savedRed);
-node('#saveCourseModal').onclick();ctx.courseDetail(limitedCourse.id);
-assert.equal(node('#courseTeePositionCount').value,'2');
-assert.deepEqual(ctx.GolfCourseCategories.positions(ctx.store.courses[0]),['back','middle']);assert.equal(ctx.GolfCourseCategories.positions(ctx.store.courses[0].womenTeeData).length,3);
-node('#courseTeePositionCount').value='3';node('#courseTeePositionCount').onchange({target:node('#courseTeePositionCount')});
-assert.equal(node('#courseTeePositionCount').value,'3');assert(node('#scorecardTeeSelect').options.some(o=>o.value==='front'));
-assert.deepEqual(plain(JSON.parse(localStorage.getItem('awayGolfCourseDraft:'+limitedCourse.id)).course.teeScorecards.front),savedRed);
-console.log('Passed: three-to-two tee selection, draft reopen, completed save/reopen, Red hidden from selection, and three-tee restoration without changing the saved Red card.');
+// A completed active tee must not publish another unfinished tee from its draft.
+const completedMaster=plain(ctx.store.courses[0]);ctx.courseDetail(draftId,'front');node('#scMet0').value='';node('#saveCourseDraft').onclick();
+let teeSelect=node('#scorecardTeeSelect');teeSelect.value='middle';teeSelect.onchange({target:teeSelect});ctx.lastAlert=undefined;node('#saveCourseModal').onclick();
+assert.match(ctx.lastAlert,/Yellow.*distance/);assert.deepEqual(plain(ctx.store.courses[0]),completedMaster);
+assert.equal(JSON.parse(localStorage.getItem('awayGolfCourseDraft:'+draftId)).course.teeScorecards.front.metres[0],'');
+console.log('Passed: completion checks every entered tee and retains unfinished tee drafts.');
+
+vm.runInContext(extract('discardCourseDraftBeforeCloud'),ctx);
+assert(ctx.discardCourseDraftBeforeCloud(draftId));assert.equal(localStorage.getItem('awayGolfCourseDraft:'+draftId),null);
+assert.equal(ctx.store.replacedCourseDrafts,undefined);
+ctx.courseDetail(draftId,'front');assert.equal(node('#scMet0').value,String(ctx.courseInputDistance(ctx.store.courses[0].teeScorecards.front,0)));
+node('#scMet0').value='';node('#saveCourseDraft').onclick();
+assert(ctx.discardCourseDraftBeforeCloud(draftId));assert.equal(localStorage.getItem('awayGolfCourseDraft:'+draftId),null);
+console.log('Passed: selecting a cloud copy removes the rejected device draft without retaining another selectable card.');

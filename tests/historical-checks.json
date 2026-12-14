@@ -1,0 +1,34 @@
+{
+  "version-15-86-18-regression.mjs": {
+    "reason": "One-off Ridge recovery was replaced by the Federal/Ridge baseline installer.",
+    "replacement": "version-15-92-5-history-baseline-regression.mjs"
+  },
+  "workspace-identity-regression.mjs": {
+    "reason": "Automatic consolidation by cloud ID or identical contents was deliberately removed to protect separate saved plans.",
+    "replacement": "workspace-persistence.cjs"
+  },
+  "workspace-journal-regression.mjs": {
+    "reason": "Whole-workspace restoration by record count was replaced by identity-based merging that preserves newer plans.",
+    "replacement": "workspace-persistence.cjs"
+  },
+  "asquith-official-card.mjs": {
+    "reason": "Course cards moved from static app seeds to the authoritative cloud master course database.",
+    "replacement": "away-owned-course-master.mjs"
+  },
+  "bathurst-official-card.mjs": {
+    "reason": "Course cards moved from static app seeds to the authoritative cloud master course database.",
+    "replacement": "away-owned-course-master.mjs"
+  },
+  "bayview-official-card.mjs": {
+    "reason": "Course cards moved from static app seeds to the authoritative cloud master course database.",
+    "replacement": "away-owned-course-master.mjs"
+  },
+  "long-reef-official-card.mjs": {
+    "reason": "Course cards moved from static app seeds to the authoritative cloud master course database.",
+    "replacement": "away-owned-course-master.mjs"
+  },
+  "putting-distance-units.cjs": {
+    "reason": "The legacy new-tee blank-distance assertion was replaced by active-position validation and the current copy controls.",
+    "replacement": "course-hidden-tee-validation.mjs"
+  }
+}

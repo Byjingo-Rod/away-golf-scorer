@@ -18,8 +18,43 @@ assert.equal(draws,1);assert.equal(scope.W.event.loadedPlayerLists[0].name,'Test
 assert.equal(scope.loadedPlayerListInfo(scope.W.event,scope.W.invites).label,'Loaded player list');assert.equal(scope.saveWizardDraft(),true);assert.equal(scope.store.event.loadedPlayerLists[0].name,list.name);scope.W.event.loadedPlayerLists[0].name='Uncommitted rename';assert.equal(scope.store.event.loadedPlayerLists[0].name,list.name,'saved list labels are independent of unsaved edits');
 assert.equal(scope.loadedPlayerListInfo({},new Map(ids.map(id=>[id,'accepted']))).label,'Matching player list');assert.equal(scope.loadedPlayerListInfo({},new Map([['melan','accepted']])).names.length,0);
 scope.store.playerLists.push({...list,id:'other',name:'Other identical list'});assert.equal(scope.loadedPlayerListInfo({},new Map(ids.map(id=>[id,'accepted']))).names.length,0,'ambiguous legacy groups are not guessed');
-const marker='    $("#handicapPlayerOrder").onchange = ';const a=app.indexOf(marker),b=app.indexOf('    gesBindProposedHandicaps(day);',a);assert(a>=0&&b>a);
-fields['#handicapPlayerOrder']={};scope.gaInputs=[{value:'4.0'}];scope.inputs=[{value:'3'}];scope.storeGaValue=()=>gaStored++;scope.storeValue=(_,manual)=>{assert.equal(manual,false);teeStored++;};scope.openWizardHandicapEntry=()=>reopened++;scope.day=1;
+const marker='    $("#handicapPlayerOrder").onchange = ';const a=app.indexOf(marker),b=app.indexOf('    const deemedInputs=',a);assert(a>=0&&b>a);
+fields['#handicapPlayerOrder']={focus:options=>assert.equal(options.preventScroll,true)};
+fields['#wizardGaHandicaps']={open:true};
+scope.recalculateChangedGa=()=>{};
+scope.gaInputs=[{value:'4.0'}];scope.inputs=[{value:'3'}];scope.storeGaValue=()=>gaStored++;scope.storeValue=(_,manual)=>{assert.equal(manual,false);teeStored++;};scope.openWizardHandicapEntry=(day,options)=>{assert.equal(day,1);assert.deepEqual(plain(options),{focusFirst:false,gaOpen:fields['#wizardGaHandicaps'].open});reopened++;};scope.day=1;
 vm.runInContext(app.slice(a,b),scope);fields['#handicapPlayerOrder'].onchange({target:{value:'first'}});assert.equal(gaStored,1);assert.equal(teeStored,1);assert.equal(reopened,1);assert.equal(scope.W.handicapPlayerOrder,'first');
+fields['#wizardGaHandicaps'].open=false;
+fields['#handicapPlayerOrder'].onchange({target:{value:'selected'}});
+assert.equal(scope.W.handicapPlayerOrder,'selected');
+assert.equal(reopened,2);
+
+const firstRender=app.indexOf('  function openWizardHandicapEntry(');
+const bindingStart=app.indexOf('    const bulkCategoryButton',firstRender);
+const renderSource=app.slice(firstRender,bindingStart)+'}';
+Object.assign(scope,{
+  course:()=>({name:'Mollymook GC'}),
+  wizardPlanningPlayers:day=>day===1?ids:['lomas','ward','melan'],
+  ensureEventTeePlanning(){},ensureEventGaHandicaps(){},
+  enabledEventTeesForCategory:()=>['middle'],
+  teeMarkerColour:()=> 'White',teamPlayerIdentityHtml:p=>p.name,esc:String,
+  eventGaCategory:()=> 'men',eventGaHandicap:()=>'',teeHandicapsFor:()=>({}),
+  handicapMagnitude:()=>'',deferredStrokeHandicaps:()=>true,wizardSexButton:()=> '',
+  deemedHandicapRows:()=>'',australianDate:()=> '',
+});
+scope.W.event={course1:'mollymook',course2:'mollymook',days:1,teeHandicaps:{day1:{}},teeHandicapSources:{day1:{middle:{}},day2:{middle:{}}}};
+vm.runInContext(renderSource,scope);
+scope.openWizardHandicapEntry(1,{gaOpen:true});
+let markup=fields['#modalContent'].innerHTML;
+assert.match(markup,/class="dailyHcpHeading">Handicaps — Mollymook GC · Men/);
+assert.match(markup,/id="wizardGaHandicaps" class="eventGaEntry" open/);
+assert(markup.indexOf('id="handicapPlayerOrder"') < markup.indexOf('id="wizardGaHandicaps"'));
+scope.W.event.days=2;
+scope.openWizardHandicapEntry(2);
+markup=fields['#modalContent'].innerHTML;
+assert.match(markup,/class="dailyHcpHeading">Day 2 Handicaps — Mollymook GC · Men/);
+const gaList=[...markup.matchAll(/data-eventga="([^"]+)"/g)].map(m=>m[1]);
+const teeList=[...markup.matchAll(/data-teequickhcp="middle\|([^"]+)"/g)].map(m=>m[1]);
+assert.deepEqual(teeList,gaList.filter(id=>id!=='reece'));
 assert(app.includes('playerSelectionHeader'));assert(app.includes('loadedPlayerListBadge'));assert(app.includes('$("#availablePlayerList").value = loadedList.id;'));
 console.log('Player setup passed: surname/first-name/selection display order, unchanged invitation identities, GA/tee edits retained on sorting, persisted loaded-list labels, honest legacy matches and dd/mm/yy dates.');

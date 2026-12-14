@@ -1,0 +1,9 @@
+{
+  "source_project": "qlxcpsbyfhgatujrqxkd",
+  "source_release": "15.97.04",
+  "source_commit": "98b3c10",
+  "function": "course-master",
+  "version": 2,
+  "sha256": "3368811b77f4c3bd41342289739348e3d3256864d060b4b868892720ed1cb7f2",
+  "purpose": "Pinned external service source for isolated contract tests; not a GES deployment."
+}

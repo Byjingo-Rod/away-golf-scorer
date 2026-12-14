@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {readBoundedText} from '../supabase/functions/_shared/bounded-body.ts';
+const make=(chunks,headers={})=>{let cancelled=false;return {request:new Request('https://edge.test',{method:'POST',headers,duplex:'half',body:new ReadableStream({start(controller){for(const chunk of chunks)controller.enqueue(chunk);},cancel(){cancelled=true;}})}),cancelled:()=>cancelled};};
+const encoder=new TextEncoder();
+let f=make([encoder.encode('abc'),encoder.encode('def')]);assert((await readBoundedText(f.request,5)).tooLarge);assert(f.cancelled());
+f=make([encoder.encode('abc')],{'Content-Length':'999'});assert((await readBoundedText(f.request,5)).tooLarge);
+let index=0,bytes=encoder.encode('Golf ⛳');
+const request=new Request('https://edge.test',{method:'POST',duplex:'half',body:new ReadableStream({pull(controller){if(index===bytes.length)controller.close();else controller.enqueue(bytes.slice(index,index+++1));}})});
+assert.deepEqual(await readBoundedText(request,bytes.length),{tooLarge:false,text:'Golf ⛳'});
+console.log('Edge body limits reject oversized declared/chunked requests before buffering and decode split UTF-8 correctly.');

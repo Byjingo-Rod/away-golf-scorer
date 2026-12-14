@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import fs from "node:fs";
 import assert from "node:assert/strict";
 
@@ -6,6 +7,8 @@ const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const sw = fs.readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 
+assertCurrentRelease('html', html);
+assertCurrentRelease('worker', sw);
 assert.match(app, /Printable NTP Cards/);
 assert.match(app, /printableNtpCards\.map/);
 assert.match(app, /id="printNtpCards"/);

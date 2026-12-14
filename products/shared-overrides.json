@@ -1,0 +1,100 @@
+{
+  "sourceRelease": "Away 15.97.04",
+  "sourceCommit": "98b3c10",
+  "reason": "Stages 2\u20134 selected acceptance, sign-off and archive/recovery ports from Away 15.97.04; GES-specific account and seven-day adapters retained; shared GA Balanced and Away 15.97.05 profile/Scratch fixes for 15.97.06 / 0.4.87; event-day layout overlays shared with Away 15.97.07, Event Scorer 0.4.88; shared GA alphabetical order, persistent loaded player-list labels and Australian dd/mm/yy display aligned with Away 15.97.10; awarded-results finish and annual Single Stableford retention for 0.5.07; privacy, immutable course identity, bounded cloud transport and release cache isolation for 0.5.10; compact final history, verified Stableford retention, legacy outcome preservation and persisted annual awards for 0.5.13; preserves the 0.5.12 launch repair; 2026-11-13 reviewed release parity and unpublished DEMO isolation audit corrections; current shared Away fixes through 15.97.45 and Scorer 0.5.54. Round cancellation and read-only score history shared by Away and Scorer. Align published stroke event entry with the separate player/spectator protocol.",
+  "functions": [
+    "finalScoreEntry",
+    "finalScoreComplete",
+    "roundUploadAccepted",
+    "uploadEnteredScorecard",
+    "renderPendingEnteredScorecard",
+    "flushCloudRound",
+    "firstDayScoreEntry",
+    "groupHasScoreEntries",
+    "roundFinalisedFor",
+    "ambroseTeamAccepted",
+    "grossScoresAgree",
+    "scorecardVerificationRows",
+    "markedScorecardVerification",
+    "renderRoundVerification",
+    "renderAmbroseScoring",
+    "renderAmbroseCompleted",
+    "scoreEntriesMismatch",
+    "renderHoleScoring",
+    "renderFullCardPlayerEntry",
+    "renderFinalScoreEntry",
+    "safeCloudBundle",
+    "renderPlayerExperienceAfterCloudRefresh",
+    "applyRemoteCloud",
+    "renderPlayerExperience",
+    "confirmResultsAndCloseEvent",
+    "recordCompletedEventHistory",
+    "reconfirmArchivedResults",
+    "retirePhoneFromArchivedEvent",
+    "archiveCompletedEvent",
+    "assertArchiveReady",
+    "reviewSafeCloudConflicts",
+    "refreshArchivedReview",
+    "handicapDisplayOrder",
+    "loadedPlayerListInfo",
+    "australianDate",
+    "australianDateTime"
+  ],
+  "files": {
+    "app.js": {
+      "baseHash": "eaf8552a9b8e7e9b495fc7b05a8f405e3d8df83cd49b3bfe353c100599c1d7c6",
+      "sha256": "e73f61e41d4f97748a50328f9402604a8ec05c5cc11dd252dbf41f193c94b36f",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations.; reconciled with saved release 207; PT409 save recovery added for 0.5.46 where applicable.; 0.5.47 clarifies recovery inventory and hides inactive putting on completed cards.; 0.5.50 gives player preview a working Exit and preserves organiser sign-in warnings.; 0.5.51 removes confirmed deleted TEST copies on reconnect without saving stale memory.; 0.5.52 adds Scorer arranged-team paste and GA labels with guarded existing team actions. Event roster checks require distinct player display names. Add the organiser-only Stroke Play invitation review and send controls. Add event organiser contact information and invitation sender selection. Scorer 0.5.89 through 0.5.92 widens invitation preview spacing, makes recipient previews optional and separates Review Invitations from the bulk-send control (ff8286e, 08b4cab, 7941a93). Use the latest matching online receipt for a joined player\u2019s hole indicator. Recheck the scorecard indicators on unchanged successful refreshes and retry unapplied snapshots. Preserve the active polling connection when a player rejoins the same event. Keep confirmed Stroke Play scores visible and protected in paper entry, and require putts only on putting competition days. 0.6.77: Reviewed Rehearsal 0.6.76 engine, byte-identical in the generated 0.6.77 candidate before this metadata reconciliation. Includes corporate intake, starter registration, player withdrawal and handicap handling, Ambrose, and score recovery. 0.6.78 accepts Team-prefixed labels in saved corporate draws."
+    },
+    "safe-cloud.js": {
+      "baseHash": "aad441e261a9230c2778dc88fb9d07b8a82ffb6a5360be04bcd05cb44f96e626",
+      "sha256": "f1aae227a1d07f4eaca007b42e9a950524b7bb78558e72372b2a832e8c094db2",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations.; reconciled with saved release 207; PT409 save recovery added for 0.5.46 where applicable.; 0.5.50 gives player preview a working Exit and preserves organiser sign-in warnings. Clarify that the latest online receipt is for display only. 0.6.77: Only exits with a pending plan when a matching unblocked copy can be read back from device storage."
+    },
+    "styles.css": {
+      "baseHash": "daff0252fa9592229f8661a2ad4b950e9cba6de7ac301449fad4387a845870a9",
+      "sha256": "0ecc80bedd932895414485daad0950123ac637f8e3e14af97f27d5e282febdff",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations.; reconciled with saved release 207; PT409 save recovery added for 0.5.46 where applicable.; 0.5.47 clarifies recovery inventory and hides inactive putting on completed cards. Match Play card footer aligns tee times to the right. Add event organiser contact information and invitation sender selection. Hide the upcoming-hole summary when it has no action to show. 0.6.77: Rehearsal styles for event setup, team review, registration, and player experience."
+    },
+    "index.html": {
+      "baseHash": "3c032b0b7bc47af55980d0acab0cec586f607526fd32c773b1f4f7d8980fbac0",
+      "sha256": "e86b58b529afb77105cf84c800f5e9ebe2f9da1a1037ffdb954cc072dd698652",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations. 0.6.77: Event handicap page and teams heading from Rehearsal, with release-tagged results and draw scripts."
+    },
+    "sw.js": {
+      "baseHash": "c64695805bdc73b1e8e8e39520976786a042dde0f01cc8b9cfce28b9636c1e10",
+      "sha256": "61ed367395542c3839a60d7353db4ea236e8bfe2085448c6144306f28286b060",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations.; 0.5.49 lets release-discovery metadata bypass the offline cache."
+    },
+    "organiser-guide.js": {
+      "baseHash": "3f4c06f46ce72ffdd802c4b8b334b2d54ca4ee4a3e746b276a8141bca6a60a13",
+      "sha256": "ad04a5207d485a00aa319c9f6a250c78e07c10fb333e5ea29926a8a279afa963",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations.; 0.5.52 documents Scorer arranged-team paste and signed GA team labels. 0.6.77: Align draw review and apply instructions with the actual controls."
+    },
+    "data.js": {
+      "baseHash": "d5a90cfd67da9f67d96f48eeeff86ebaca02d791d9b3c99a188d16a2792c21f3",
+      "sha256": "6f49ca4ed8bfaf946eba3e7d6b24f9927d78c0ee24df43a59e8ef8bb35d3da6d",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations."
+    },
+    "cloud.js": {
+      "baseHash": "a444758679a4b66bda354224b99236af9f59b4e24dd404ac3f6677324175b022",
+      "sha256": "8066b9ad77488f87722ddd48935af0141f4dc74c0d77cf39080fd3090dbedd2a",
+      "reason": "Reviewed current released shared changes plus unpublished 2026-11-13 DEMO isolation audit fixes; functional parity and regression suites verify the adaptations."
+    },
+    "course-library.js": {
+      "baseHash": "0be643c0fbbb2076c32d58b216bf971920c1df13b16f68432661452d2b4d39e4",
+      "sha256": "43965350cafb34ee900ef5ed6d4f48d95f9ad70d90724b097eaa84ba3996667c",
+      "reason": "0.5.48 accepts HTTP 409 application conflicts and retains both course copies for review."
+    },
+    "player-substitution.js": {
+      "baseHash": "5b582b0e2761aa66c9529a45be184e78cb8c51d55c44e5eea57213812c3f7a1f",
+      "reason": "0.6.77: Use the substitute\u2019s tee category and update the registered handicap without retaining stale tee values.",
+      "sha256": "c6987cf773833333de00c4f932c19bc5e484b550c83a52ec524e21ab78db0f8f"
+    },
+    "course-categories.js": {
+      "baseHash": "a4ddee4e974a9b65d1e1229fdedb6e189b6aff91daecc4dc51c77d26347bfb4a",
+      "reason": "0.6.77: Prefer the saved per-round registration category when available.",
+      "sha256": "d220c5bf19059dcecd96eb992a242024b5f9ac2e3fbbd9c095860823fc4725ee"
+    }
+  }
+}

@@ -41,6 +41,11 @@ assert.ok(
   !source.includes("official.complete && (organiserAccepted || selfEntered === 0)"),
   "missing checking cards must not be treated as complete",
 );
+assert.match(
+  source,
+  /function roundFinalisedFor[\s\S]*?return roundUploadAccepted\(day, id\)/,
+  "player completion requires its exact accepted receipt",
+);
 assert.match(source, /The event cannot be closed until the latest online scorecards/);
 assert.match(source, /UNCONFIRMED HOLES/);
 assert.match(

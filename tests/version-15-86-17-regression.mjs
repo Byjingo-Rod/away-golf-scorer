@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
@@ -5,15 +6,17 @@ const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const sw = fs.readFileSync(new URL("../sw.js", import.meta.url), "utf8");
 
+assertCurrentRelease('html', html);
+assertCurrentRelease('worker', sw);
 assert.match(
   app,
-  /function enabledEventTeesForCategory\(event = store\.event, day = 1, category = "men"\)[\s\S]*?enabledTeesByDayCategory/,
+  /function enabledEventTeesForCategory\(event = store\.event, day = 1, category = "men"\)[\s\S]*?event\.enabledTeesByDayCategory\?\.\[key\]\?\.\[category\]/,
   "enabled tees must be read separately for each day/course",
 );
 assert.match(
   app,
-  /W\.event\.enabledTeesByDayCategory\[key\]\[activeCategory\]=selected/,
-  "the third-tee switch must update only the handicap page currently open",
+  /event\.enabledTeesByDay\["day" \+ d\]/,
+  "third-tee scope must apply per selected day; tested functionally in event-ntp-front-tees",
 );
 assert.match(
   app,
@@ -22,7 +25,7 @@ assert.match(
 );
 assert.match(
   app,
-  /Object\.assign\(store\.event,accepted\);[\s\S]*?recordCompletedEventHistory\(store\.event(?:,[^)]*)?\)/,
+  /Object\.assign\(store\.event,accepted\)[\s\S]*?recordCompletedEventHistory\(store\.event,!pending\.historyWasRecorded\)/,
   "confirming final results must record the event history",
 );
 assert.match(
@@ -33,7 +36,7 @@ assert.match(
 assert.match(
   app,
   /hasPlayedScore[\s\S]*?scoreEntered\(entry\?\.official\?\.gross\)/,
-  "a played event must be backfilled even if its final prize confirmation was not pressed",
+  "legacy played-event detection remains available for the original history baseline",
 );
 
 console.log("Version 15.86.17 regression checks passed.");

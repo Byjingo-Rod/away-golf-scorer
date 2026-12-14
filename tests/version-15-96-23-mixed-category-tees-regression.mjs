@@ -4,9 +4,10 @@ import fs from 'node:fs';
 const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
 
+assert(html.includes('Version '+html.match(/name="app-version" content="([^"]+)/)[1]));
 assert.match(app,/const EVENT_TEES = \["back", "middle", "front", "tee4", "tee5"\]/);
 assert.match(app,/function enabledEventTeesForCategory/);
-assert.match(app,/Choose .*tee positions \(Max 3\)/);
+assert.match(app,/Choose no more than three tee positions/);
 assert.match(app,/Calculate Hcps/);
 assert.match(app,/Save \$\{activeCategory==="women"\?"Women's":"Men's"\} Hcps/);
 assert.match(app,/teeSelectionByCategory/);

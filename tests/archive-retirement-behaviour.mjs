@@ -1,5 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
-const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8'),safe=fs.readFileSync(new URL('../safe-cloud.js',import.meta.url),'utf8');
+const app=fs.readFileSync(process.argv[2]||new URL('../app.js',import.meta.url),'utf8'),safe=fs.readFileSync(new URL('../safe-cloud.js',import.meta.url),'utf8');
 function extract(name){const start=app.search(new RegExp('  (?:async )?function '+name+'\\('));assert(start>=0);const end=app.slice(start+3).search(/\n  (?:async )?function /);return app.slice(start,start+3+end);}
 const noop=()=>{};
 async function phone({pending=true,durable=true}={}){

@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#164c83"><title>Golf Event Scorer — Customers & organisers</title><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="stylesheet" href="groups.css"></head><body>
+<header><img src="icons/icon-192.png" alt=""><div><h1>Golf Event Scorer</h1><p id="pageTitle">Players &amp; organisers</p></div><img class="ges-header-mascot" src="away-golf-mascot-mini.png" alt="Golf Event Scorer blue golfer mascot"></header>
+<main>
+<nav class="account-navigation" aria-label="App access"><a href="player.html">Join an event</a><a href="guest.html">Guest Organiser</a><a id="accountAccessLink" href="#organiserAccess">Owner / organiser sign-in</a><div id="account" hidden><p id="signedInAs"></p><button id="refresh" class="secondary">Refresh</button><button id="signOut" class="secondary">Sign out</button></div></nav>
+<p id="message" role="status" aria-live="polite">Checking organiser account connection…</p>
+<section id="activationApproved" hidden role="status" aria-live="polite"><p><span id="activationMessage">Your application to use Golf Event Scorer has been approved.</span></p><p>Please note, to use the App for scoring, your players will need to install it on their mobile phones following the guide included below.</p><a class="installation-guide-card" href="phone-installation-guide.html"><span class="installation-guide-icon" aria-hidden="true">▣</span><span><strong>Open the Phone Installation &amp; Event Joining Guide</strong><small>Share installation steps with players, print the guide or copy the ready-to-send email.</small></span><span class="installation-guide-arrow" aria-hidden="true">›</span></a><div id="approvedPlayerEntry"></div></section>
+<section id="playerJoin" aria-labelledby="playerHeading">
+  <h2 id="playerHeading">Players</h2>
+  <div id="publicPlayerEntry">
+    <details id="playerEntryMenu">
+      <summary class="planning-button player-join-button">Players click here to join or re-join an event</summary>
+      <div class="player-entry-options">
+        <h3>Join a new event</h3>
+        <div class="planning-actions">
+          <a class="planning-button" id="joinStrokePlay" href="player.html">Join Stroke Play</a>
+          <a class="planning-button" href="matchplay.html">Join Match Play</a>
+        </div>
+        <p>Enter the event code supplied by your organiser. No email sign-in is needed.</p>
+        <div id="savedPlayerEvents" hidden>
+          <h3>Re-join a saved event</h3>
+          <div class="planning-actions" id="savedPlayerEventLinks"></div>
+        </div>
+      </div>
+    </details>
+  </div>
+</section>
+<section id="organiserHome" hidden>
+  <div class="planning-heading">
+    <h2>Event Planning</h2>
+    <a class="planning-button" href="organiser-guide.html">Organiser Instructions</a>
+  </div>
+  <div class="planning-actions">
+    <a id="openPlanner" class="planning-button" href="#eventScoringFormat">Create a new event plan</a>
+    <button id="openEventDrafts" type="button" aria-expanded="false" aria-controls="eventDrafts">Modify an existing event plan</button>
+  </div>
+  <section id="eventDrafts" aria-labelledby="eventDraftsHeading" hidden>
+    <h3 id="eventDraftsHeading" tabindex="-1">Unpublished event plans</h3>
+    <div id="eventDraftList"></div>
+  </section>
+</section>
+<section id="ownerAlerts" hidden aria-label="Owner notifications"><button id="ownerRequestCount" type="button" aria-live="polite">Requests awaiting review: checking…</button><div class="owner-alert-actions"><button id="enableOwnerNotifications" type="button">Enable notifications on this device</button><button id="testOwnerNotifications" type="button" hidden>Send a test alert</button><button id="disableOwnerNotifications" type="button" class="secondary" hidden>Turn off alerts on this device</button></div><p id="ownerNotificationStatus" role="status"></p></section>
+<section id="customerEngagement" hidden aria-labelledby="engagementHeading"><h2 id="engagementHeading">Customer Engagement Tools</h2><div id="pendingRequests" hidden><h3>Awaiting your approval</h3><p>Click Review Request to confirm Courses requested are available and golfer numbers can be accommodated. Use Refresh at your sign-in email to check for new submissions.</p><div id="pendingRequestList"></div></div><div class="engagement-columns"><div class="engagement-new"><h3>General App Address for access to a Published Event</h3><div class="engagement-link-row"><a id="customerAppLink" href="https://app.golfeventscorer.com">https://app.golfeventscorer.com</a><button id="copyCustomerLink" type="button" aria-label="Copy Golf Event Scorer app link"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 9V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h4"/></svg> Copy</button></div><p id="copyLinkStatus" role="status" aria-live="polite"></p><h3>To invite a new customer, prepare a personal invitation below.</h3><button id="inviteCustomerButton" type="button" aria-expanded="false">Prepare a personal invitation</button><form id="inviteCustomer" hidden><label>Customer email address<input id="inviteEmail" type="email" autocomplete="email" required></label><label>Customer Organiser’s Name<input id="inviteOrganiserName" maxlength="100" required placeholder="Enter organiser’s full name"></label><label class="check"><input id="inviteIsTest" type="checkbox"><span><b>Test invitation — do not allocate a customer number</b></span></label><p class="field-help">Choose whether the organiser completes setup or you prepare ready-to-plan access below. Tick Test invitation for a trial. The test status stays with the customer throughout setup and approval. Normal invitations receive a customer number.</p><label>Invitation type<select id="inviteMode"><option value="setup">Ask customer to complete setup</option><option value="ready">Ready to plan — owner sets requirements</option></select></label><fieldset id="inviteReadySetup" hidden><legend>Prepare and approve access now</legend><label>Group Name<input id="inviteGroupName" maxlength="120"></label><label>Number of golfers in the group<input id="inviteGolferCount" type="number" min="1" max="10000" step="1"></label><p>Choose the confirmed courses below. The customer can sign in and start planning without submitting a setup request. Players can be added later.</p><div id="inviteCourseOptions" class="invite-course-options"></div><p id="inviteCourseCount" role="status"></p></fieldset><h3>Prepare invitation email</h3><p>A secure sign-in link and setup instructions will be prepared. Create the secure link, then choose an email action below.</p><button id="createInvitationLink">Create secure invitation link</button></form><div id="invitationReady" hidden><h3>Choose how to use the invitation email</h3><div class="invitation-actions"><div class="invitation-method"><button id="copyInvitation" type="button">Copy formatted invitation</button><p>Paste into a new message in Gmail, Yahoo Mail or any email editor that supports rich text.</p></div><div class="invitation-method"><a id="openInvitationEmail" class="planning-button">Open invitation email</a><p>Opens a new message in your default email app. Paste the copied invitation into the message body.</p></div><div class="invitation-method"><button id="downloadInvitation" type="button">Download formatted email draft</button><p>Open the downloaded .eml file in a compatible email app. The formatting and links are already included.</p></div></div><p id="invitationStatus" role="status"></p><details><summary>View invitation email</summary><div id="invitationText"></div></details></div></div><div id="helpInbox" class="engagement-help" hidden><h3 id="helpInboxHeading">To assist an existing customer:</h3><a class="planning-button" href="help.html">Open help requests</a><p>Open a request to inspect the saved plan and help with that event.</p><div id="helpRequestList"></div></div></div></section>
+<div id="organiserAccess" class="organiser-divider">Owner &amp; organiser access</div>
+<details id="organiserAccountDetails" hidden>
+  <summary>Organiser Account details</summary>
+  <div id="organiserGroupDetails"></div>
+  <div class="organiser-request-options">
+    <details id="playerLimitRequest" hidden>
+      <summary>Request a different player limit</summary>
+      <div id="approvedCapacityFields"></div>
+      <a id="reviewCapacityRequest" href="#setupSubmitButton" hidden>Review and submit request</a>
+    </details>
+    <details id="additionalCourseRequest" hidden>
+      <summary>Request additional course(s)</summary>
+      <label>Course to request
+        <select id="additionalCourseChoice"></select>
+      </label>
+      <button id="addRequestedCourse" type="button" class="secondary">Add course</button>
+      <ul id="additionalCourseList" hidden></ul>
+      <button id="submitAdditionalCourses" type="submit" form="submitSetup" hidden>Submit for course approval</button>
+      <p id="additionalCourseStatus" role="status" hidden></p>
+    </details>
+  </div>
+  <div id="approvedSetupRecovery"></div>
+</details>
+
+<section id="login" hidden><h2>Owner &amp; organiser sign-in</h2><p>Sign in with your email address. Owners can review requests and manage customers; organisers can access their group and plan events.</p><p id="signInGuidance">The owner needs to approve your organiser access before you can commence your Event setup.</p><form id="signIn"><label>Email address<input id="email" type="email" autocomplete="email" required></label><button>Request a sign-in link</button></form></section>
+
+<div id="organiserHelpHost"></div>
+<section id="owner" hidden><h2>Customer administration</h2><p><a href="customers.html">Customer contacts, activity and past use</a></p><p><a href="retention.html">Preview temporary data cleanup and recovery</a></p><p><a href="courses.html">Course List &amp; Accepted Details</a></p><p>Create a customer group, approve organisers and review setup requests.</p><button id="customersButton" type="button" aria-expanded="false" aria-controls="customerList">Golf Event Scorer Customers</button><div id="customerList" hidden></div><label>Search customers<input id="customerSearch" type="search" placeholder="Customer No or Group Name"></label><form id="createGroup"><div class="customer-fields"><label>Customer No<input id="newCustomerNo" readonly value="Automatic" aria-label="Customer number assigned automatically"></label><label>Group Name<input id="groupName" maxlength="120" required placeholder="Enter customer group name"></label></div><p class="field-help">Group Names containing TEST are excluded from numbering.</p><button>Create customer group</button></form></section>
+<section id="groups" hidden><h2 id="groupHeading">Your group</h2><div class="customer-fields"><label>Customer No<input id="selectedCustomerNo" readonly></label><label>Group Name<select id="groupSelect"></select></label></div><div class="approval-status-line"><p id="groupStatus" class="badge"></p>
+<a id="customerContactLink" class="planning-button" href="customers.html">Customer contacts &amp; event-use history</a>
+<div id="planningLimits" class="planning-limits" hidden>
+  <strong>Planning limits</strong>
+  <span id="planningPlayers"></span>
+  <span id="planningCourses"></span>
+</div><a id="joiningRequestNotice" href="#review" hidden>Confirm Player Numbers and Selected Course(s) below then approve the Joining Request</a></div></section>
+<section id="approvals" hidden><h2>Organisers for this customer</h2><p><a href="roster.html">Open online Group Players for an activated customer</a></p><form id="renameGroup"><label>Group Name<input id="customerName" maxlength="120" required></label><p class="field-help">This is the customer’s golf group name, shared by its organisers, players and events. Changing it does not rename any event. Event names are set separately in the planner.</p><button>Save Group Name</button></form><details><summary>Add another organiser to this customer</summary><form id="approve"><label>Organiser’s verified email<input id="organiserEmail" type="email" required></label><button>Approve organiser access</button></form><p>Organisers must sign in and verify their email first. Approval gives access to the setup form; planning starts after your final activation.</p></details><h3>Registered organisers</h3><div id="organiserList"></div><button id="toggleGroup" class="secondary"></button><div class="record-actions"><button id="archiveCustomer" class="secondary">Archive customer</button><button id="deleteCustomer" class="danger">Remove operational group data</button></div><p>Archive stops customer access and keeps records. Removing operational data removes group access, players, events and scores. The customer contact record, compact usage history and shared course cards are retained.</p></section>
+<section id="setup" hidden><h2 id="setupHeading">Group setup request</h2>
+<p id="setupIntro"></p>
+<div id="initialSetupRecovery">
+  <details id="setupRecovery">
+    <summary>Group setup recovery and backup</summary>
+    <p id="setupDraftStatus" role="status" aria-live="polite"></p>
+    <button type="button" id="restoreSetupDraft" hidden>Restore saved group setup changes</button>
+    <button type="button" id="downloadSetupDraft" class="secondary">Download group setup backup</button>
+  </details>
+</div><form id="submitSetup"><label id="setupGroupNameField">Your preferred Group Name<input id="setupGroupName" maxlength="120" required placeholder="For example: The Wonder Golfers"></label><div id="initialCapacityFields">
+  <div id="setupCapacityFields">
+    <label><span id="golferCountLabel">Number of golfers in your group</span><input id="golferCount" type="number" min="1" max="10000" step="1" required form="submitSetup" aria-describedby="countHelp"></label>
+    <p id="countHelp">This is the total number of golfers who may participate in your events from time to time—not the number playing in any particular event.</p>
+  </div>
+</div><div id="eventScoringFormat" role="group" aria-labelledby="eventScoringFormatHeading">
+  <h3 id="eventScoringFormatHeading" tabindex="-1">Choose Event Scoring Format</h3>
+  <label id="strokeIntakeChoice" hidden>Stroke event type<select id="strokeIntakeMode"><option value="">Choose stroke event type</option></select></label>
+  <div class="scoring-format-options">
+    <label id="genericHandicapChoice" hidden>Generic Hcp 18<select id="genericHandicap18"><option value="no">No</option><option value="yes">Yes</option></select></label>
+    <button type="button" class="secondary" id="chooseStrokePlay" aria-pressed="false">Stroke Play</button>
+    <button type="button" class="secondary" id="chooseMatchPlay" aria-pressed="false">Match Play</button>
+    <a id="setupOpenMatch" href="matchplay.html" class="planning-button" hidden>Construct a Match Play Event</a>
+  </div>
+</div>
+<input type="hidden" id="setupEventType" value="">
+<section id="eventStrokePlayers" class="event-intake-panel" hidden>
+  <div id="standardStrokeList">
+  <div class="stroke-list-heading">
+    <h3 id="standardStrokeHeading">Add Your Player’s List</h3>
+    <details id="knownPlayerData">
+      <summary>Known Player Data</summary>
+      <p class="field-help">Scorer uses the pasted headings when present. For data without headings, tick the columns in spreadsheet order. Use Full Name for one player per row or Player 1–4 for one team per row. For a vertical team list, enter Team Number and Company on the first player’s row.</p>
+      <div class="planning-actions">
+        <label class="check"><input type="checkbox" value="sex"><span aria-hidden="true">-</span>Sex</label>
+        <label class="check"><input type="checkbox" value="firstName"><span aria-hidden="true">-</span>First Name</label>
+        <label class="check"><input type="checkbox" value="lastName"><span aria-hidden="true">-</span>Last Name</label>
+        <label class="check"><input type="checkbox" value="name"><span aria-hidden="true">-</span>Full Name</label>
+        <label class="check"><input type="checkbox" value="player1"><span aria-hidden="true">-</span>Player 1</label>
+        <label class="check"><input type="checkbox" value="player2"><span aria-hidden="true">-</span>Player 2</label>
+        <label class="check"><input type="checkbox" value="player3"><span aria-hidden="true">-</span>Player 3</label>
+        <label class="check"><input type="checkbox" value="player4"><span aria-hidden="true">-</span>Player 4</label>
+        <label class="check"><input type="checkbox" value="ga"><span aria-hidden="true">-</span>GA</label>
+        <label class="check"><input type="checkbox" value="handicap"><span aria-hidden="true">-</span>Stated Hcp</label>
+        <label class="check"><input type="checkbox" value="email"><span aria-hidden="true">-</span>Email</label>
+        <label class="check"><input type="checkbox" value="registration"><span aria-hidden="true">-</span>GolfLink Number</label>
+        <label class="check"><input type="checkbox" value="teamNumber"><span aria-hidden="true">-</span>Team Number</label>
+        <label class="check"><input type="checkbox" value="company"><span aria-hidden="true">-</span>Company</label>
+        <label class="check"><input type="checkbox" value="hole"><span aria-hidden="true">-</span>Starting hole</label>
+        <label class="check"><input type="checkbox" value="division"><span aria-hidden="true">-</span>Division</label>
+        <label class="check"><input type="checkbox" value="team"><span aria-hidden="true">-</span>Team name</label>
+        <label class="check"><input type="checkbox" value="other"><span aria-hidden="true">-</span>Other</label>
+      </div>
+    </details>
+  </div>
+  <label>Paste rows from Excel<textarea rows="4" placeholder="Full Name"></textarea></label>
+  <div class="planning-actions">
+    <button type="button" data-import-players>Add pasted players</button>
+    <button type="button" id="jumpToPlayerSave" aria-controls="playerSaveOptions" hidden>Save List</button>
+  </div>
+  <div class="event-player-sheet" tabindex="0" role="region" aria-label="Stroke Play player list">
+    <table><thead><tr><th scope="col">Sex</th><th scope="col">Full Name</th><th scope="col">GA</th><th scope="col">Stated Hcp</th><th scope="col">Email</th><th scope="col">Actions</th></tr></thead><tbody></tbody></table>
+  </div>
+  <div class="planning-actions">
+    <button type="button" class="secondary" data-add-player>Add player</button>
+    <button type="button" class="secondary" id="clearEventPlayers">Clear Player’s List</button>
+    <button type="button" class="secondary" id="loadPermanentPlayers" hidden>Use Permanent Player’s Group</button>
+  </div>
+  </div>
+  <div id="playerSaveOptions" role="group" aria-label="Player list save options" tabindex="-1">
+  <p id="playerSaveStatus" class="player-save-status" role="status"></p>
+  <p class="planning-actions">
+    <span>To retain this list for ongoing events click</span>
+    <button type="button" id="saveSetupPlayers">Save to Permanent Player’s Group</button>
+  </p>
+  <div id="permanentPlayerListNameFields" hidden>
+    <label for="permanentPlayerListName">Player’s Group Name</label>
+    <input id="permanentPlayerListName" maxlength="60" placeholder="e.g. Annual corporate golf day">
+    <button type="button" id="saveNamedPlayersAndContinue">Save and Continue to Stroke Play</button>
+  </div>
+  <p class="planning-actions">
+    <span>To use this list to build a one-off Golf Event click</span>
+    <a id="setupOpenStroke" class="planning-button" href="planner.html">Save and Continue to Stroke Play</a>
+  </p>
+  </div>
+  <p><a id="openPermanentPlayers" target="_blank" rel="noopener" href="roster.html">Manage Permanent Player’s Group</a></p>
+</section>
+<fieldset id="setupStrokePlayers" class="event-intake-panel" aria-labelledby="strokeListHeading" hidden disabled>
+<div class="stroke-list-heading">
+  <h3 id="strokeListHeading">Stroke Play player list</h3>
+  <button id="toggleStrokeList" type="button" class="secondary" aria-expanded="true" aria-controls="strokeListContents">Close list</button>
+</div>
+<div id="strokeListContents">
+<p id="setupPlayersHelp">Providing the names you already have will make setting up your events easier because those players will be added to your Player List on approval. You do not need to supply names for the full number of golfers requested. You can add the remaining players later as they join your group.</p><div id="setupPlayers"></div></div></fieldset><div id="selectedCourses"></div><button type="button" id="addGolfCourses">Add Golf Courses</button><details id="coursePicker" hidden><summary>Available Course List <span id="selectionCount"></span></summary><p class="course-scroll-help">Swipe inside the blue course list to scroll. In active groups, added or removed courses are requests only and do not change access until the owner approves.</p><div class="course-search-controls"><label>Search By<select id="courseSearchBy"><option value="alphabetical">Alphabetical Order</option><option value="region">Region</option><option value="state">State</option><option value="country">Country</option></select></label><label><span id="courseSearchValueLabel">Starting letter</span><select id="courseSearchValue"><option value="__all__">All letters</option></select></label></div><p id="courseSearchResult" role="status" class="course-scroll-help"></p><div id="courseScrollRegion" tabindex="0" role="region" aria-label="Available courses — scroll to view all courses"><fieldset id="courseOptions"><legend>Available courses</legend></fieldset></div></details><details><summary>Paste a course list from Excel or an email</summary><p>Paste one course per line. Extra spreadsheet columns can contain the location. Exact name matches will be selected from the available list. Other names will be added to Request another course for owner review.</p><label>Course list to paste<textarea id="coursePaste" rows="6" placeholder="Course name&#10;Another course name"></textarea></label><button type="button" id="addPastedCourses">Add pasted courses</button><p id="coursePasteFeedback" role="status"></p></details><label>Request another course<textarea id="additionalCourses" rows="3" maxlength="2000" placeholder="Course name and location, if it is not in the list"></textarea></label><p id="setupReviewHelp">Your player list, selected courses and group size will be sent to the owner for review. Changes after activation require a new review.</p><p id="setupFeedback" role="status"></p><button id="setupSubmitButton" type="submit" aria-live="polite">Submit for final access approval</button></form></section>
+<section id="review" hidden><h2>Review customer setup</h2><p><a id="reviewCoursesLink" href="courses.html">Open course list to check or correct course details</a></p><div id="reviewSummary"></div><form id="activateGroup"><fieldset id="courseReview"><legend>Review requested courses — confirmations save individually</legend></fieldset><button>Activate event planning</button></form></section>
+
+<section id="roster" hidden><h2>Group players</h2><p><a href="roster.html">Open Group Players — add, edit, move to inactive or reactivate</a></p><ul id="playerList"></ul></section>
+<section id="events" hidden><h2>Events and archived events</h2><details id="newCustomerEvent" hidden><summary class="planning-button">Plan a New Event</summary><p><a id="startCustomerEvent" class="planning-button">Stroke Play</a> <a id="startMatchplayEvent" class="planning-button">Match Play</a></p></details><p>Archive keeps an event for later and stops its joining code. Delete permanently removes its plan, publication and scores. Group players are kept.</p><form id="createEvent" hidden><label>Event name<input id="eventName" maxlength="120" required></label><label>Date<input id="eventDate" type="date" required></label><label>Players in this event<input id="fieldSize" type="number" min="1" max="100" value="20" required></label><button>Create event draft</button></form><div id="eventList"></div></section>
+<section id="eventEditor" hidden><h2>Edit event draft</h2><form id="saveEvent"><label>Event name<input id="editName" maxlength="120" required></label><label>Date<input id="editDate" type="date" required></label><label>Players<input id="editSize" type="number" min="1" max="100" required></label><label>Planning notes<textarea id="editNotes" rows="4" maxlength="10000"></textarea></label><button>Save draft</button> <button type="button" id="cancelEdit" class="secondary">Cancel</button></form></section>
+</main><script src="install-app.js" defer></script><script src="course-categories.js"></script><script src="supabase.js"></script><script src="cloud-request.js"></script><script src="account-config.js"></script><script type="module" src="groups.mjs"></script></body></html>

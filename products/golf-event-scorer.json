@@ -1,0 +1,7 @@
+{
+  "name": "Golf Event Scorer",
+  "shortName": "Golf Events",
+  "version": "0.7.3",
+  "storagePrefix": "golfEventScorer",
+  "cloudEnabled": true
+}

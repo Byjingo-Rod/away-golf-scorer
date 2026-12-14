@@ -1,0 +1,14 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+let tick,expire,mode='hang',requests=0,updates=0;const messages=[];
+const bundle={event:{id:'example',revision:1},players:[],scores:[],spectatorCount:0};
+const scope={window:{location:{pathname:'/player.html'},GES_ACCOUNT_CONFIG:{},fetch:async()=>{requests++;return mode==='hang'?new Promise(()=>{}):new Response(JSON.stringify(bundle));},GolfSafeCloud:{reportStatus:m=>messages.push(m)}},localStorage:{getItem:()=>null},document:{hidden:false},setInterval:fn=>(tick=fn,1),clearInterval:()=>{},setTimeout:fn=>(expire=fn,1),clearTimeout:()=>{},AbortController,DOMException,Response,URL};
+vm.runInNewContext(fs.readFileSync('cloud-request.js','utf8'),scope);
+scope.window.supabase={createClient:(_url,_key,options)=>({rpc:async()=>({data:await (await options.global.fetch('https://example.invalid')).json()})})};
+vm.runInNewContext(fs.readFileSync('products/golf-event-scorer-assets/live-cloud.js','utf8'),scope);
+const subscription=scope.window.AwayCloud.subscribe('example',b=>{if(b)updates++;});
+const blocked=tick();expire();await blocked;assert(messages.some(m=>m.includes('delayed')));
+mode='success';await tick();assert.equal(requests,2);assert.equal(updates,1);assert(messages.at(-1).includes('Cloud checked'),'Successful polling clears the delayed warning');
+await subscription.unsubscribe();await tick();assert.equal(requests,2,'Stopped connections cannot resume polling');
+console.log('Timed-out poll recovers on next tick; freshness warning clears; stopped event remains stopped.');

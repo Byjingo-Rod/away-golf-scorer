@@ -16,11 +16,8 @@ assert.match(
 );
 assert.match(app, /store\.event\.playerHolePos = 0;/);
 
-const joinPreparation = app.indexOf("preparePhoneForJoinedEvent(eventId);");
-const playerRoleAssignment = app.indexOf(
-  'store.cloud = {\n              role: "player",',
-  joinPreparation,
-);
-assert.ok(joinPreparation >= 0 && playerRoleAssignment > joinPreparation);
+const connect = app.slice(app.indexOf("  function connectJoinedPlayer("),
+  app.indexOf("  function cleanPreviousPhoneEvents("));
+assert.match(connect, /preparePhoneForJoinedEvent\(eventId\);\s*store\.cloud = \{ role: "player"/);
 
 console.log("Clean event-join regression checks passed.");

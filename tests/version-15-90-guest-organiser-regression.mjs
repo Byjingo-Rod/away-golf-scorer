@@ -1,14 +1,13 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 const cloud = readFileSync(new URL("../cloud.js", import.meta.url), "utf8");
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-const sql = readFileSync(
-  new URL("../supabase/migrations/20261001000000_guest_organiser.sql", import.meta.url),
-  "utf8",
-);
+const sql = readFileSync(new URL("../supabase_v15_90_guest_organiser.sql", import.meta.url), "utf8");
 
+assertCurrentRelease('html', html);
 assert.match(html, /id="guestOrganiserAccess"/);
 assert.match(app, /function openGuestOrganiserAccess/);
 assert.match(app, /function claimGuestOrganiser/);
@@ -23,7 +22,9 @@ assert.match(cloud, /claimGuestOrganiserAccess/);
 assert.match(cloud, /revokeGuestOrganiser/);
 assert.match(cloud, /guestOrganiserActive/);
 assert.match(cloud, /async function syncEventPlayers/);
-assert.match(app, /AwayCloud\.syncEventPlayers[\s\S]*cloudPlayerRows\(\)/);
+assert.match(app, /return \{ event, players, courses \}/);
+const atomic=readFileSync(new URL("../database/safe-saves/away-save.sql",import.meta.url),"utf8");
+assert.match(atomic,/away_event_players/);
 assert.match(app, /finalUpdateCloudSentAt/);
 assert.match(app, /Final Update Sent ✓/);
 assert.match(sql, /away_event_guest_keys/);

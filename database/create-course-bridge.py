@@ -97,7 +97,7 @@ begin
  select * into c from golf_catalogue_private.conflicts where id=p_id and status='pending' for update;if not found then raise exception 'Review already completed';end if;
  perform pg_advisory_xact_lock(hashtextextended('golf-catalogue:'||c.course_id,0));doc=golf_catalogue_private.get_doc(c.course_id);
  if p_accept then
-  if golf_catalogue_private.hash(doc) is distinct from c.local_hash then raise exception 'This course changed again. Reload before review.' using errcode='40001';end if;
+  if golf_catalogue_private.hash(doc) is distinct from c.local_hash then raise exception 'This course changed again. Reload before review.' using errcode='PT409';end if;
   perform golf_catalogue_private.put_doc(c.course_id,c.incoming);
  else
   perform golf_catalogue_private.enqueue(c.course_id,doc,c.incoming);

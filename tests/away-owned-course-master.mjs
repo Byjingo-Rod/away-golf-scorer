@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {handle} from './fixtures/away-course-master/index.ts';
+const env=k=>({SUPABASE_URL:'https://away-master.test',SUPABASE_SERVICE_ROLE_KEY:'server-only-secret'})[k];
+let mode='away',awayPermission={editor:true,owner:true},gesOwner=false,lastRpc,calls=[];
+const fetcher=async(url,options={})=>{calls.push(url);
+ if(url.startsWith('https://qlxcpsbyfhgatujrqxkd')&&url.endsWith('/auth/v1/user'))return mode==='away'?Response.json({id:'away-user',email_confirmed_at:'now'}):Response.json({}, {status:401});
+ if(url.startsWith('https://rlkyibpyezzoadowcdre')&&url.endsWith('/auth/v1/user'))return mode==='ges'?Response.json({id:'ges-user',email_confirmed_at:'now',is_anonymous:false}):Response.json({}, {status:401});
+ if(url.endsWith('/away_course_master_identity'))return Response.json(awayPermission);
+ if(url.endsWith('/ges_course_master_identity'))return Response.json({editor:true,owner:gesOwner,courseIds:['away-bonnie-doon-gc']});
+ lastRpc=JSON.parse(options.body);assert.equal(options.headers.apikey,'server-only-secret');return Response.json({authority:'away-master-v3-two-card-rotation'});
+};
+const req=body=>new Request('https://edge.test',{method:'POST',headers:{Authorization:'Bearer valid.jwt.token'},body:JSON.stringify(body)});
+let r=await handle(req({action:'load'}),env,fetcher);assert.equal(r.status,200);assert.equal(lastRpc.p_source,'away');assert.equal(lastRpc.p_owner,true);assert.equal(lastRpc.p_actor,'away-user');
+mode='ges';gesOwner=false;r=await handle(req({action:'save',args:{id:'bonnie-doon-gc'}}),env,fetcher);assert.equal(r.status,200);assert.equal(lastRpc.p_source,'ges');assert.equal(lastRpc.p_owner,false);assert.equal(lastRpc.p_actor,'ges-user');
+gesOwner=true;r=await handle(req({action:'resolve',args:{proposal_id:'proposal'}}),env,fetcher);assert.equal(r.status,200);assert.equal(lastRpc.p_owner,true);
+awayPermission={editor:false,owner:true};mode='away';r=await handle(req({action:'load'}),env,fetcher);assert.equal(r.status,403);
+awayPermission={editor:true,owner:true};r=await handle(req({action:'unknown'}),env,fetcher);assert.equal(r.status,400);
+console.log('Passed: Away-owned course gateway authenticates both apps, derives source and owner server-side and exposes only the fixed catalogue actions.');

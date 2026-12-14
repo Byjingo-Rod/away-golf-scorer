@@ -3,12 +3,12 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../safe-cloud.js", import.meta.url), "utf8");
-const cloudSource = fs.readFileSync(new URL("../cloud.js", import.meta.url), "utf8");
+const cloudSource = fs.readFileSync(new URL("../products/golf-event-scorer-assets/live-cloud.js", import.meta.url), "utf8");
 const appSource = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
 
 assert.match(
   cloudSource,
-  /async function loadRound\([\s\S]*from\("away_round_scores"\)[\s\S]*\.eq\("day", \+day\)[\s\S]*\.eq\("scorer_player_id", String\(playerId\)\)[\s\S]*\.maybeSingle\(\)/,
+  /loadRound:\s*async\(id,day,playerId\)=>rpc\("load_round",\{event_id:id,day,player_id:playerId,token:token\(id\)\}\)/,
   "the conflict reader requests one player's one-day scorecard only",
 );
 assert.match(

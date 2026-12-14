@@ -3,8 +3,7 @@ const file=process.argv[2]||'app.js',source=fs.readFileSync(file,'utf8');
 function extract(name){const start=source.indexOf('  function '+name+'(');assert(start>=0,name);const end=source.indexOf('\n  function ',start+10);return source.slice(start,end<0?source.length:end);}
 const NP='system-no-partner',plain=x=>JSON.parse(JSON.stringify(x));
 const ctx={NO_PARTNER_ID:NP,store:{event:{}},console,firstDayScoreEntry:()=>null,ambroseIsOn:()=>ctx.store.event.competitions.includes('ambrose'),dayFieldIds:()=>ctx.store.event.confirmed,ntpHolesInPlayingOrder:()=>[3,8,15],shuffleCopy:a=>[...a].reverse(),chooseRandom:(a,exclude=[])=>a.find(x=>!exclude.includes(x))||null,player:id=>({name:id}),manualSelectedCompetitions:()=>new Set(['single','fourball','best3of4','teamPutts','par3','ntp']),groupHasScoreEntries:()=>false,sessionStorage:{},scoreSequence:()=>Array.from({length:18},(_,i)=>i+1),groupStartingHole:()=>1,yellowBallIsOn:()=>true};
-ctx.eventPlayer=(id)=>({name:id});ctx.eventPlayerName=id=>String(id);
-vm.createContext(ctx);
+vm.createContext(ctx); if(ctx.player){ctx.eventPlayer=ctx.player;ctx.eventPlayerName=id=>ctx.player(id)?.name || "Player";}
 for(const name of ["eventDays","competitionDays","competitionIsOn","countingRounds"])vm.runInContext(extract(name),ctx);
 for(const name of ['makeGroups','noPartnerContext','ambroseThreePlayerContext','ensureOneShortTeamSelections','swapWholeTeams','setupForTeam','ensureShortTeamSelections','shortTeamRuleLines','playerGroupContext','markerTargetFor','leaderboardUnits','manualRequirements','yellowBallTeam','yellowBallPlayerForHole'])vm.runInContext(extract(name),ctx);
 for(const [count,sizes] of [[6,[3,3]],[7,[4,3]],[9,[3,3,3]],[10,[4,3,3]],[14,[4,4,3,3]],[18,[4,4,4,3,3]],[20,[4,4,4,4,4]]]){

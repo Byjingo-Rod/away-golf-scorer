@@ -1,3 +1,4 @@
+import {assertCurrentRelease} from './release-check.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -16,5 +17,7 @@ assert.match(app, /<b>Stroke Result<\/b><strong>Net only<\/strong>/);
 assert.doesNotMatch(app, /name="strokeResult"/);
 assert.doesNotMatch(app, /Stroke Gross/);
 assert.match(app, /Gross scoring is available as a separate Scratch competition/);
+assertCurrentRelease('html', index);
+assertCurrentRelease('worker', sw);
 
 console.log("15.96.14 GolfLink and net Stroke regression checks passed");

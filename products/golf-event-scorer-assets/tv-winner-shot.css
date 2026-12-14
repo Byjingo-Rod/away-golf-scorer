@@ -1,0 +1,86 @@
+.mpWinnerShot {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+}
+.mpWinnerShot [hidden] { display: none; }
+.mpWinnerShotHillGolfer, .mpWinnerShotBall {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+}
+.mpWinnerShotHillGolfer { width: auto; max-width: none; }
+.mpWinnerShotBall {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  container-type: inline-size;
+  color: #122c23;
+  background:
+    radial-gradient(ellipse at 46% 43%, #fff 0 31%, #fff0 66%),
+    radial-gradient(circle at 38% 31%, #fff 0 15%, #dfe6e2 56%, #a1b1a9 81%, #6e8076 100%);
+  box-shadow: inset 0 0 0 1px #fafff6aa, inset -1em -1.4em 2.5em #263d353d, 0 1em 3em #172b2955;
+}
+.mpWinnerShotBall::before {
+  content: "";
+  position: absolute;
+  inset: 4%;
+  border-radius: inherit;
+  background:
+    radial-gradient(circle at 53% 57%, #879c90 0%, #cdd8d0 38%, #fff0 52%) 0 0 / 5.8% 5.8%,
+    radial-gradient(circle at 53% 57%, #879c90 0%, #cdd8d0 38%, #fff0 52%) 2.9% 2.9% / 5.8% 5.8%;
+  mask-image: radial-gradient(ellipse at 49% 46%, transparent 0 45%, #000 73%, transparent 100%);
+  opacity: .64;
+  transform: rotate(var(--mp-ball-rotation, 0rad));
+}
+.mpWinnerShotBallLanded { box-shadow: inset -.55em -.7em 1em #253b3540, 0 .25em .8em #142a25d9; }
+.mpWinnerShotCaption {
+  position: relative;
+  display: grid;
+  gap: .34em;
+  width: 75%;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 4.2cqi;
+  font-weight: 650;
+  line-height: 1.12;
+  visibility: hidden;
+}
+.mpWinnerShotBallReading .mpWinnerShotCaption { visibility: visible; }
+.mpWinnerShotLogo { display: block; justify-self: center; width: 41%; height: auto; margin-bottom: .18em; }
+.mpWinnerShotCaption > span:first-of-type { color: #175440; font-weight: 800; letter-spacing: .03em; }
+.mpWinnerShotCaption > strong { font-size: 1.85em; line-height: 1.05; }
+.mpWinnerShotCaption > b { font-size: 1.12em; }
+.mpWinnerShotNames {
+  position: absolute;
+  top: var(--mp-shot-names-top, 14%);
+  right: 3.4%;
+  display: grid;
+  justify-items: end;
+  gap: .8rem;
+  max-width: 32%;
+  text-align: right;
+  color: #fff;
+  text-shadow: 0 2px 4px #071d18, 0 0 14px #071d18, 0 1px 24px #071d18;
+}
+.mpWinnerShotName { display: grid; gap: .14em; font-size: clamp(.72rem, 1.45vw, 1.55rem); line-height: 1.08; }
+.mpWinnerShotName > span { text-transform: capitalize; font-weight: 750; }
+.mpWinnerShotName > strong { font-size: 1.6em; overflow-wrap: anywhere; }
+.mpWinnerShotScore { white-space: nowrap; }
+.mpTVScenicFinal.mpTVShotInProgress .mpGraphList { display: none; }
+.mpTVScenicFinal.mpTVShotInProgress .mpTVFinalControls { z-index: 4; }
+
+.mpTVScenicFinal.mpTVShotInProgress .mpTVFinalPhoto img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.mpTVShotFinish.mpTVFinalResults .mpTVFinalMessages { animation: none; }

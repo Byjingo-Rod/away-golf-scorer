@@ -7,7 +7,7 @@
     for (const event of events) {
       if (!event?.finishedAt || event.test) continue;
       for (const round of event.rounds || []) {
-        if (!round.eligible || !String(round.date).startsWith(String(year) + "-")) continue;
+        if (!round.eligible || (year != null && !String(round.date).startsWith(String(year) + "-"))) continue;
         const key = event.eventId + ":" + round.day;
         if (seen.has(key)) throw Error("An event round was included twice.");
         seen.add(key); rounds.push({...round, eventId:event.eventId, name:event.name});

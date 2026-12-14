@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const app=fs.readFileSync(process.argv[2]||new URL('../app.js',import.meta.url),'utf8');
 function extract(name){
  const start=app.search(new RegExp('  (?:async )?function '+name+'\\('));assert(start>=0,name);
  const rest=app.slice(start+3),end=rest.search(/\n  (?:async )?function /);

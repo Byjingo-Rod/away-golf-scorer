@@ -6,7 +6,7 @@
   {id:'planning',title:'A Guide to the Planning Phase',topics:['prepare','spreadsheet','drawprint','shared','guest','copies','help']},
   {id:'published',title:'After Publishing but before Play',topics:['missing','join','start','hole']},
   {id:'playing',title:'During Play',topics:['phone','offline','wrong','ntp','ambrose']},
-  {id:'finishing',title:'On Completion of Play before Cards are Final',topics:['check','paper','prizes','next','finish']}
+  {id:'finishing',title:'On Completion of Play before Cards are Final',topics:['check','paper','prizes','next','finish','annual']}
  ];
  const topics=[
   ['drawprint','Print or email the draw',[
@@ -15,6 +15,12 @@
    'Choose Print to printer or Save as PDF in the preview. In the browser print window choose your printer or Save as PDF / Microsoft Print to PDF. Use A4 portrait, 100% scale and turn browser headers and footers off.',
    'Save the PDF and attach it to your email. The PDF contains sharp text, so there is no need to take screenshots or paste the draw into Word. Printing does not send an email or change the saved event.'
   ]],
+  ['annual','Annual Single Stableford prize',[
+   'Open your group planner and choose Annual Single Stableford. Select the year and which finished events count.',
+   'Choose to drop the lowest one, two, three, four or five rounds. With y eligible rounds, the aggregate counts the best y minus that number.',
+   'An absence is zero. Dropped rounds can absorb absences; further absences remain zero. Expand a member to check every counted and dropped result. Equal aggregates share a place.',
+   'Individual points can be used even when only a 4BBB prize was awarded that day. Ambrose, gross-only and rounds without complete individual Stableford results are excluded. Use individual scoring or accepted individual totals if annual points are needed.'
+  ]],
   ['finish','After prize-giving — finish the event',[
    'Review the accepted final scores and confirm the final results online first.',
    'Choose Finish Event and Keep Final Results. Check the event name and date. This makes the awarded results permanent.',
@@ -22,13 +28,16 @@
    'For an older event, open Past Events and use its named Finish Event action. If needed, confirm its final results online before finishing.'
   ]],
   ['prepare','Plan and check the event',[
-   'Check dates, players, courses, tee colours and scorecards. Invite All adds available real players as awaiting reply; use All Green to record acceptance.',
+   'Check dates, players, courses, tee colours and scorecards.',
    'Set each golfer’s GA or event estimate. Review Daily Handicaps for every enabled tee and day.',
    'Check each day’s competitions, putting days, NTP holes and jackpot. Set and save groups for every day.',
    'Save your draft as you go. Complete the final check, lock the event and send its final update before play.'
   ]],
   ['spreadsheet','Import players and GA handicaps from Excel',[
-   'Open Create / Manage Player Lists → Create Player List → Import. From Database remains available for selecting saved players. New Event offers Use existing players or Start with a new player list. Saving a fresh list moves earlier players to Inactive and keeps previous events and results.',
+   'In Golf Event Scorer, teams already arranged in Excel can be pasted on Teams → Paste Arranged Teams. Put entries 1–4 in Team 1, 5–8 in Team 2 and so on. Paste matching names or GolfLink numbers for every player selected on that day. Names are not sorted; duplicate, missing or ambiguous players must be corrected before applying.',
+   'Choose Review Draw, check the order and any 4BBB pairs (positions 1 and 2, then 3 and 4), then choose Use This Draw. Only the displayed day changes. For a three-player team put No Partner in its missing position. Finish with Save Teams. Saved or scored teams must not be replaced through the import.',
+   'Scorer team cards show each golfer’s GA beside their name, including a plus sign for plus-handicap golfers. These are GA values, not Daily Handicaps. They remain visible after manual swaps, so you can compare similar-GA replacements.',
+   'Open Create / Manage Player Lists → Create Player List → Import. From Database remains available for selecting saved players. In Scorer, New Event offers Use existing players or Start with a new player list for a corporate event. Save the replacement before continuing; earlier profiles move to Inactive and previous events/results are kept.',
    'Copy First Name, Last Name, GolfLink and optional GA columns from Excel. Full Name, GolfLink and GA also work. For M/F entry, copy Sex, First Name, Last Name and GolfLink with headings; M/F and Male/Female are recognised. Sex is shown in the player list and can be changed in Player Details. Enter GA separately using Paste GA Handicaps in event setup. Keep GolfLink cells as Text to preserve leading zeroes.',
    'For a player without an official handicap, enter No Official Handicap in the GolfLink column and leave GA blank. Set that player’s event estimate in Set GA & Tee Hcps.',
    'Name the list → Preview Import → check names, categories and matching saved players → Save Player List. Matching profiles retain their IDs and contact details. Load the saved list into Invited when ready.',
