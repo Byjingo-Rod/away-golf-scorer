@@ -14,7 +14,7 @@ const online = {
 };
 const retained = [];
 
-function organiserDevice() {
+function organiserDevice(readPlan = () => ({ revision: 1, event_data: online }), updateEvent) {
   const storage = new Map();
   const window = {};
   vm.runInNewContext(code, {
@@ -22,7 +22,8 @@ function organiserDevice() {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   });
   const adapter = window.GolfSafeCloud.install({
-    loadEvent: async () => ({ event: { revision: 1, event_data: structuredClone(online) }, scores: [] }),
+    loadEvent: async () => ({ event: structuredClone(readPlan()), scores: [] }),
+    updateEvent,
     safeControl: async (action, data) => {
       if (action === 'retain') {
         retained.push(structuredClone(data));
@@ -66,7 +67,42 @@ function organiserDevice() {
     ['players', 'player-a', 'ga'],
     ['courses', 'course-a', 'par'],
   ]);
-  console.log('Second organiser saved copies: same-name roster agrees and genuine differences identify the affected record and field.');
+  retained.length = 0;
+  const withdrawnPlayer = { id: 'player-x', name: 'Withdrawn golfer', ga: null };
+  const removedCourse = { id: 'course-x', name: 'Removed course', par: 73 };
+  const beforeWithdrawal = {
+    ...online,
+    players: [...online.players, withdrawnPlayer],
+    courses: [...online.courses, removedCourse],
+  };
+  const afterWithdrawal = {
+    ...online,
+    courses: [...online.courses, { id: 'course-b', name: 'Online addition', par: 70 }],
+  };
+  let serverPlan = { revision: 1, event_data: beforeWithdrawal };
+  const refreshDevice = organiserDevice(() => serverPlan);
+  const uploads = [];
+  const saveDevice = organiserDevice(() => serverPlan, async (id, data, status, revision) => {
+    uploads.push({ revision, data: structuredClone(data) });
+    return { revision: revision + 1, saved_data: data };
+  });
+  await refreshDevice.adapter.loadEvent('event');
+  await saveDevice.adapter.loadEvent('event');
+  serverPlan = { revision: 2, event_data: afterWithdrawal };
+
+  const refreshed = await refreshDevice.adapter.loadEvent('event');
+  const refreshedPlan = refreshDevice.adapter.reconcile(
+    'event', 'event', beforeWithdrawal, refreshed.event.event_data, refreshed.event.revision,
+  );
+  assert.deepEqual(structuredClone(refreshedPlan), afterWithdrawal);
+  assert.equal(refreshDevice.adapter.saveHealth('event').pendingPlans, 0);
+  assert.deepEqual(await refreshDevice.adapter.safeConflicts('event'), []);
+
+  await saveDevice.adapter.updateEvent('event', beforeWithdrawal, 'published');
+  assert.deepEqual(uploads, [{ revision: 2, data: afterWithdrawal }]);
+  assert.equal(saveDevice.adapter.saveHealth('event').pendingPlans, 0);
+  assert.deepEqual(await saveDevice.adapter.safeConflicts('event'), []);
+  console.log('Second organiser saved copies: same-name roster agrees, genuine differences identify individual fields, and first sync keeps online membership.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
